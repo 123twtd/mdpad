@@ -1,0 +1,699 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { ElMessageBox, ElMessage } from 'element-plus'
+import {
+  initApp, activeTab, activeTabId, tabs, settings, createNewTab, addTab, closeTab,
+  updateTabContent, markTabSaved, setTabFilePath, setTabViewMode, switchToNextTab,
+  switchToPrevTab, closeAllTabs, closeOtherTabs, loadHistory, sidebarVisible,
+  openFileInTab, categoryData, flattenCategories, addFileToCategoryById,
+  persistSession, restoreSession, isDarkTheme, historyList
+} from './store'
+import type { TabInfo } from '../../shared/types'
+import TitleBar from './components/TitleBar.vue'
+import TabBar from './components/TabBar.vue'
+import Sidebar from './components/Sidebar.vue'
+import EditorPane from './components/EditorPane.vue'
+import PreviewPane from './components/PreviewPane.vue'
+import SplitView from './components/SplitView.vue'
+import StatusBar from './components/StatusBar.vue'
+import SettingsDialog from './components/SettingsDialog.vue'
+import ShortcutsDialog from './components/ShortcutsDialog.vue'
+import MarkdownGuideDialog from './components/MarkdownGuideDialog.vue'
+import AppIcon from './components/AppIcon.vue'
+import TypeBadge from './components/TypeBadge.vue'
+import { detectFileCategory } from './utils/fileCategory'
+import { isImageFile, isImageMime } from './lib/imageEmbed'
+import { requestImageInsert } from './store'
+
+/* ---------- 生命周期 ---------- */
+
+let cleanupOpenFile: (() => void) | null = null
+let cleanupRequestClose: (() => void) | null = null
+
+/** initApp 完成前到达的打开请求先排队，避免设置未加载就打开文件 */
+let appReady = false
+const pendingOpenPaths: string[] = []
+
+// 监听必须在 setup 阶段同步注册：冷启动时主进程会在 ready-to-show 立即推送
+// 双击/右键打开的文件，等到 onMounted（initApp 之后）就晚了。
+cleanupOpenFile = window.mdpad.app.onOpenFile((filePath: string) => {
+  if (!appReady) {
+    pendingOpenPaths.push(filePath)
+    return
+  }
+  void openFileInTab(filePath)
+})
+cleanupRequestClose = window.mdpad.window.onRequestClose(() => {
+  void handleWindowCloseRequest()
+})
+
+onMounted(async () => {
+  await initApp()
+  appReady = true
+
+  // 恢复上次会话
+  await restoreSession()
+
+  // 再处理启动参数带进来的文件（双击 / 右键“用 MdPad 打开”）
+  while (pendingOpenPaths.length > 0) {
+    const p = pendingOpenPaths.shift() as string
+    const tab = await openFileInTab(p)
+    if (!tab) ElMessage.warning(`无法打开：${p}`)
+  }
+
+  // 设计决策：冷启动不自动创建无标题文档。
+  // 管理器定位下，自动产生的空脏标签只会干扰“未保存”判定与会话恢复；
+  // 首页展示欢迎态（主操作 + 最近文件），新建仅由用户显式触发（Ctrl+N / 按钮）。
+
+  window.addEventListener('keydown', handleGlobalKeydown)
+  // 粘贴拦截需在捕获阶段：剪贴板含图片时先于 CodeMirror 处理
+  window.addEventListener('paste', handleGlobalPaste, true)
+  // 阻止拖放文件时浏览器默认打开文件的行为
+  window.addEventListener('dragover', preventDefault)
+  window.addEventListener('drop', preventDefault)
+})
+
+onUnmounted(() => {
+  cleanupOpenFile?.()
+  cleanupRequestClose?.()
+  window.removeEventListener('keydown', handleGlobalKeydown)
+  window.removeEventListener('paste', handleGlobalPaste, true)
+  window.removeEventListener('dragover', preventDefault)
+  window.removeEventListener('drop', preventDefault)
+})
+
+function preventDefault(e: Event): void {
+  e.preventDefault()
+}
+
+/* ---------- 文件操作 ---------- */
+
+async function handleOpenFile(): Promise<void> {
+  const filePath = await window.mdpad.file.open()
+  if (filePath) {
+    const tab = await openFileInTab(filePath)
+    if (!tab) ElMessage.error('打开文件失败，文件可能已被移动或删除')
+  }
+}
+
+function handleNewFile(): void {
+  addTab(createNewTab())
+}
+
+/** 保存单个标签；返回是否成功（无路径时走另存为，取消则 false） */
+async function saveTab(tab: TabInfo): Promise<boolean> {
+  if (tab.filePath) {
+    await window.mdpad.file.save({
+      filePath: tab.filePath,
+      content: tab.content,
+      encoding: tab.encoding,
+      lineEnding: tab.lineEnding
+    })
+    markTabSaved(tab.id)
+    await persistSession()
+    return true
+  }
+  const savedPath = await window.mdpad.file.saveAs(tab.content, defaultSaveName(tab))
+  if (!savedPath) return false
+  const fileName = savedPath.split(/[\\/]/).pop() || savedPath
+  const category = detectFileCategory(savedPath)
+  setTabFilePath(tab.id, savedPath, fileName, category)
+  markTabSaved(tab.id)
+  await window.mdpad.history.add({
+    filePath: savedPath,
+    fileName,
+    fileSize: new TextEncoder().encode(tab.content).length,
+    fileCategory: category
+  })
+  await loadHistory()
+  await persistSession()
+  return true
+}
+
+const saveHint = ref('')
+
+async function handleSave(): Promise<void> {
+  const tab = activeTab.value
+  if (!tab) return
+  try {
+    const ok = await saveTab(tab)
+    if (ok) {
+      saveHint.value = `已保存 ${new Date().toTimeString().slice(0, 8)}`
+    }
+  } catch (e) {
+    ElMessage.error(`保存失败：${e instanceof Error ? e.message : String(e)}`)
+  }
+}
+
+async function handleSaveAs(): Promise<void> {
+  const tab = activeTab.value
+  if (!tab) return
+  try {
+    const savedPath = await window.mdpad.file.saveAs(tab.content, defaultSaveName(tab))
+    if (!savedPath) return
+    const fileName = savedPath.split(/[\\/]/).pop() || savedPath
+    const category = detectFileCategory(savedPath)
+    setTabFilePath(tab.id, savedPath, fileName, category)
+    markTabSaved(tab.id)
+    await window.mdpad.history.add({
+      filePath: savedPath,
+      fileName,
+      fileSize: new TextEncoder().encode(tab.content).length,
+      fileCategory: category
+    })
+    await loadHistory()
+    await persistSession()
+    saveHint.value = `已另存为 ${new Date().toTimeString().slice(0, 8)}`
+  } catch (e) {
+    ElMessage.error(`另存为失败：${e instanceof Error ? e.message : String(e)}`)
+  }
+}
+
+async function handleCloseTab(tabId: string): Promise<void> {
+  const tab = tabs.value.find((t) => t.id === tabId)
+  if (tab && tab.isModified) {
+    try {
+      await ElMessageBox.confirm(
+        `"${tab.fileName}" 有未保存的更改，是否保存？`,
+        '关闭标签',
+        {
+          distinguishCancelAndClose: true,
+          confirmButtonText: '保存',
+          cancelButtonText: '不保存',
+          type: 'warning'
+        }
+      )
+      const ok = await saveTab(tab)
+      if (!ok) return // 用户取消了另存为
+    } catch (action) {
+      // element-plus 开启 distinguishCancelAndClose 后：
+      // "不保存"按钮 reject "cancel" → 继续关闭；右上角 × / ESC（"close"）→ 中止
+      if (action !== 'cancel') return
+    }
+  }
+  closeTab(tabId)
+  await persistSession()
+}
+
+/* ---------- 窗口关闭（含 Alt+F4） ---------- */
+
+let closing = false
+
+async function handleWindowCloseRequest(): Promise<void> {
+  if (closing) return
+  // 仅提示"真正有内容且未保存"的标签，空白新标签不打扰用户
+  const dirty = tabs.value.filter((t) => t.isModified && (t.filePath || t.content.trim() !== ''))
+
+  if (dirty.length === 0 || !settings.value.confirmOnClose) {
+    await finishClose()
+    return
+  }
+
+  const names = dirty.map((t) => t.fileName).slice(0, 3).join('、')
+  const more = dirty.length > 3 ? ` 等 ${dirty.length} 个文件` : ''
+  try {
+    await ElMessageBox.confirm(`${names}${more} 有未保存的更改。`, '关闭 MdPad', {
+      distinguishCancelAndClose: true,
+      confirmButtonText: '保存并关闭',
+      cancelButtonText: '不保存直接关闭',
+      type: 'warning'
+    })
+    for (const t of dirty) {
+      const ok = await saveTab(t)
+      if (!ok) return // 用户取消另存为 → 中止关闭
+    }
+  } catch (action) {
+    // cancel = 点了"不保存直接关闭"；close = 点了 X / ESC，视为取消关闭
+    if (action !== 'cancel') return
+  }
+  await finishClose()
+}
+
+async function finishClose(): Promise<void> {
+  closing = true
+  await persistSession()
+  await window.mdpad.window.forceClose()
+}
+
+/* ---------- 自动保存 ---------- */
+
+let autoSaveTimer: number | null = null
+
+watch(
+  () => tabs.value.map((t) => `${t.id}:${t.isModified}:${t.content.length}`).join('|'),
+  () => {
+    if (!settings.value.autoSave) return
+    if (autoSaveTimer) window.clearTimeout(autoSaveTimer)
+    autoSaveTimer = window.setTimeout(() => void autoSaveNow(), settings.value.autoSaveDelay)
+  }
+)
+
+async function autoSaveNow(): Promise<void> {
+  for (const t of tabs.value) {
+    // 新文件不自动创建，避免产生意外文件
+    if (t.isModified && t.filePath) {
+      try {
+        await window.mdpad.file.save({
+          filePath: t.filePath,
+          content: t.content,
+          encoding: t.encoding,
+          lineEnding: t.lineEnding
+        })
+        markTabSaved(t.id)
+        saveHint.value = `已自动保存 ${new Date().toTimeString().slice(0, 8)}`
+      } catch (e) {
+        console.error('自动保存失败:', e)
+      }
+    }
+  }
+}
+
+/* ---------- 会话持久化 ---------- */
+
+let sessionTimer: number | null = null
+watch(
+  () => tabs.value.map((t) => t.filePath ?? '').join('|'),
+  () => {
+    if (sessionTimer) window.clearTimeout(sessionTimer)
+    sessionTimer = window.setTimeout(() => void persistSession(), 500)
+  }
+)
+
+/* ---------- 图片内嵌（粘贴 / 拖放 / 工具栏） ---------- */
+
+/** 未保存新文档的默认文件名：带时间戳避免重名，默认 .md 扩展 */
+function defaultSaveName(tab: TabInfo): string {
+  if (!tab.fileName.startsWith('无标题')) return tab.fileName
+  const d = new Date()
+  const p = (n: number): string => String(n).padStart(2, '0')
+  return `未命名-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.md`
+}
+
+/**
+ * 把图片路由到编辑器内嵌：
+ * - 当前是 Markdown 标签 → 直接插（预览模式先切回编辑）
+ * - 首页无标签 → 新建一个 Markdown 标签再插（用户主动行为，不算自动建标签）
+ * - 当前是非 Markdown 标签 → 提示并忽略（往 .json 里塞图片语法没有意义）
+ */
+function routeImagesToEditor(images: File[]): void {
+  let tab = activeTab.value
+  if (!tab) {
+    // 首页无标签：用户主动粘贴/拖放图片，新建一个 Markdown 标签承接
+    tab = createNewTab()
+    addTab(tab)
+  } else if (tab.fileCategory !== 'markdown') {
+    ElMessage.warning('仅 Markdown 文档支持内嵌图片')
+    return
+  }
+  if (tab.viewMode === 'preview') setTabViewMode(tab.id, 'edit')
+  requestImageInsert(images)
+}
+
+/** 窗口级粘贴拦截：剪贴板含图片时内嵌，而非被纯文本编辑器丢弃 */
+function handleGlobalPaste(e: ClipboardEvent): void {
+  const images = Array.from(e.clipboardData?.files ?? []).filter((f) => isImageMime(f.type))
+  if (images.length === 0) return
+  if (!activeTab.value) return // 首页无标签：不拦截，保持默认行为
+  if (activeTab.value.fileCategory !== 'markdown') {
+    ElMessage.warning('仅 Markdown 文档支持内嵌图片')
+    return
+  }
+  e.preventDefault()
+  e.stopPropagation()
+  routeImagesToEditor(images)
+}
+
+/** 工具栏“插入图片”：用隐藏 file input 选取，得到真实 File 对象 */
+function handleInsertImage(): void {
+  const input = document.createElement('input')
+  input.type = 'file'
+  input.accept = 'image/*'
+  input.multiple = true
+  input.style.display = 'none'
+  input.addEventListener('change', () => {
+    const files = Array.from(input.files ?? [])
+    input.remove()
+    if (files.length > 0) routeImagesToEditor(files)
+  })
+  document.body.appendChild(input)
+  input.click()
+}
+
+/* ---------- 拖放打开文件 ---------- */
+
+const isDragging = ref(false)
+
+function onDragOver(e: DragEvent): void {
+  e.preventDefault()
+  if (e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files')) {
+    isDragging.value = true
+  }
+}
+
+function onDragLeave(e: DragEvent): void {
+  // 只有真正离开窗口时才隐藏遮罩
+  if (e.relatedTarget === null) isDragging.value = false
+}
+
+function onDrop(e: DragEvent): void {
+  e.preventDefault()
+  isDragging.value = false
+  const dropped = Array.from(e.dataTransfer?.files ?? [])
+  if (dropped.length === 0) return
+  // 图片 → 内嵌到当前 Markdown 文档；其余文件 → 开标签
+  const images = dropped.filter(
+    (f) => isImageMime(f.type) || isImageFile(window.mdpad.app.getPathForFile(f))
+  )
+  if (images.length > 0) routeImagesToEditor(images)
+  for (const f of dropped) {
+    if (images.includes(f)) continue
+    const p = window.mdpad.app.getPathForFile(f)
+    if (p) void openFileInTab(p)
+  }
+}
+
+/* ---------- 添加到分类 ---------- */
+
+const addCategoryDialogVisible = ref(false)
+const addCategoryTarget = ref<{ filePath: string; fileName: string } | null>(null)
+const addCategorySelectedId = ref<string | null>(null)
+
+const flatCategories = computed(() => flattenCategories(categoryData.value.roots))
+
+/** 由标签右键触发 */
+function openAddCategoryDialog(tabId: string): void {
+  const tab = tabs.value.find((t) => t.id === tabId)
+  if (!tab?.filePath) return
+  openAddCategoryForPath(tab.filePath, tab.fileName)
+}
+
+/** 由历史记录 / 分类面板触发（只需路径） */
+function openAddCategoryForPath(filePath: string, fileName?: string): void {
+  addCategoryTarget.value = {
+    filePath,
+    fileName: fileName || filePath.split(/[\\/]/).pop() || filePath
+  }
+  addCategorySelectedId.value = flatCategories.value[0]?.id ?? null
+  addCategoryDialogVisible.value = true
+}
+
+async function confirmAddToCategory(): Promise<void> {
+  const target = addCategoryTarget.value
+  if (!target || !addCategorySelectedId.value) return
+  const ok = await addFileToCategoryById(addCategorySelectedId.value, target.filePath)
+  if (ok) {
+    const cat = flatCategories.value.find((c) => c.id === addCategorySelectedId.value)
+    ElMessage.success(`已将"${target.fileName}"添加到「${cat?.label ?? '分类'}」`)
+    // 顺带切到分类页签，让用户看到结果
+    sidebarVisible.value = true
+  } else {
+    ElMessage.info('该文件已在此分类中')
+  }
+  addCategoryDialogVisible.value = false
+}
+
+/* ---------- 设置 / 快捷键面板 ---------- */
+
+const settingsVisible = ref(false)
+const shortcutsVisible = ref(false)
+const guideVisible = ref(false)
+
+async function handleClearHistory(): Promise<void> {
+  try {
+    await ElMessageBox.confirm('确定清空全部历史记录吗？固定项也会一并清除。', '清空历史记录', {
+      confirmButtonText: '清空',
+      cancelButtonText: '取消',
+      type: 'warning'
+    })
+  } catch {
+    return
+  }
+  await window.mdpad.history.clear()
+  await loadHistory()
+  ElMessage.success('历史记录已清空')
+}
+
+/* ---------- 全局快捷键 ---------- */
+
+function jumpToTab(index: number): void {
+  const tab = tabs.value[index]
+  if (tab) activeTabId.value = tab.id
+}
+
+function handleGlobalKeydown(e: KeyboardEvent): void {
+  const ctrl = e.ctrlKey || e.metaKey
+
+  // F1：快捷键列表
+  if (e.key === 'F1') {
+    e.preventDefault()
+    shortcutsVisible.value = true
+    return
+  }
+  // F2：Markdown 语法指南
+  if (e.key === 'F2') {
+    e.preventDefault()
+    guideVisible.value = true
+    return
+  }
+  // Alt + 数字：跳转到第 N 个标签（Ctrl+数字保留给视图模式）
+  if (e.altKey && !ctrl && /^[1-8]$/.test(e.key)) {
+    e.preventDefault()
+    jumpToTab(Number(e.key) - 1)
+    return
+  }
+  if (!ctrl) return
+
+  if (e.key === 'n') { e.preventDefault(); handleNewFile() }
+  else if (e.key === 'o') { e.preventDefault(); void handleOpenFile() }
+  else if (e.shiftKey && e.key === 'S') { e.preventDefault(); void handleSaveAs() }
+  else if (e.key === 's') { e.preventDefault(); void handleSave() }
+  else if (e.shiftKey && e.key === 'W') { e.preventDefault(); void closeAllWithConfirm() }
+  else if (e.key === 'w') { e.preventDefault(); if (activeTab.value) void handleCloseTab(activeTab.value.id) }
+  else if (e.key === 'Tab') { e.preventDefault(); if (e.shiftKey) switchToPrevTab(); else switchToNextTab() }
+  else if (e.key === '1') { e.preventDefault(); if (activeTab.value) setTabViewMode(activeTab.value.id, 'edit') }
+  else if (e.key === '2') { e.preventDefault(); if (activeTab.value) setTabViewMode(activeTab.value.id, 'preview') }
+  else if (e.key === '3') { e.preventDefault(); if (activeTab.value) setTabViewMode(activeTab.value.id, 'split') }
+  else if (e.key === '\\') { e.preventDefault(); sidebarVisible.value = !sidebarVisible.value }
+  else if (e.key === ',') { e.preventDefault(); settingsVisible.value = true }
+}
+
+/** 关闭所有标签前确认未保存内容 */
+async function closeAllWithConfirm(): Promise<void> {
+  const dirty = tabs.value.filter((t) => t.isModified)
+  if (dirty.length > 0) {
+    try {
+      await ElMessageBox.confirm(
+        `有 ${dirty.length} 个标签未保存，确定全部关闭吗？`,
+        '关闭所有标签',
+        { distinguishCancelAndClose: true, confirmButtonText: '保存并全部关闭', cancelButtonText: '不保存直接关闭', type: 'warning' }
+      )
+      for (const t of dirty) {
+        const ok = await saveTab(t)
+        if (!ok) return
+      }
+    } catch (action) {
+      if (action !== 'cancel') return
+    }
+  }
+  closeAllTabs()
+  await persistSession()
+}
+
+function handleTabBarCloseAll(): void {
+  void closeAllWithConfirm()
+}
+
+async function handleTabBarCloseOther(tabId: string): Promise<void> {
+  const dirty = tabs.value.filter((t) => t.id !== tabId && t.isModified)
+  if (dirty.length > 0) {
+    try {
+      await ElMessageBox.confirm(
+        `其他标签中有 ${dirty.length} 个未保存，确定关闭吗？`,
+        '关闭其他标签',
+        { distinguishCancelAndClose: true, confirmButtonText: '保存并关闭', cancelButtonText: '不保存直接关闭', type: 'warning' }
+      )
+      for (const t of dirty) {
+        const ok = await saveTab(t)
+        if (!ok) return
+      }
+    } catch (action) {
+      if (action !== 'cancel') return
+    }
+  }
+  closeOtherTabs(tabId)
+  await persistSession()
+}
+
+/* ---------- 空状态引导 ---------- */
+
+const recentEntries = computed(() =>
+  historyList.value.filter((e) => e.exists).slice(0, 6)
+)
+
+function dirOf(filePath: string): string {
+  const idx = Math.max(filePath.lastIndexOf('\\'), filePath.lastIndexOf('/'))
+  return idx > 0 ? filePath.slice(0, idx) : ''
+}
+</script>
+
+<template>
+  <div
+    class="app-container"
+    :class="{ dark: isDarkTheme }"
+    @dragover="onDragOver"
+    @dragleave="onDragLeave"
+    @drop="onDrop"
+  >
+    <TitleBar
+      @new-file="handleNewFile"
+      @open-file="handleOpenFile"
+      @save="handleSave"
+      @save-as="handleSaveAs"
+      @insert-image="handleInsertImage"
+      @open-settings="settingsVisible = true"
+      @open-shortcuts="shortcutsVisible = true"
+      @open-guide="guideVisible = true"
+    />
+    <TabBar
+      @close-tab="handleCloseTab"
+      @close-other="handleTabBarCloseOther"
+      @close-all="handleTabBarCloseAll"
+      @new-tab="handleNewFile"
+      @add-to-category="openAddCategoryDialog"
+    />
+    <div class="app-body">
+      <Sidebar v-if="sidebarVisible" @add-to-category="openAddCategoryForPath" />
+      <div class="editor-area">
+        <template v-if="activeTab">
+          <EditorPane
+            v-if="activeTab.viewMode === 'edit'"
+            :key="activeTab.id"
+            :tab="activeTab"
+            @update-content="(content: string) => updateTabContent(activeTab!.id, content)"
+          />
+          <PreviewPane
+            v-else-if="activeTab.viewMode === 'preview'"
+            :content="activeTab.content"
+            :file-category="activeTab.fileCategory"
+          />
+          <SplitView
+            v-else-if="activeTab.viewMode === 'split'"
+            :tab="activeTab"
+            @update-content="(content: string) => updateTabContent(activeTab!.id, content)"
+          />
+        </template>
+
+        <!-- 空状态：引导 + 最近文件 -->
+        <div v-else class="empty-state">
+          <div class="empty-logo"><AppIcon name="markdown" :size="52" :stroke-width="1.2" /></div>
+          <h2>MdPad</h2>
+          <p>Markdown 管理器与多标签文本编辑器</p>
+          <div class="empty-actions">
+            <el-button type="primary" @click="handleNewFile">
+              <AppIcon name="file-plus" :size="14" style="margin-right: 6px" />新建文件
+            </el-button>
+            <el-button @click="handleOpenFile">
+              <AppIcon name="folder-open" :size="14" style="margin-right: 6px" />打开文件
+            </el-button>
+          </div>
+
+          <div v-if="recentEntries.length > 0" class="empty-recent">
+            <div class="empty-recent-title">最近打开</div>
+            <div
+              v-for="entry in recentEntries"
+              :key="entry.filePath"
+              class="empty-recent-item"
+              :title="entry.filePath"
+              @click="openFileInTab(entry.filePath)"
+            >
+              <TypeBadge :category="entry.fileCategory" :size="12" />
+              <span class="r-name">{{ entry.fileName }}</span>
+              <span class="r-path">{{ dirOf(entry.filePath) }}</span>
+            </div>
+          </div>
+
+          <p class="empty-hint-line">
+            <AppIcon name="keyboard" :size="13" />
+            <span>F1 查看全部快捷键 · 拖放文件打开 · Markdown 中粘贴截图自动内嵌（Base64，单文件可携带）</span>
+          </p>
+        </div>
+      </div>
+    </div>
+    <StatusBar :save-hint="saveHint" />
+
+    <!-- 拖放提示 -->
+    <div v-if="isDragging" class="drop-overlay">
+      <div class="drop-overlay-inner">
+        <AppIcon name="folder-open" :size="34" :stroke-width="1.4" />
+        <span>松开鼠标即可打开文件</span>
+      </div>
+    </div>
+
+    <!-- 添加到分类 -->
+    <el-dialog
+      v-model="addCategoryDialogVisible"
+      title="添加到分类"
+      width="400px"
+      :close-on-click-modal="false"
+    >
+      <p class="dialog-file-name" v-if="addCategoryTarget">{{ addCategoryTarget.fileName }}</p>
+      <p class="dialog-file-path" v-if="addCategoryTarget">{{ addCategoryTarget.filePath }}</p>
+      <el-select v-model="addCategorySelectedId" placeholder="选择目标分类" style="width: 100%">
+        <el-option v-for="cat in flatCategories" :key="cat.id" :label="cat.label" :value="cat.id" />
+      </el-select>
+      <p v-if="flatCategories.length === 0" class="dialog-empty">
+        还没有分类，请先在侧边栏「分类管理」中创建。
+      </p>
+      <p v-else class="dialog-empty">分类只保存路径引用，不会移动或修改文件本身。</p>
+      <template #footer>
+        <el-button @click="addCategoryDialogVisible = false">取消</el-button>
+        <el-button type="primary" :disabled="!addCategorySelectedId" @click="confirmAddToCategory">
+          添加
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 设置 / 快捷键 -->
+    <SettingsDialog v-model="settingsVisible" @clear-history="handleClearHistory" />
+    <ShortcutsDialog v-model="shortcutsVisible" />
+    <MarkdownGuideDialog v-model="guideVisible" />
+  </div>
+</template>
+
+<style>
+/* 全局样式重置 */
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body, #app { height: 100%; width: 100%; overflow: hidden; font-family: 'Segoe UI', 'Microsoft YaHei', sans-serif; }
+</style>
+
+<style scoped>
+.dialog-file-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+  margin-bottom: 4px;
+}
+
+.dialog-file-path {
+  font-size: 11px;
+  color: var(--el-text-color-secondary);
+  word-break: break-all;
+  margin-bottom: 12px;
+}
+
+.dialog-empty {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--el-text-color-placeholder);
+  line-height: 1.5;
+}
+
+.empty-hint-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 26px;
+  font-size: 11.5px;
+  color: var(--el-text-color-placeholder);
+}
+</style>
