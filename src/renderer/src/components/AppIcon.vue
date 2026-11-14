@@ -12,7 +12,7 @@ export type IconName =
   | 'settings' | 'keyboard' | 'help'
   | 'minimize' | 'maximize' | 'restore' | 'close'
   | 'pin' | 'search' | 'folder' | 'folder-plus' | 'plus'
-  | 'chevron-right' | 'chevron-down' | 'trash' | 'file'
+  | 'chevron-right' | 'chevron-down' | 'chevron-up' | 'trash' | 'file'
   | 'external' | 'copy' | 'clock' | 'tag' | 'alert' | 'refresh'
   | 'check' | 'more' | 'sun' | 'moon' | 'monitor'
   | 'type' | 'wrap' | 'hash' | 'dot' | 'markdown' | 'image'
@@ -40,6 +40,7 @@ const ICONS: Record<IconName, string[]> = {
   'plus': ['M12 5v14', 'M5 12h14'],
   'chevron-right': ['M9 18l6-6-6-6'],
   'chevron-down': ['M6 9l6 6 6-6'],
+  'chevron-up': ['M18 15l-6-6-6 6'],
   'trash': ['M3 6h18', 'M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6', 'M10 11v6', 'M14 11v6', 'M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2'],
   'file': ['M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z', 'M14 2v6h6'],
   'external': ['M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6', 'M15 3h6v6', 'M10 14L21 3'],

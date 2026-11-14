@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { ref, onMounted, onUnmounted, watch } from 'vue'
+import { settings, updateSettings } from '../store'
 import EditorPane from './EditorPane.vue'
 import PreviewPane from './PreviewPane.vue'
 import type { TabInfo } from '../../../shared/types'
@@ -12,7 +13,7 @@ const emit = defineEmits<{
   'update-content': [content: string]
 }>()
 
-const splitRatio = ref(50) // 百分比
+const splitRatio = ref(settings.value.splitRatio)
 const isDragging = ref(false)
 const containerRef = ref<HTMLElement | null>(null)
 
@@ -30,14 +31,34 @@ function onMouseMove(e: MouseEvent): void {
 }
 
 function stopDrag(): void {
+  if (!isDragging.value) return
   isDragging.value = false
+  void updateSettings({ splitRatio: Math.round(splitRatio.value) })
 }
 
-// 全局鼠标事件监听
-if (typeof window !== 'undefined') {
+function nudge(delta: number): void {
+  splitRatio.value = Math.max(20, Math.min(80, splitRatio.value + delta))
+  void updateSettings({ splitRatio: Math.round(splitRatio.value) })
+}
+
+watch(
+  () => settings.value.splitRatio,
+  (value) => {
+    if (!isDragging.value) splitRatio.value = value
+  }
+)
+
+// 拖拽需要跟随鼠标移出组件，因此监听挂在 window 上；组件卸载时必须移除，
+// 否则每次进入分栏视图都会累积一组永不释放的监听器
+onMounted(() => {
   window.addEventListener('mousemove', onMouseMove)
   window.addEventListener('mouseup', stopDrag)
-}
+})
+
+onUnmounted(() => {
+  window.removeEventListener('mousemove', onMouseMove)
+  window.removeEventListener('mouseup', stopDrag)
+})
 </script>
 
 <template>
@@ -45,11 +66,20 @@ if (typeof window !== 'undefined') {
     <div class="split-editor" :style="{ width: splitRatio + '%' }">
       <EditorPane :tab="tab" @update-content="(c: string) => emit('update-content', c)" />
     </div>
-    <div class="split-divider" @mousedown="startDrag">
+    <div
+      class="split-divider"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="调整编辑与预览比例"
+      tabindex="0"
+      @mousedown="startDrag"
+      @keydown.left.prevent="nudge(-2)"
+      @keydown.right.prevent="nudge(2)"
+    >
       <div class="divider-handle"></div>
     </div>
     <div class="split-preview" :style="{ width: (100 - splitRatio) + '%' }">
-      <PreviewPane :content="tab.content" :file-category="tab.fileCategory" />
+      <PreviewPane :content="tab.content" :file-category="tab.fileCategory" :file-path="tab.filePath" />
     </div>
   </div>
 </template>

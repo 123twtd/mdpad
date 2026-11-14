@@ -1,29 +1,40 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import type { HistoryEntry, HistoryData } from '../shared/types'
+import { normalizePathKey } from '../shared/pathUtils'
+import { readJsonFile, writeJsonFile } from './jsonStore'
+import { getSettings } from './settingsStore'
 
 /**
  * 历史记录管理：JSON 持久化到 %APPDATA%/MdPad/history.json
  */
 
 let dataDir = ''
-const MAX_ITEMS = 200
 
 function getFilePath(): string {
   return path.join(dataDir, 'history.json')
 }
 
-function loadData(): HistoryData {
-  try {
-    const raw = fs.readFileSync(getFilePath(), 'utf-8')
-    return JSON.parse(raw) as HistoryData
-  } catch {
-    return { entries: [] }
+function dedupeEntries(entries: HistoryEntry[]): HistoryEntry[] {
+  const seen = new Set<string>()
+  const out: HistoryEntry[] = []
+  for (const entry of entries) {
+    if (!entry || typeof entry.filePath !== 'string' || !entry.filePath.trim()) continue
+    const key = normalizePathKey(entry.filePath)
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(entry)
   }
+  return out
+}
+
+function loadData(): HistoryData {
+  const data = readJsonFile<HistoryData>(getFilePath(), { entries: [] })
+  return { entries: dedupeEntries(Array.isArray(data.entries) ? data.entries : []) }
 }
 
 function saveData(data: HistoryData): void {
-  fs.writeFileSync(getFilePath(), JSON.stringify(data, null, 2), 'utf-8')
+  writeJsonFile(getFilePath(), { entries: dedupeEntries(data.entries) })
 }
 
 export function initHistoryStore(dir: string): void {
@@ -49,12 +60,16 @@ export function listHistory(): HistoryEntry[] {
 
 export function addHistory(entry: Omit<HistoryEntry, 'lastOpened' | 'pinned' | 'openCount' | 'exists'>): void {
   const data = loadData()
-  const existing = data.entries.find((e) => e.filePath === entry.filePath)
+  const key = normalizePathKey(entry.filePath)
+  const existing = data.entries.find((e) => normalizePathKey(e.filePath) === key)
   if (existing) {
-    // 已存在：置顶、刷新时间、累计打开次数，保留固定状态
+    // 已存在：刷新时间、累计打开次数，保留固定状态
     existing.lastOpened = new Date().toISOString()
-    existing.openCount += 1
+    existing.openCount = (existing.openCount ?? 0) + 1
     existing.fileSize = entry.fileSize
+    existing.fileName = entry.fileName
+    existing.fileCategory = entry.fileCategory
+    existing.pinned = !!existing.pinned
   } else {
     const newEntry: HistoryEntry = {
       ...entry,
@@ -65,33 +80,36 @@ export function addHistory(entry: Omit<HistoryEntry, 'lastOpened' | 'pinned' | '
     }
     data.entries.unshift(newEntry)
   }
-  // 限制条目数（固定项不因限额被清除）
-  if (data.entries.length > MAX_ITEMS) {
-    const overflow = data.entries.slice(MAX_ITEMS).filter((e) => !e.pinned)
-    if (overflow.length > 0) {
-      const overflowSet = new Set(overflow.map((e) => e.filePath))
-      data.entries = data.entries.filter((e) => e.pinned || !overflowSet.has(e.filePath))
-    }
+
+  // 超过上限时优先移除最旧的未固定记录；固定项不受上限影响
+  const maxItems = Math.max(1, getSettings().maxHistoryItems)
+  if (data.entries.length > maxItems) {
+    const pinned = data.entries.filter((e) => e.pinned)
+    const unpinned = data.entries
+      .filter((e) => !e.pinned)
+      .sort((a, b) => new Date(b.lastOpened).getTime() - new Date(a.lastOpened).getTime())
+    const keepUnpinned = Math.max(0, maxItems - pinned.length)
+    data.entries = [...pinned, ...unpinned.slice(0, keepUnpinned)]
   }
   saveData(data)
 }
 
 export function removeHistory(filePath: string): void {
+  const key = normalizePathKey(filePath)
   const data = loadData()
-  data.entries = data.entries.filter((e) => e.filePath !== filePath)
+  data.entries = data.entries.filter((e) => normalizePathKey(e.filePath) !== key)
   saveData(data)
 }
 
 export function clearHistory(): void {
-  // 仅清除未固定的记录，保留用户固定的常用文件
-  const data = loadData()
-  data.entries = data.entries.filter((e) => e.pinned)
-  saveData(data)
+  // 与界面文案保持一致（“固定项也会一并清除”）：清空即全部清空
+  saveData({ entries: [] })
 }
 
 export function togglePinHistory(filePath: string): void {
+  const key = normalizePathKey(filePath)
   const data = loadData()
-  const entry = data.entries.find((e) => e.filePath === filePath)
+  const entry = data.entries.find((e) => normalizePathKey(e.filePath) === key)
   if (entry) {
     entry.pinned = !entry.pinned
     saveData(data)

@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { settings, updateSettings, historyList, loadHistory, loadSettings } from '../store'
+import { settings, updateSettings, historyList, loadHistory, resetAppSettings } from '../store'
 import AppIcon from './AppIcon.vue'
+import type { StartupAnimationVariant } from '../../../shared/types'
 
 /**
  * 设置面板：所有修改即时生效并持久化到 %APPDATA%/MdPad/settings.json
- * 分组：外观 / 编辑器 / 行为 / 历史记录 / 关于
+ * 分组：外观 / 启动 / 编辑器 / 行为 / 历史记录 / 关于
  */
 
 const props = defineProps<{
@@ -16,6 +17,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:modelValue': [value: boolean]
   'clear-history': []
+  'preview-startup': [variant: StartupAnimationVariant]
 }>()
 
 const visible = computed({
@@ -23,7 +25,7 @@ const visible = computed({
   set: (v: boolean) => emit('update:modelValue', v)
 })
 
-const activeGroup = ref<'appearance' | 'editor' | 'behavior' | 'history' | 'about'>('appearance')
+const activeGroup = ref<'appearance' | 'startup' | 'editor' | 'behavior' | 'history' | 'about'>('appearance')
 
 const dataDir = ref('')
 const appVersion = ref('')
@@ -42,48 +44,57 @@ function patch<K extends keyof typeof settings.value>(key: K, value: (typeof set
 }
 
 const FONT_OPTIONS = [
-  { label: "Cascadia Code（推荐）", value: "'Cascadia Code', 'Consolas', monospace" },
-  { label: 'Consolas', value: "'Consolas', monospace" },
-  { label: 'JetBrains Mono', value: "'JetBrains Mono', 'Consolas', monospace" },
-  { label: 'Fira Code', value: "'Fira Code', 'Consolas', monospace" },
+  { label: "Cascadia Code（推荐）", value: "'Cascadia Code', 'Consolas', 'Microsoft YaHei', monospace" },
+  { label: 'Consolas', value: "'Consolas', 'Microsoft YaHei', monospace" },
+  { label: 'JetBrains Mono', value: "'JetBrains Mono', 'Consolas', 'Microsoft YaHei', monospace" },
+  { label: 'Fira Code', value: "'Fira Code', 'Consolas', 'Microsoft YaHei', monospace" },
   { label: '等线 DengXian', value: "'DengXian', 'Microsoft YaHei', monospace" }
 ]
 
-const missingCount = computed(() => historyList.value.filter((e) => !e.exists).length)
+const STARTUP_VARIANTS = [
+  { value: 'signature', name: '品牌仪式', description: '深色品牌页，过渡到浅色系统状态' },
+  { value: 'focus', name: '深色专注', description: '全程深色，轻量状态与环形动效' }
+] as const
+
+const missingCount = computed(() => historyList.value.filter((e) => !e.exists && !e.pinned).length)
+const pinnedMissingCount = computed(() => historyList.value.filter((e) => !e.exists && e.pinned).length)
 
 async function openDataDir(): Promise<void> {
   await window.mdpad.shell.openPath(dataDir.value)
 }
 
 async function resetSettings(): Promise<void> {
-  await ElMessageBox.confirm('确定要恢复所有设置为默认值吗？', '恢复默认设置', {
-    confirmButtonText: '恢复默认',
-    cancelButtonText: '取消',
-    type: 'warning'
-  })
-  await updateSettings({
-    theme: 'system',
-    defaultViewMode: 'edit',
-    fontSize: 14,
-    fontFamily: "'Cascadia Code', 'Consolas', monospace",
-    tabSize: 2,
-    wordWrap: true,
-    showLineNumbers: true,
-    sidebarVisible: true,
-    sidebarWidth: 280,
-    sidebarTab: 'history',
-    confirmOnClose: true,
-    autoSave: false,
-    autoSaveDelay: 2000,
-    restoreLastSession: true,
-    maxHistoryItems: 200
-  })
-  await loadSettings()
+  try {
+    await ElMessageBox.confirm('确定要恢复所有界面设置为默认值吗？会话、历史与分类不会被清除。', '恢复默认设置', {
+      confirmButtonText: '恢复默认',
+      cancelButtonText: '取消',
+      type: 'warning'
+    })
+  } catch {
+    return
+  }
+  await resetAppSettings()
   ElMessage.success('已恢复默认设置')
 }
 
-async function refreshHistory(): Promise<void> {
+async function purgeMissing(): Promise<void> {
+  const removable = historyList.value.filter((e) => !e.exists && !e.pinned)
+  if (removable.length === 0) return
+  try {
+    await ElMessageBox.confirm(
+      `将移除 ${removable.length} 条失效记录${pinnedMissingCount.value ? `；${pinnedMissingCount.value} 条已固定的失效记录会保留` : ''}。`,
+      '清理失效记录',
+      { confirmButtonText: '清理', cancelButtonText: '取消', type: 'warning' }
+    )
+  } catch {
+    return
+  }
+  // 与历史面板一致：串行删除，避免并发读改写 history.json
+  for (const entry of removable) {
+    await window.mdpad.history.remove(entry.filePath)
+  }
   await loadHistory()
+  ElMessage.success(`已清理 ${removable.length} 条失效记录`)
 }
 </script>
 
@@ -91,34 +102,38 @@ async function refreshHistory(): Promise<void> {
   <el-dialog
     v-model="visible"
     title="设置"
-    width="620px"
+    width="760px"
     :close-on-click-modal="false"
     class="settings-dialog"
   >
     <div class="settings-body">
       <!-- 左侧分组导航 -->
-      <div class="settings-nav">
-        <div class="nav-item" :class="{ active: activeGroup === 'appearance' }" @click="activeGroup = 'appearance'">
+      <div class="settings-nav" aria-label="设置分组">
+        <button type="button" class="nav-item" :class="{ active: activeGroup === 'appearance' }" @click="activeGroup = 'appearance'">
           <AppIcon name="sun" :size="15" /><span>外观</span>
-        </div>
-        <div class="nav-item" :class="{ active: activeGroup === 'editor' }" @click="activeGroup = 'editor'">
+        </button>
+        <button type="button" class="nav-item" :class="{ active: activeGroup === 'startup' }" @click="activeGroup = 'startup'">
+          <AppIcon name="monitor" :size="15" /><span>启动</span>
+        </button>
+        <button type="button" class="nav-item" :class="{ active: activeGroup === 'editor' }" @click="activeGroup = 'editor'">
           <AppIcon name="pencil" :size="15" /><span>编辑器</span>
-        </div>
-        <div class="nav-item" :class="{ active: activeGroup === 'behavior' }" @click="activeGroup = 'behavior'">
+        </button>
+        <button type="button" class="nav-item" :class="{ active: activeGroup === 'behavior' }" @click="activeGroup = 'behavior'">
           <AppIcon name="settings" :size="15" /><span>行为</span>
-        </div>
-        <div class="nav-item" :class="{ active: activeGroup === 'history' }" @click="activeGroup = 'history'">
+        </button>
+        <button type="button" class="nav-item" :class="{ active: activeGroup === 'history' }" @click="activeGroup = 'history'">
           <AppIcon name="clock" :size="15" /><span>历史记录</span>
-        </div>
-        <div class="nav-item" :class="{ active: activeGroup === 'about' }" @click="activeGroup = 'about'">
+        </button>
+        <button type="button" class="nav-item" :class="{ active: activeGroup === 'about' }" @click="activeGroup = 'about'">
           <AppIcon name="help" :size="15" /><span>关于</span>
-        </div>
+        </button>
       </div>
 
       <!-- 右侧设置项 -->
       <div class="settings-panel">
         <!-- 外观 -->
         <template v-if="activeGroup === 'appearance'">
+          <div class="panel-heading"><strong>外观</strong><span>工作台主题与侧栏布局</span></div>
           <div class="row">
             <div class="row-label"><span>主题</span><span class="row-hint">跟随系统会随 Windows 主题自动切换</span></div>
             <el-radio-group :model-value="settings.theme" size="small" @update:model-value="(v: any) => patch('theme', v)">
@@ -128,21 +143,18 @@ async function refreshHistory(): Promise<void> {
             </el-radio-group>
           </div>
           <div class="row">
-            <div class="row-label"><span>侧边栏</span><span class="row-hint">启动时是否展开侧边栏</span></div>
+            <div class="row-label"><span>侧边栏</span><span class="row-hint">控制侧边栏当前是否显示，并记住折叠状态</span></div>
             <el-switch :model-value="settings.sidebarVisible" @update:model-value="(v: any) => patch('sidebarVisible', !!v)" />
           </div>
           <div class="row">
-            <div class="row-label"><span>默认页签</span><span class="row-hint">侧边栏启动时显示的页签</span></div>
-            <el-radio-group :model-value="settings.sidebarTab" size="small" @update:model-value="(v: any) => patch('sidebarTab', v)">
-              <el-radio-button value="history">历史记录</el-radio-button>
-              <el-radio-button value="category">分类管理</el-radio-button>
-            </el-radio-group>
+            <div class="row-label"><span>历史记录抽屉</span><span class="row-hint">固定在侧栏底部，可随时收起，也可拖动分隔条调整高度</span></div>
+            <el-switch :model-value="settings.sidebarHistoryOpen" @update:model-value="(v: any) => patch('sidebarHistoryOpen', !!v)" />
           </div>
           <div class="row">
             <div class="row-label"><span>侧边栏宽度</span><span class="row-hint">当前 {{ settings.sidebarWidth }} px（也可直接拖拽边缘调整）</span></div>
             <el-slider
               :model-value="settings.sidebarWidth"
-              :min="200"
+              :min="240"
               :max="420"
               :step="10"
               size="small"
@@ -150,10 +162,62 @@ async function refreshHistory(): Promise<void> {
               @update:model-value="(v: any) => patch('sidebarWidth', Number(v))"
             />
           </div>
+          <div class="row">
+            <div class="row-label"><span>未分类区域高度</span><span class="row-hint">当前 {{ settings.categoryUncategorizedHeight }} px（也可拖拽分类管理中的分隔条）</span></div>
+            <el-slider
+              :model-value="settings.categoryUncategorizedHeight"
+              :min="120"
+              :max="420"
+              :step="10"
+              size="small"
+              style="width: 180px"
+              @update:model-value="(v: any) => patch('categoryUncategorizedHeight', Number(v))"
+            />
+          </div>
+        </template>
+        <template v-else-if="activeGroup === 'startup'">
+          <div class="panel-heading"><strong>启动</strong><span>开屏动画与上次会话</span></div>
+          <div class="row">
+            <div class="row-label"><span>开屏动画</span><span class="row-hint">完整约 9 秒；可在卡片右侧预览，Esc 或关闭按钮退出</span></div>
+            <el-switch :model-value="settings.startupAnimationEnabled" @update:model-value="(v: any) => patch('startupAnimationEnabled', !!v)" />
+          </div>
+          <div class="startup-options" :class="{ disabled: !settings.startupAnimationEnabled }">
+            <div
+              v-for="variant in STARTUP_VARIANTS"
+              :key="variant.value"
+              class="startup-option"
+              :class="{ active: settings.startupAnimationVariant === variant.value }"
+              role="button"
+              :tabindex="settings.startupAnimationEnabled ? 0 : -1"
+              :aria-pressed="settings.startupAnimationVariant === variant.value"
+              :aria-disabled="!settings.startupAnimationEnabled"
+              @click="settings.startupAnimationEnabled && patch('startupAnimationVariant', variant.value)"
+              @keydown.enter.self.prevent="settings.startupAnimationEnabled && patch('startupAnimationVariant', variant.value)"
+              @keydown.space.self.prevent="settings.startupAnimationEnabled && patch('startupAnimationVariant', variant.value)"
+            >
+              <span class="option-preview" :class="variant.value"><span class="option-mark">M<span>D</span></span></span>
+              <span class="option-copy"><strong>{{ variant.name }}</strong><small>{{ variant.description }}</small></span>
+              <button
+                class="option-play"
+                type="button"
+                :disabled="!settings.startupAnimationEnabled"
+                :title="`预览${variant.name}开屏动画`"
+                @click.stop="emit('preview-startup', variant.value)"
+              >
+                <AppIcon name="eye" :size="13" />
+                <span>预览</span>
+              </button>
+            </div>
+          </div>
+          <div class="row">
+            <div class="row-label"><span>恢复上次会话</span><span class="row-hint">启动时重新打开上次关闭前的文件与标签</span></div>
+            <el-switch :model-value="settings.restoreLastSession" @update:model-value="(v: any) => patch('restoreLastSession', !!v)" />
+          </div>
         </template>
 
         <!-- 编辑器 -->
         <template v-else-if="activeGroup === 'editor'">
+          <div class="panel-heading"><strong>编辑器</strong><span>输入、阅读与 Markdown 预览</span></div>
           <div class="row">
             <div class="row-label"><span>字号</span><span class="row-hint">当前 {{ settings.fontSize }} px</span></div>
             <el-slider
@@ -219,6 +283,7 @@ async function refreshHistory(): Promise<void> {
 
         <!-- 行为 -->
         <template v-else-if="activeGroup === 'behavior'">
+          <div class="panel-heading"><strong>行为</strong><span>保存、关闭与文件变更处理</span></div>
           <div class="row">
             <div class="row-label"><span>关闭窗口前确认</span><span class="row-hint">存在未保存内容时弹出确认（含 Alt+F4）</span></div>
             <el-switch :model-value="settings.confirmOnClose" @update:model-value="(v: any) => patch('confirmOnClose', !!v)" />
@@ -240,14 +305,9 @@ async function refreshHistory(): Promise<void> {
               @update:model-value="(v: any) => patch('autoSaveDelay', Number(v))"
             />
           </div>
-          <div class="row">
-            <div class="row-label"><span>启动时恢复上次会话</span><span class="row-hint">重新打开上次关闭时正在编辑的文件</span></div>
-            <el-switch :model-value="settings.restoreLastSession" @update:model-value="(v: any) => patch('restoreLastSession', !!v)" />
-          </div>
         </template>
-
-        <!-- 历史记录 -->
         <template v-else-if="activeGroup === 'history'">
+          <div class="panel-heading"><strong>历史记录</strong><span>保留数量与失效记录清理</span></div>
           <div class="row">
             <div class="row-label"><span>最大记录数</span><span class="row-hint">超出后自动移除最旧的未固定记录（当前 {{ historyList.length }} 条）</span></div>
             <el-input-number
@@ -261,9 +321,9 @@ async function refreshHistory(): Promise<void> {
             />
           </div>
           <div class="row">
-            <div class="row-label"><span>失效记录</span><span class="row-hint">指向已被删除或移动文件的记录</span></div>
-            <el-button size="small" :disabled="missingCount === 0" @click="refreshHistory">
-              重新检测（{{ missingCount }}）
+            <div class="row-label"><span>失效记录</span><span class="row-hint">指向已被删除或移动文件的记录；固定项不会被清理</span></div>
+            <el-button size="small" :disabled="missingCount === 0" @click="purgeMissing">
+              清理失效（{{ missingCount }}）
             </el-button>
           </div>
           <div class="row">
@@ -305,7 +365,39 @@ async function refreshHistory(): Promise<void> {
 .settings-body {
   display: flex;
   gap: 16px;
-  min-height: 320px;
+  min-height: 300px;
+  align-items: stretch;
+}
+
+:global(.settings-dialog) {
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+:global(.settings-dialog .el-dialog__header) {
+  margin: 0;
+  padding: 17px 22px 13px;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+}
+
+:global(.settings-dialog .el-dialog__title) {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+:global(.settings-dialog .el-dialog__body) {
+  padding: 16px 22px 10px;
+}
+
+:global(.settings-dialog .el-dialog__footer) {
+  padding: 11px 22px 14px;
+  border-top: 1px solid var(--el-border-color-lighter);
+}
+
+:global(.settings-dialog .el-dialog__headerbtn) {
+  top: 12px;
+  right: 14px;
 }
 
 .settings-nav {
@@ -318,13 +410,18 @@ async function refreshHistory(): Promise<void> {
 .nav-item {
   display: flex;
   align-items: center;
+  width: 100%;
   gap: 8px;
-  padding: 8px 10px;
+  padding: 9px 10px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  font: inherit;
   font-size: 13px;
   color: var(--el-text-color-regular);
-  border-radius: 4px;
+  border-radius: 6px;
   cursor: pointer;
-  transition: all 0.12s;
+  transition: background 0.15s, color 0.15s, box-shadow 0.15s;
 }
 
 .nav-item:hover {
@@ -335,15 +432,39 @@ async function refreshHistory(): Promise<void> {
 .nav-item.active {
   background: var(--el-color-primary-light-9);
   color: var(--el-color-primary);
-  font-weight: 500;
+  font-weight: 600;
+  box-shadow: inset 3px 0 0 var(--el-color-primary);
 }
 
 .settings-panel {
   flex: 1;
   min-width: 0;
+  max-height: min(540px, 62vh);
+  overflow-y: auto;
+  scrollbar-gutter: stable;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
+  padding-right: 4px;
+}
+
+.panel-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+}
+
+.panel-heading strong {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+}
+
+.panel-heading span {
+  font-size: 11px;
+  color: var(--el-text-color-secondary);
 }
 
 .row {
@@ -367,6 +488,101 @@ async function refreshHistory(): Promise<void> {
   color: var(--el-text-color-placeholder);
   line-height: 1.4;
   word-break: break-all;
+}
+
+.startup-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.startup-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 8px;
+  background: var(--md-surface);
+  color: var(--el-text-color-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
+}
+
+.startup-option:focus-visible {
+  outline: 2px solid var(--el-color-primary-light-5);
+  outline-offset: 1px;
+}
+
+.startup-option:hover {
+  border-color: var(--el-color-primary-light-5);
+}
+
+.startup-option.active {
+  border-color: var(--el-color-primary);
+  background: var(--el-color-primary-light-9);
+  box-shadow: 0 0 0 1px var(--el-color-primary-light-7);
+}
+
+.startup-options.disabled .startup-option {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.option-preview {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 40px;
+  flex: 0 0 52px;
+  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #72c2aa;
+}
+
+.option-preview.signature { background: linear-gradient(135deg, #10191b 0 52%, #edf0eb 52% 100%); }
+.option-preview.focus { background: #10191b; }
+.option-mark {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 5px;
+  border: 1px solid currentColor;
+  border-radius: 5px;
+  letter-spacing: -0.08em;
+}
+.option-mark span { color: #72c2aa; }
+.option-copy { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.option-copy strong { font-size: 12px; font-weight: 600; }
+.option-copy small { color: var(--el-text-color-secondary); font-size: 10px; line-height: 1.4; }
+
+.option-play {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--el-color-primary-light-7);
+  border-radius: 6px;
+  background: var(--md-surface);
+  color: var(--el-color-primary);
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s, color 0.14s;
+}
+
+.option-play:hover {
+  background: var(--el-color-primary-light-9);
+  border-color: var(--el-color-primary-light-5);
+}
+
+.option-play:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
 }
 
 .about {
@@ -404,5 +620,11 @@ async function refreshHistory(): Promise<void> {
   font-size: 11px;
   color: var(--el-text-color-placeholder);
   line-height: 32px;
+}
+
+@media (max-width: 720px) {
+  .settings-nav { width: 108px; }
+  .startup-options { grid-template-columns: 1fr; }
+  .row { align-items: flex-start; flex-wrap: wrap; }
 }
 </style>

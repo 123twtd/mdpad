@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { historyList, loadHistory, openFileInTab } from '../store'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { historyList, loadHistory, openFileInTab, settings, updateSettings } from '../store'
 import TypeBadge from './TypeBadge.vue'
 import AppIcon from './AppIcon.vue'
+import { formatBytes } from '../lib/imageEmbed'
 import type { HistoryEntry } from '../../../shared/types'
 
 /** 历史记录面板：
@@ -13,6 +15,22 @@ import type { HistoryEntry } from '../../../shared/types'
  */
 
 const searchText = ref('')
+
+/* ---------- 分组折叠（跨页签 / 重启保留） ---------- */
+
+const collapsedGroups = ref<Set<string>>(new Set(settings.value.historyCollapsedGroups))
+
+function isCollapsed(key: string): boolean {
+  return searchText.value.trim() ? false : collapsedGroups.value.has(key)
+}
+
+function toggleGroup(key: string): void {
+  const next = new Set(collapsedGroups.value)
+  if (next.has(key)) next.delete(key)
+  else next.add(key)
+  collapsedGroups.value = next
+  void updateSettings({ historyCollapsedGroups: [...next] })
+}
 
 const emit = defineEmits<{
   /** 请求将某文件添加到虚拟分类（由 App 弹出选择框） */
@@ -57,7 +75,8 @@ const groups = computed(() => {
   return buckets.filter((b) => b.items.length > 0)
 })
 
-const missingCount = computed(() => historyList.value.filter((e) => !e.exists).length)
+const missingCount = computed(() => historyList.value.filter((e) => !e.exists && !e.pinned).length)
+const pinnedMissingCount = computed(() => historyList.value.filter((e) => !e.exists && e.pinned).length)
 
 /* ---------- 工具 ---------- */
 
@@ -69,17 +88,23 @@ function formatTime(isoStr: string): string {
   return `${d.getMonth() + 1}/${d.getDate()} ${d.toTimeString().slice(0, 5)}`
 }
 
-function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-}
-
 /* ---------- 操作 ---------- */
 
 async function openEntry(entry: HistoryEntry): Promise<void> {
-  if (!entry.exists) return
-  await openFileInTab(entry.filePath)
+  if (!entry.exists) {
+    ElMessage.warning('文件已被删除或移动，无法打开')
+    return
+  }
+  const tab = await openFileInTab(entry.filePath)
+  if (!tab) ElMessage.error('打开文件失败，文件可能已被移动或删除')
+}
+
+/** 历史行可拖到分类管理中的分类行，等价于加入该分类；不改变原文件位置 */
+function onEntryDragStart(event: DragEvent, filePath: string): void {
+  if (!event.dataTransfer) return
+  event.dataTransfer.effectAllowed = 'copy'
+  event.dataTransfer.setData('text/mdpad-path', filePath)
+  event.dataTransfer.setData('text/plain', filePath)
 }
 
 async function togglePin(entry: HistoryEntry): Promise<void> {
@@ -93,14 +118,31 @@ async function removeEntry(entry: HistoryEntry): Promise<void> {
 }
 
 async function showInFolder(entry: HistoryEntry): Promise<void> {
-  await window.mdpad.shell.showInFolder(entry.filePath)
+  try {
+    await window.mdpad.shell.showInFolder(entry.filePath)
+  } catch (e) {
+    ElMessage.error(`无法在资源管理器中显示：${e instanceof Error ? e.message : String(e)}`)
+  }
 }
 
 async function purgeMissing(): Promise<void> {
-  for (const e of historyList.value.filter((x) => !x.exists && !x.pinned)) {
-    await window.mdpad.history.remove(e.filePath)
+  const removable = historyList.value.filter((x) => !x.exists && !x.pinned)
+  if (removable.length === 0) return
+  try {
+    await ElMessageBox.confirm(
+      `将移除 ${removable.length} 条指向已删除文件的记录${pinnedMissingCount.value ? `；${pinnedMissingCount.value} 条已固定的失效记录会保留` : ''}。`,
+      '清理失效记录',
+      { confirmButtonText: '清理', cancelButtonText: '取消', type: 'warning' }
+    )
+  } catch {
+    return
+  }
+  // 主进程每次删除都会重写 history.json，必须串行，避免并发读改写互相覆盖
+  for (const entry of removable) {
+    await window.mdpad.history.remove(entry.filePath)
   }
   await loadHistory()
+  ElMessage.success(`已清理 ${removable.length} 条失效记录`)
 }
 
 /* ---------- 右键菜单 ---------- */
@@ -159,49 +201,57 @@ function addCurrentToCategory(): void {
 
     <div class="history-scroll">
       <div v-for="group in groups" :key="group.key" class="history-group">
-        <div class="group-title">
+        <div
+          class="group-title"
+          :class="{ collapsed: isCollapsed(group.key) }"
+          @click="toggleGroup(group.key)"
+        >
+          <AppIcon
+            :name="isCollapsed(group.key) ? 'chevron-right' : 'chevron-down'"
+            :size="11"
+            :stroke-width="2.2"
+            class="group-chevron"
+          />
           <span>{{ group.title }}</span>
           <span class="group-count">{{ group.items.length }}</span>
         </div>
-        <div
-          v-for="entry in group.items"
-          :key="entry.filePath"
-          class="history-item"
-          :class="{ missing: !entry.exists }"
-          :title="entry.filePath"
-          @click="openEntry(entry)"
-          @contextmenu="openContextMenu($event, entry)"
-        >
-          <TypeBadge :category="entry.fileCategory" :size="14" />
-          <div class="item-main">
-            <div class="item-name">
-              <span v-if="entry.pinned" class="pin-flag" title="已固定">
-                <AppIcon name="pin" :size="11" :stroke-width="2" filled />
-              </span>
-              <span class="name-text" :class="{ struck: !entry.exists }">{{ entry.fileName }}</span>
-              <span v-if="!entry.exists" class="missing-tag" title="文件已被删除或移动">
-                <AppIcon name="alert" :size="10" :stroke-width="2" />
-                <span>已失效</span>
-              </span>
+        <div v-if="!isCollapsed(group.key)" class="group-items">
+          <div
+            v-for="entry in group.items"
+            :key="entry.filePath"
+            class="history-item"
+            :class="{ missing: !entry.exists, pinned: entry.pinned }"
+            :title="entry.filePath"
+            draggable="true"
+            @dragstart="onEntryDragStart($event, entry.filePath)"
+            @click="openEntry(entry)"
+            @contextmenu="openContextMenu($event, entry)"
+          >
+            <TypeBadge :category="entry.fileCategory" :size="16" />
+            <div class="item-main">
+              <div class="item-name">
+                <span class="name-text" :class="{ struck: !entry.exists }">{{ entry.fileName }}</span>
+                <span v-if="!entry.exists" class="missing-tag" title="文件已被删除或移动">
+                  <AppIcon name="alert" :size="10" :stroke-width="2" />
+                  <span>已失效</span>
+                </span>
+              </div>
+              <div class="item-path">{{ entry.filePath }}</div>
             </div>
-            <div class="item-meta">
-              <span class="meta-path">{{ entry.filePath }}</span>
-              <span class="meta-dot">·</span>
-              <span>{{ formatTime(entry.lastOpened) }}</span>
-              <span v-if="entry.openCount > 1" class="meta-dot">·</span>
-              <span v-if="entry.openCount > 1">打开 {{ entry.openCount }} 次</span>
+            <div class="item-side">
+              <span class="item-time">{{ formatTime(entry.lastOpened) }}</span>
+              <span class="item-size">
+                {{ formatBytes(entry.fileSize) }}<template v-if="entry.openCount > 1"> · {{ entry.openCount }}×</template>
+              </span>
+              <button
+                class="icon-btn"
+                :class="{ pinned: entry.pinned }"
+                :title="entry.pinned ? '取消固定' : '固定到顶部'"
+                @click.stop="togglePin(entry)"
+              >
+                <AppIcon name="pin" :size="13" :filled="entry.pinned" />
+              </button>
             </div>
-          </div>
-          <div class="item-side">
-            <span class="item-size">{{ formatSize(entry.fileSize) }}</span>
-            <button
-              class="icon-btn"
-              :class="{ pinned: entry.pinned }"
-              :title="entry.pinned ? '取消固定' : '固定到顶部'"
-              @click.stop="togglePin(entry)"
-            >
-              <AppIcon name="pin" :size="13" :filled="entry.pinned" />
-            </button>
           </div>
         </div>
       </div>
@@ -336,17 +386,39 @@ function addCurrentToCategory(): void {
 }
 
 .history-group {
-  margin-bottom: 4px;
+  margin-bottom: 2px;
 }
 
 .group-title {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 8px 12px 4px;
-  font-size: 11px;
+  gap: 5px;
+  padding: 9px 12px 4px;
+  font-size: 10.5px;
   font-weight: 600;
+  letter-spacing: 0.3px;
   color: var(--el-text-color-secondary);
+  cursor: pointer;
+  user-select: none;
+  border-radius: 4px;
+}
+
+.group-title:hover {
+  background: var(--md-hover);
+}
+
+.group-title.collapsed {
+  padding-bottom: 7px;
+}
+
+.group-chevron {
+  color: var(--el-text-color-placeholder);
+  flex-shrink: 0;
+}
+
+.group-items {
+  display: flex;
+  flex-direction: column;
 }
 
 .group-count {
@@ -355,16 +427,23 @@ function addCurrentToCategory(): void {
 }
 
 .history-item {
-  display: flex;
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
   align-items: center;
-  gap: 8px;
-  padding: 6px 12px;
+  gap: 10px;
+  margin: 1px 6px;
+  padding: 9px 8px 9px 9px;
+  border-radius: 6px;
   cursor: pointer;
-  transition: background 0.1s;
+  transition: background 0.12s;
 }
 
 .history-item:hover {
-  background: var(--el-fill-color-light);
+  background: var(--md-hover);
+}
+
+.history-item.pinned {
+  background: var(--el-fill-color-lighter);
 }
 
 .history-item.missing {
@@ -372,22 +451,20 @@ function addCurrentToCategory(): void {
 }
 
 .item-main {
-  flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
 }
 
 .item-name {
   display: flex;
   align-items: center;
-  gap: 4px;
-  font-size: 12px;
+  gap: 5px;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 500;
   color: var(--el-text-color-primary);
-}
-
-.pin-flag {
-  display: inline-flex;
-  align-items: center;
-  color: var(--el-color-primary);
 }
 
 .name-text {
@@ -413,56 +490,65 @@ function addCurrentToCategory(): void {
   line-height: 14px;
 }
 
-.item-meta {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 10px;
-  color: var(--el-text-color-placeholder);
-  margin-top: 2px;
-  overflow: hidden;
-}
-
-.meta-path {
+.item-path {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 160px;
-}
-
-.meta-dot {
-  color: var(--el-border-color);
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--el-text-color-placeholder);
 }
 
 .item-side {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto 20px;
+  grid-template-rows: auto auto;
   align-items: center;
-  gap: 4px;
+  justify-items: end;
+  column-gap: 4px;
+  row-gap: 1px;
   flex-shrink: 0;
+  min-width: 64px;
+}
+
+.item-time {
+  grid-column: 1;
+  grid-row: 1;
+  font-size: 10.5px;
+  color: var(--el-text-color-secondary);
+  white-space: nowrap;
 }
 
 .item-size {
+  grid-column: 1 / span 2;
+  grid-row: 2;
   font-size: 10px;
   color: var(--el-text-color-placeholder);
   white-space: nowrap;
 }
 
 .icon-btn {
+  grid-column: 2;
+  grid-row: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  width: 20px;
+  height: 20px;
   border: none;
   background: transparent;
   cursor: pointer;
   color: var(--el-text-color-placeholder);
-  padding: 2px;
-  border-radius: 3px;
+  padding: 0;
+  border-radius: 4px;
   opacity: 0;
+  pointer-events: none;
   transition: opacity 0.15s, color 0.15s, background 0.15s;
 }
 
 .history-item:hover .icon-btn {
   opacity: 1;
+  pointer-events: auto;
 }
 
 .icon-btn:hover {
@@ -473,6 +559,7 @@ function addCurrentToCategory(): void {
 /* 已固定的条目始终显示图钉，且保持主色 */
 .icon-btn.pinned {
   opacity: 1;
+  pointer-events: auto;
   color: var(--el-color-primary);
 }
 

@@ -48,12 +48,18 @@ const requestCloseChannel = bufferedChannel<void>('window:requestClose')
 
 const api: MdPadApi = {
   file: {
-    open: () => invoke<string | null>('file:open'),
+    open: () => invoke<string[]>('file:open'),
     openPath: (filePath: string) => invoke('file:openPath', filePath),
     save: (params) => invoke('file:save', params),
-    saveAs: (content: string, defaultName: string) => invoke<string | null>('file:saveAs', content, defaultName),
-    readDir: (dirPath: string) => invoke<string[]>('file:readDir', dirPath),
-    exists: (filePath: string) => invoke<boolean>('file:exists', filePath)
+    saveAs: (content: string, defaultName: string, encoding?, lineEnding?) =>
+      invoke<string | null>('file:saveAs', content, defaultName, encoding, lineEnding),
+    exists: (filePath: string) => invoke<boolean>('file:exists', filePath),
+    stat: (filePath: string) => invoke('file:stat', filePath)
+  },
+  export: {
+    markdown: (request) => invoke('export:markdown', request),
+    bundle: (request) => invoke('export:bundle', request),
+    html: (request) => invoke('export:html', request)
   },
   window: {
     minimize: () => invoke('window:minimize'),
@@ -65,7 +71,8 @@ const api: MdPadApi = {
   },
   shell: {
     showInFolder: (filePath: string) => invoke('shell:showInFolder', filePath),
-    openPath: (targetPath: string) => invoke('shell:openPath', targetPath)
+    openPath: (targetPath: string) => invoke('shell:openPath', targetPath),
+    openExternal: (url: string) => invoke('shell:openExternal', url)
   },
   history: {
     list: () => invoke('history:list'),

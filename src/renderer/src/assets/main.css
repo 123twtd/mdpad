@@ -1,12 +1,96 @@
 /* MdPad 全局样式 */
 
+:root {
+  /* 工作台色阶：中性表面 + 单一青绿强调色 */
+  --md-chrome-bg: #f5f7fa;
+  --md-sidebar-bg: #f8fafc;
+  --md-surface: #ffffff;
+  --md-editor-bg: #ffffff;
+  --md-border: #e4eaf0;
+  --md-soft-bg: #eef2f5;
+  --md-hover: #edf2f5;
+  --md-shadow: 0 12px 32px rgba(15, 23, 42, 0.12);
+
+  --el-color-primary: #0f766e;
+  --el-color-primary-light-3: #4da39b;
+  --el-color-primary-light-5: #83bcb5;
+  --el-color-primary-light-7: #b4d8d3;
+  --el-color-primary-light-8: #d0e7e3;
+  --el-color-primary-light-9: #e7f3f1;
+  --el-color-primary-dark-2: #0b5f59;
+
+  --el-text-color-primary: #1f2937;
+  --el-text-color-regular: #3f4b59;
+  --el-text-color-secondary: #6b7785;
+  --el-text-color-placeholder: #9aa6b2;
+  --el-border-color: #dbe2ea;
+  --el-border-color-light: #e4e9ef;
+  --el-border-color-lighter: #e9edf2;
+  --el-border-color-extra-light: #eff2f6;
+  --el-fill-color: #eef2f5;
+  --el-fill-color-light: #f3f5f7;
+  --el-fill-color-lighter: #f7f9fb;
+
+  /* 预览代码块配色：与 highlight.js 的 class 名称对应 */
+  --md-code-bg: #f6f8fa;
+  --md-code-text: #24292f;
+  --md-code-comment: #6e7781;
+  --md-code-keyword: #cf222e;
+  --md-code-string: #0a3069;
+  --md-code-number: #0550ae;
+  --md-code-title: #8250df;
+  --md-code-builtin: #953800;
+  --md-code-attr: #116329;
+  --md-code-meta: #57606a;
+}
+
+html.dark {
+  --md-chrome-bg: #111719;
+  --md-sidebar-bg: #141a1c;
+  --md-surface: #1a2225;
+  --md-editor-bg: #111719;
+  --md-border: #293236;
+  --md-soft-bg: #1d272a;
+  --md-hover: #202a2e;
+  --md-shadow: 0 16px 36px rgba(0, 0, 0, 0.4);
+
+  --el-color-primary: #2aa89a;
+  --el-color-primary-light-3: #54bdb1;
+  --el-color-primary-light-5: #3f9b90;
+  --el-color-primary-light-7: #28675f;
+  --el-color-primary-light-8: #1d4b45;
+  --el-color-primary-light-9: #173c38;
+  --el-color-primary-dark-2: #0f766e;
+
+  --el-text-color-primary: #e5edf0;
+  --el-text-color-regular: #c5d0d4;
+  --el-text-color-secondary: #96a6ad;
+  --el-text-color-placeholder: #71828a;
+  --el-border-color: #344045;
+  --el-border-color-light: #2d383d;
+  --el-border-color-lighter: #293236;
+  --el-border-color-extra-light: #242d31;
+
+  /* 预览代码块配色 */
+  --md-code-bg: #161b22;
+  --md-code-text: #c9d1d9;
+  --md-code-comment: #8b949e;
+  --md-code-keyword: #ff7b72;
+  --md-code-string: #a5d6ff;
+  --md-code-number: #79c0ff;
+  --md-code-title: #d2a8ff;
+  --md-code-builtin: #ffa657;
+  --md-code-attr: #7ee787;
+  --md-code-meta: #8b949e;
+}
+
 .app-container {
   display: flex;
   flex-direction: column;
   height: 100vh;
   width: 100vw;
   overflow: hidden;
-  background: var(--el-bg-color);
+  background: var(--md-chrome-bg);
   color: var(--el-text-color-primary);
 }
 
@@ -16,12 +100,33 @@
   overflow: hidden;
 }
 
+/* 侧栏以宽度收放，而不是整块闪现；编辑区随宽度变化平滑让位 */
+.sidebar-slide-enter-active,
+.sidebar-slide-leave-active {
+  transition:
+    width 0.24s cubic-bezier(0.4, 0, 0.2, 1),
+    min-width 0.24s cubic-bezier(0.4, 0, 0.2, 1),
+    opacity 0.18s ease,
+    transform 0.24s cubic-bezier(0.4, 0, 0.2, 1);
+  overflow: hidden;
+}
+
+.sidebar-slide-enter-from,
+.sidebar-slide-leave-to {
+  width: 0 !important;
+  min-width: 0 !important;
+  opacity: 0;
+  transform: translateX(-10px);
+}
+
 .editor-area {
+  position: relative;
   flex: 1;
   display: flex;
   flex-direction: column;
   overflow: hidden;
   min-width: 0;
+  background: var(--md-editor-bg);
 }
 
 /* 空状态 */
@@ -31,66 +136,82 @@
   align-items: center;
   justify-content: center;
   flex: 1;
-  gap: 10px;
+  gap: 11px;
   color: var(--el-text-color-secondary);
-  padding: 24px;
+  padding: 32px 24px;
+  background: var(--md-editor-bg);
 }
 
 .empty-logo {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 52px;
+  height: 52px;
+  margin-bottom: 5px;
+  border: 1px solid var(--el-color-primary-light-8);
+  border-radius: 15px;
+  background: var(--el-color-primary-light-9);
   color: var(--el-color-primary);
-  opacity: 0.9;
-  margin-bottom: 4px;
 }
 
 .empty-state h2 {
-  font-size: 22px;
-  font-weight: 600;
   color: var(--el-text-color-primary);
-  letter-spacing: 0.5px;
+  font-size: 30px;
+  font-weight: 650;
+  letter-spacing: -0.045em;
 }
 
 .empty-state p {
   font-size: 13px;
+  line-height: 1.7;
 }
 
 .empty-actions {
   display: flex;
-  gap: 12px;
-  margin-top: 10px;
+  gap: 10px;
+  margin-top: 14px;
 }
 
 /* 最近打开的文件（空状态引导） */
 .empty-recent {
-  margin-top: 22px;
-  width: 420px;
+  margin-top: 26px;
+  width: 520px;
   max-width: 100%;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
+  padding: 14px;
+  border: 1px solid var(--md-border);
+  border-radius: 12px;
+  background: var(--md-surface);
+  box-shadow: 0 4px 18px rgba(15, 23, 42, 0.035);
 }
 
 .empty-recent-title {
+  margin: 0 2px 7px;
+  color: var(--el-text-color-secondary);
   font-size: 11px;
-  color: var(--el-text-color-placeholder);
-  letter-spacing: 0.5px;
-  margin-bottom: 4px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
   text-align: left;
 }
 
 .empty-recent-item {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 10px;
-  border-radius: 4px;
+  gap: 9px;
+  padding: 9px 10px;
+  border-radius: 7px;
   cursor: pointer;
   font-size: 12px;
   color: var(--el-text-color-regular);
   text-align: left;
+  transition: background 0.14s, color 0.14s;
 }
 
 .empty-recent-item:hover {
-  background: var(--el-fill-color-light);
+  background: var(--md-hover);
   color: var(--el-text-color-primary);
 }
 
@@ -178,10 +299,10 @@ html.dark {
 .ctx-menu {
   position: fixed;
   z-index: 9999;
-  background: var(--el-bg-color);
-  border: 1px solid var(--el-border-color-light);
-  border-radius: 6px;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.14);
+  background: var(--md-surface);
+  border: 1px solid var(--md-border);
+  border-radius: 10px;
+  box-shadow: var(--md-shadow);
   padding: 4px;
   min-width: 190px;
 }
@@ -235,4 +356,38 @@ html.dark {
   height: 1px;
   background: var(--el-border-color-lighter);
   margin: 4px 6px;
+}
+
+/* ElMessageBox 的 message 默认会折叠换行，
+ * 而分类选择 / 删除确认的提示依赖 \n 分行展示 */
+.el-message-box__message {
+  white-space: pre-line;
+}
+
+/* 启动页退出 */
+.startup-fade-leave-active { transition: opacity 0.38s ease, transform 0.38s ease; }
+.startup-fade-leave-to { opacity: 0; transform: scale(1.015); }
+
+button:focus-visible,
+[role='button']:focus-visible,
+[role='tab']:focus-visible {
+  outline: 2px solid var(--el-color-primary);
+  outline-offset: 2px;
+}
+
+.export-warning-dialog .el-message-box__message {
+  white-space: pre-wrap;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
 }

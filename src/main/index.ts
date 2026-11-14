@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, session } from 'electron'
+import { app, BrowserWindow, Menu, nativeTheme, session } from 'electron'
 import path from 'node:path'
 import { registerIpc } from './ipc'
 import { initHistoryStore } from './historyStore'
@@ -26,6 +26,34 @@ initCategoryStore(userDataDir)
 
 let mainWindow: BrowserWindow | null = null
 
+/** 可直接从命令行 / 右键关联打开的文件扩展名（与打开对话框的过滤器保持一致） */
+const OPENABLE_EXTENSIONS = new Set([
+  '.md', '.markdown', '.txt', '.json', '.yaml', '.yml', '.xml', '.svg',
+  '.html', '.htm', '.css', '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx',
+  '.py', '.log', '.ini', '.cfg', '.conf', '.csv', '.sh', '.bat', '.ps1',
+  '.sql', '.toml', '.properties'
+])
+
+/** 从命令行参数中提取待打开的文件绝对路径（没有则返回 null） */
+function extractFilePath(args: string[]): string | null {
+  // 主进程入口脚本本身也是 .js，不能被当成“用户要打开的文件”。
+  // 用 __dirname 定位入口，比 process.argv[1] 可靠：Chromium 调试参数可能占据 argv[1]。
+  const appEntry = path.resolve(__dirname, 'index.js')
+  const hit = args.find((arg) => {
+    if (!arg || arg.startsWith('-') || !OPENABLE_EXTENSIONS.has(path.extname(arg).toLowerCase())) {
+      return false
+    }
+    const resolved = path.resolve(arg)
+    if (resolved === appEntry) return false
+    try {
+      return fs.statSync(resolved).isFile()
+    } catch {
+      return false
+    }
+  })
+  return hit ? path.resolve(hit) : null
+}
+
 // 单实例锁
 const gotLock = app.requestSingleInstanceLock()
 if (!gotLock) {
@@ -35,13 +63,9 @@ if (!gotLock) {
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore()
       mainWindow.focus()
-      // 从命令行参数中提取文件路径
-      const filePath = commandLine.find((arg) => {
-        const ext = path.extname(arg).toLowerCase()
-        return ['.md', '.markdown', '.txt', '.json', '.yaml', '.yml', '.xml', '.html', '.css', '.js', '.ts', '.py', '.log'].includes(ext)
-      })
+      const filePath = extractFilePath(commandLine)
       if (filePath) {
-        mainWindow.webContents.send('app:openFile', path.resolve(filePath))
+        mainWindow.webContents.send('app:openFile', filePath)
       }
     }
   })
@@ -95,7 +119,8 @@ function setupContentSecurityPolicy(): void {
     "default-src 'self'",
     "script-src 'self'",
     "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data:",
+    // file: 允许预览当前文档旁边的相对路径图片；https: 允许常见远程图片
+    "img-src 'self' data: file: https:",
     "font-src 'self' data:",
     "connect-src 'self'"
   ].join('; ')
@@ -112,6 +137,10 @@ function setupContentSecurityPolicy(): void {
 function createWindow(): void {
   const settings = getSettings()
   const { windowBounds, maximized } = settings
+  const initialBackground =
+    settings.theme === 'dark' || (settings.theme === 'system' && nativeTheme.shouldUseDarkColors)
+      ? '#111719'
+      : '#f5f7fa'
 
   mainWindow = new BrowserWindow({
     width: windowBounds.width,
@@ -127,13 +156,13 @@ function createWindow(): void {
     frame: false,
     ...(process.platform === 'darwin' ? { titleBarStyle: 'hidden' as const } : {}),
     autoHideMenuBar: true,
-    backgroundColor: '#ffffff',
+    backgroundColor: initialBackground,
     icon: path.join(__dirname, '../../resources/icon.ico'),
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false
+      sandbox: true
     }
   })
 
@@ -141,9 +170,10 @@ function createWindow(): void {
     mainWindow.maximize()
   }
 
-  // 保存窗口状态
+  // 保存窗口状态：resize / move 会连续触发，合并成一次写盘，避免拖动窗口时频繁同步 IO
+  let windowStateTimer: ReturnType<typeof setTimeout> | null = null
   const saveWindowState = (): void => {
-    if (!mainWindow) return
+    if (!mainWindow || mainWindow.isDestroyed()) return
     const isMax = mainWindow.isMaximized()
     if (!isMax) {
       const bounds = mainWindow.getBounds()
@@ -155,25 +185,43 @@ function createWindow(): void {
       setSettings({ maximized: true })
     }
   }
+  const scheduleWindowStateSave = (): void => {
+    if (windowStateTimer) clearTimeout(windowStateTimer)
+    windowStateTimer = setTimeout(() => {
+      windowStateTimer = null
+      saveWindowState()
+    }, 250)
+  }
 
-  mainWindow.on('resize', saveWindowState)
-  mainWindow.on('move', saveWindowState)
-  mainWindow.on('maximize', saveWindowState)
-  mainWindow.on('unmaximize', saveWindowState)
+  mainWindow.on('resize', scheduleWindowStateSave)
+  mainWindow.on('move', scheduleWindowStateSave)
+  mainWindow.on('maximize', scheduleWindowStateSave)
+  mainWindow.on('unmaximize', scheduleWindowStateSave)
+  mainWindow.on('close', () => {
+    if (windowStateTimer) {
+      clearTimeout(windowStateTimer)
+      windowStateTimer = null
+    }
+    saveWindowState()
+  })
 
   mainWindow.on('ready-to-show', () => {
     mainWindow?.show()
     // 检查启动时是否有文件参数
-    const filePath = process.argv.find((arg) => {
-      const ext = path.extname(arg).toLowerCase()
-      return ['.md', '.markdown', '.txt', '.json', '.yaml', '.yml', '.xml', '.html', '.css', '.js', '.ts', '.py', '.log'].includes(ext)
-    })
+    const filePath = extractFilePath(process.argv)
     if (filePath) {
-      mainWindow?.webContents.send('app:openFile', path.resolve(filePath))
+      mainWindow?.webContents.send('app:openFile', filePath)
     }
   })
 
   registerIpc(mainWindow)
+
+  // 预览里的 <a> 若被点击会直接把应用窗口导航到目标页（且无法返回）。
+  // 统一拦截：窗口内导航一律拒绝，新窗口一律拒绝；外链由渲染层走系统浏览器。
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  mainWindow.webContents.on('will-navigate', (event) => {
+    event.preventDefault()
+  })
 
   if (!app.isPackaged && process.env['ELECTRON_RENDERER_URL']) {
     void mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])

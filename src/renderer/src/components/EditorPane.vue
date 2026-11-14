@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, watch, computed } from 'vue'
 import { EditorView, basicSetup } from 'codemirror'
+import { HighlightStyle, syntaxHighlighting, indentUnit } from '@codemirror/language'
+import { tags } from '@lezer/highlight'
 import { markdown } from '@codemirror/lang-markdown'
 import { javascript } from '@codemirror/lang-javascript'
 import { json } from '@codemirror/lang-json'
@@ -9,7 +11,7 @@ import { css } from '@codemirror/lang-css'
 import { python } from '@codemirror/lang-python'
 import { xml } from '@codemirror/lang-xml'
 import { yaml } from '@codemirror/lang-yaml'
-import { Compartment, EditorState, EditorSelection } from '@codemirror/state'
+import { EditorState, EditorSelection } from '@codemirror/state'
 import type { Range } from '@codemirror/state'
 import { keymap, ViewPlugin, Decoration, WidgetType } from '@codemirror/view'
 import type { ViewUpdate, DecorationSet } from '@codemirror/view'
@@ -17,7 +19,7 @@ import { indentWithTab } from '@codemirror/commands'
 import { search } from '@codemirror/search'
 import { ElMessage } from 'element-plus'
 import type { TabInfo, FileCategory } from '../../../shared/types'
-import { settings, updateTabCursor, activeTabId, imageInsertRequest, claimImageInsertRequest } from '../store'
+import { settings, updateTabCursor, activeTabId, imageInsertRequest, claimImageInsertRequest, tabs, updateTabContent, updateTabScroll } from '../store'
 import {
   embedImageFile,
   markdownImageSyntax,
@@ -25,6 +27,8 @@ import {
   dataUriMime,
   formatBytes
 } from '../lib/imageEmbed'
+import { wrapCompartment, tabSizeCompartment } from '../lib/editorCompartments'
+import { savedEditorStates } from '../lib/editorStateStore'
 
 const props = defineProps<{
   tab: TabInfo
@@ -34,12 +38,14 @@ const emit = defineEmits<{
   'update-content': [content: string]
 }>()
 
+/* Markdown 原始文本里的标题保持加粗即可；默认高亮会给标题加下划线，
+   在源码视图里会把 # 与标题连成一条长横线，和文档预览的克制排版不一致。 */
+const markdownSyntaxStyle = HighlightStyle.define([
+  { tag: tags.heading, fontWeight: '600', textDecoration: 'none' }
+])
+
 const editorRef = ref<HTMLElement | null>(null)
 let editorView: EditorView | null = null
-
-/* 可运行时替换的扩展槽：设置变化时无需重建编辑器 */
-const wrapCompartment = new Compartment()
-const tabSizeCompartment = new Compartment()
 
 /* ---------- Markdown 格式化快捷键（仅编辑器聚焦时生效） ---------- */
 
@@ -184,24 +190,31 @@ const embeddedImageViewPlugin = ViewPlugin.fromClass(
     build(view: EditorView): DecorationSet {
       const ranges: Range<Decoration>[] = []
       const doc = view.state.doc
-      for (let i = 1; i <= doc.lines; i++) {
-        const line = doc.line(i)
-        // 先做廉价子串判断，跳过不含内嵌图片的行（含 MB 级 base64 巨行）
-        if (!line.text.includes('](data:image/')) continue
-        DATA_IMAGE_RE.lastIndex = 0
-        let m: RegExpExecArray | null
-        while ((m = DATA_IMAGE_RE.exec(line.text)) !== null) {
-          if (m[0].length === 0) {
-            DATA_IMAGE_RE.lastIndex++
-            continue
+      // 只扫描当前可见区域：大文档里逐行扫全文会拖慢每次按键；
+      // 滚动时 viewportChanged 会重新构建可见区域的装饰。
+      for (const visible of view.visibleRanges) {
+        let pos = visible.from
+        while (pos <= visible.to) {
+          const line = doc.lineAt(pos)
+          if (line.text.includes('](data:image/')) {
+            DATA_IMAGE_RE.lastIndex = 0
+            let m: RegExpExecArray | null
+            while ((m = DATA_IMAGE_RE.exec(line.text)) !== null) {
+              if (m[0].length === 0) {
+                DATA_IMAGE_RE.lastIndex++
+                continue
+              }
+              const from = line.from + m.index
+              const to = from + m[0].length
+              ranges.push(
+                Decoration.replace({
+                  widget: new EmbeddedImageWidget(m[2], m[1] || 'image', dataUriBytes(m[2]), from, to)
+                }).range(from, to)
+              )
+            }
           }
-          const from = line.from + m.index
-          const to = from + m[0].length
-          ranges.push(
-            Decoration.replace({
-              widget: new EmbeddedImageWidget(m[2], m[1] || 'image', dataUriBytes(m[2]), from, to)
-            }).range(from, to)
-          )
+          if (line.to >= visible.to) break
+          pos = line.to + 1
         }
       }
       return Decoration.set(ranges, true)
@@ -271,43 +284,183 @@ function getLanguageExtension(category: FileCategory) {
     case 'python': return python()
     case 'xml': return xml()
     case 'yaml': return yaml()
-    default: return markdown()
+    // 纯文本 / 未知类型不做语法高亮：套用 Markdown 会把 #、* 等符号误染色
+    default: return []
   }
+}
+
+/* ---------- 按标签保存编辑器状态 ---------- */
+
+/**
+ * savedEditorStates 在 ../lib/editorStateStore 中定义，必须是模块级单例；
+ * 这里只保留当前挂载标签的局部游标。
+ */
+let mountedTabId = props.tab.id
+let mountedCategory: FileCategory = props.tab.fileCategory
+let scrollRaf = 0
+
+/** CodeMirror 的 doc 统一使用 \n；store 里可能保留文件原始的 \r\n，比较前先归一化 */
+function normalizeEol(text: string): string {
+  return text.replace(/\r\n?/g, '\n')
+}
+
+function createStateForTab(
+  tabId: string,
+  category: FileCategory,
+  content: string,
+  cursorLine = 1,
+  cursorCol = 1
+): EditorState {
+  const updateListener = EditorView.updateListener.of((update) => {
+    if (update.docChanged) {
+      // 直接写 store，而不是 emit 给父组件：
+      // 保存下来的 EditorState 可能在另一个组件实例里复用，listener 不能捕获旧实例
+      updateTabContent(tabId, update.state.doc.toString())
+    }
+    // 同步光标位置到状态栏
+    const pos = update.state.selection.main.head
+    const line = update.state.doc.lineAt(pos)
+    updateTabCursor(tabId, line.number, pos - line.from + 1)
+  })
+
+  const state = EditorState.create({
+    doc: content,
+    extensions: [
+      basicSetup,
+      syntaxHighlighting(markdownSyntaxStyle),
+      getLanguageExtension(category),
+      search(),
+      // basicSetup 已内置 searchKeymap / commentKeymap，此处补 Tab 缩进与格式化键
+      keymap.of([indentWithTab]),
+      // 加粗 / 斜体 / 链接只在 Markdown 文档里生效：
+      // 在 .json / .py 中按 Ctrl+B 插入 ** 包裹属于误操作
+      ...(category === 'markdown' ? [markdownFormatKeymap] : []),
+      embeddedImageViewPlugin,
+      updateListener,
+      wrapCompartment.of(settings.value.wordWrap ? [EditorView.lineWrapping] : []),
+      tabSizeCompartment.of([
+        EditorState.tabSize.of(settings.value.tabSize),
+        indentUnit.of(' '.repeat(settings.value.tabSize))
+      ])
+    ]
+  })
+
+  // 新建 state 时默认在开头；按标签记录的行列恢复光标
+  if (cursorLine > 1 || cursorCol > 1) {
+    const line = state.doc.line(Math.min(Math.max(cursorLine, 1), state.doc.lines))
+    const pos = line.from + Math.min(Math.max(cursorCol - 1, 0), line.length)
+    return state.update({ selection: { anchor: pos } }).state
+  }
+  return state
+}
+
+function saveCurrentState(): void {
+  if (!editorView) return
+  const top = editorView.scrollDOM.scrollTop
+  const left = editorView.scrollDOM.scrollLeft
+  savedEditorStates.set(mountedTabId, {
+    state: editorView.state,
+    category: mountedCategory,
+    scrollTop: top,
+    scrollLeft: left
+  })
+  updateTabScroll(mountedTabId, top)
+}
+
+function restoreScroll(top: number, left: number): void {
+  if (!editorView) return
+  const targetTabId = mountedTabId
+  const apply = (): void => {
+    if (!editorView || mountedTabId !== targetTabId) return
+    editorView.scrollDOM.scrollTop = top
+    editorView.scrollDOM.scrollLeft = left
+  }
+  // setState 后 CodeMirror 会重新测量、把选区滚入视野，可能把 scrollTop 归零；
+  // 在后续几帧持续写回，等布局稳定后再交付滚动位置。
+  requestAnimationFrame(() => {
+    apply()
+    requestAnimationFrame(apply)
+  })
+  setTimeout(apply, 120)
+}
+
+function handleEditorScroll(): void {
+  if (scrollRaf) return
+  scrollRaf = requestAnimationFrame(() => {
+    scrollRaf = 0
+    if (!editorView) return
+    updateTabScroll(mountedTabId, editorView.scrollDOM.scrollTop)
+  })
+}
+
+function activateTab(nextTab: TabInfo): void {
+  if (!editorView) {
+    mountedTabId = nextTab.id
+    mountedCategory = nextTab.fileCategory
+    createEditor()
+    return
+  }
+
+  const hadFocus = editorView.hasFocus
+  saveCurrentState()
+  mountedTabId = nextTab.id
+  mountedCategory = nextTab.fileCategory
+
+  const saved = savedEditorStates.get(nextTab.id)
+  if (
+    saved &&
+    saved.category === nextTab.fileCategory &&
+    normalizeEol(saved.state.doc.toString()) === normalizeEol(nextTab.content)
+  ) {
+    editorView.setState(saved.state)
+  } else {
+    savedEditorStates.delete(nextTab.id)
+    editorView.setState(
+      createStateForTab(
+        nextTab.id,
+        nextTab.fileCategory,
+        nextTab.content,
+        nextTab.cursorLine,
+        nextTab.cursorCol
+      )
+    )
+  }
+
+  applyEditorSettings()
+  restoreScroll(saved?.scrollTop ?? nextTab.scrollTop ?? 0, saved?.scrollLeft ?? 0)
+  if (hadFocus) editorView.focus()
+
+  const pos = editorView.state.selection.main.head
+  const line = editorView.state.doc.lineAt(pos)
+  updateTabCursor(nextTab.id, line.number, pos - line.from + 1)
 }
 
 function createEditor(): void {
   if (!editorRef.value) return
 
-  const updateListener = EditorView.updateListener.of((update) => {
-    if (update.docChanged) {
-      emit('update-content', update.state.doc.toString())
-    }
-    // 同步光标位置到状态栏
-    const pos = update.state.selection.main.head
-    const line = update.state.doc.lineAt(pos)
-    updateTabCursor(props.tab.id, line.number, pos - line.from + 1)
-  })
-
-  const state = EditorState.create({
-    doc: props.tab.content,
-    extensions: [
-      basicSetup,
-      getLanguageExtension(props.tab.fileCategory),
-      search(),
-      // basicSetup 已内置 searchKeymap / commentKeymap，此处补 Tab 缩进与格式化键
-      keymap.of([indentWithTab]),
-      markdownFormatKeymap,
-      embeddedImageViewPlugin,
-      updateListener,
-      wrapCompartment.of(settings.value.wordWrap ? [EditorView.lineWrapping] : []),
-      tabSizeCompartment.of(EditorState.tabSize.of(settings.value.tabSize))
-    ]
-  })
+  const saved = savedEditorStates.get(props.tab.id)
+  const state =
+    saved &&
+    saved.category === props.tab.fileCategory &&
+    normalizeEol(saved.state.doc.toString()) === normalizeEol(props.tab.content)
+      ? saved.state
+      : createStateForTab(
+          props.tab.id,
+          props.tab.fileCategory,
+          props.tab.content,
+          props.tab.cursorLine,
+          props.tab.cursorCol
+        )
 
   editorView = new EditorView({
     state,
     parent: editorRef.value
   })
+  mountedTabId = props.tab.id
+  mountedCategory = props.tab.fileCategory
+  applyEditorSettings()
+  restoreScroll(saved?.scrollTop ?? props.tab.scrollTop ?? 0, saved?.scrollLeft ?? 0)
+  editorView.scrollDOM.addEventListener('scroll', handleEditorScroll, { passive: true })
 }
 
 /** 将当前设置推送到已存在的编辑器实例 */
@@ -316,7 +469,10 @@ function applyEditorSettings(): void {
   editorView.dispatch({
     effects: [
       wrapCompartment.reconfigure(settings.value.wordWrap ? [EditorView.lineWrapping] : []),
-      tabSizeCompartment.reconfigure(EditorState.tabSize.of(settings.value.tabSize))
+      tabSizeCompartment.reconfigure([
+        EditorState.tabSize.of(settings.value.tabSize),
+        indentUnit.of(' '.repeat(settings.value.tabSize))
+      ])
     ]
   })
 }
@@ -332,7 +488,19 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
-  editorView?.destroy()
+  saveCurrentState()
+  // 标签已关闭才丢弃状态；切换视图模式 / 分屏只是暂时卸载，状态要保留
+  if (!tabs.value.some((t) => t.id === mountedTabId)) {
+    savedEditorStates.delete(mountedTabId)
+  }
+  if (scrollRaf) {
+    cancelAnimationFrame(scrollRaf)
+    scrollRaf = 0
+  }
+  if (editorView) {
+    editorView.scrollDOM.removeEventListener('scroll', handleEditorScroll)
+    editorView.destroy()
+  }
   editorView = null
 })
 
@@ -348,16 +516,44 @@ watch(imageInsertRequest, (req) => {
   if (files) void insertImages(files, props.tab.id)
 })
 
-// 切换标签时重建编辑器
+// 切换标签时复用同一个 EditorView，换入目标标签保存的 EditorState，
+// 撤销栈、光标、选区与滚动位置都不会丢
 watch(() => props.tab.id, () => {
-  editorView?.destroy()
-  editorView = null
-  if (editorRef.value) {
-    while (editorRef.value.firstChild) {
-      editorRef.value.removeChild(editorRef.value.firstChild)
-    }
+  if (props.tab.id === mountedTabId) return
+  activateTab(props.tab)
+})
+
+// 外部文件被重新加载：丢弃旧 EditorState，用新内容重建
+watch(() => props.tab.reloadToken, () => {
+  if (!editorView) return
+  const top = props.tab.scrollTop ?? 0
+  savedEditorStates.delete(props.tab.id)
+  editorView.setState(
+    createStateForTab(props.tab.id, props.tab.fileCategory, props.tab.content, 1, 1)
+  )
+  applyEditorSettings()
+  restoreScroll(top, 0)
+})
+
+// 另存为可能改变文件类型（如 .txt -> .md）：语言扩展需要重建，
+// 但这是显式换类型，允许丢失旧的撤销栈
+watch(() => props.tab.fileCategory, (next) => {
+  if (props.tab.id !== mountedTabId) return
+  if (next === mountedCategory) return
+  if (!editorView) {
+    mountedCategory = next
     createEditor()
+    return
   }
+  const top = editorView.scrollDOM.scrollTop
+  const left = editorView.scrollDOM.scrollLeft
+  savedEditorStates.delete(props.tab.id)
+  mountedCategory = next
+  editorView.setState(
+    createStateForTab(props.tab.id, next, props.tab.content, props.tab.cursorLine, props.tab.cursorCol)
+  )
+  applyEditorSettings()
+  restoreScroll(top, left)
 })
 </script>
 
@@ -374,6 +570,7 @@ watch(() => props.tab.id, () => {
   flex: 1;
   overflow: auto;
   height: 100%;
+  background: var(--md-editor-bg);
 }
 
 .editor-pane :deep(.cm-editor) {
@@ -388,12 +585,12 @@ watch(() => props.tab.id, () => {
 }
 
 .editor-pane :deep(.cm-content) {
-  padding: 8px 0;
+  padding: 24px 28px 56px;
 }
 
 .editor-pane :deep(.cm-gutters) {
-  border-right: 1px solid var(--el-border-color-lighter);
-  background: var(--el-bg-color);
+  border-right: 1px solid var(--md-border);
+  background: var(--md-editor-bg);
 }
 
 .editor-pane :deep(.cm-activeLineGutter) {

@@ -15,7 +15,13 @@ const color = getFileCategoryColor(props.category)
 <template>
   <span
     class="type-badge"
-    :style="{ backgroundColor: color, width: `${size || 14}px`, height: `${size || 14}px` }"
+    :style="{
+      backgroundColor: color + '14',
+      borderColor: color + '3d',
+      color,
+      width: `${size || 14}px`,
+      height: `${size || 14}px`
+    }"
     :title="label"
   >
     <span class="badge-icon">{{ label.charAt(0) }}</span>
@@ -27,14 +33,17 @@ const color = getFileCategoryColor(props.category)
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 3px;
+  border: 1px solid transparent;
+  border-radius: 4px;
   flex-shrink: 0;
+  box-sizing: border-box;
 }
 
 .badge-icon {
-  color: white;
-  font-size: 9px;
+  color: inherit;
+  font-size: 8.5px;
   font-weight: 700;
   line-height: 1;
+  opacity: 0.9;
 }
 </style>

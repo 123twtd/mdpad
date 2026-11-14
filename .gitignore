@@ -3,6 +3,10 @@ out/
 out-test/
 release/
 dist/
+.export-test/
+.screenshots/
 *.log
+*.canvas.tsx
+*.canvas.status.json
 .DS_Store
 Thumbs.db

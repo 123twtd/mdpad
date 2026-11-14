@@ -79,7 +79,7 @@ const SECTIONS: GuideSection[] = [
     rows: [
       { syntax: '- 项目一\n- 项目二', desc: '无序列表（- 后加空格）' },
       { syntax: '1. 第一项\n2. 第二项', desc: '有序列表' },
-      { syntax: '- [x] 已完成\n- [ ] 待办', desc: '任务列表（预览中可勾选的复选框）' },
+      { syntax: '- [x] 已完成\n- [ ] 待办', desc: '任务列表（预览中显示为复选框，勾选需修改源码）' },
       { syntax: '- 一级\n  - 二级', desc: '嵌套列表（子项缩进两个空格）' }
     ]
   },
@@ -109,6 +109,14 @@ const SECTIONS: GuideSection[] = [
         desc: '三段式：表头、分隔行、内容行',
         effect: '第二行的 --- 至少三个，列与列用 | 分隔'
       }
+    ]
+  },
+  {
+    title: '数学公式',
+    rows: [
+      { syntax: '行内公式：$E = mc^2$', desc: '行内公式', effect: '用 KaTeX 渲染' },
+      { syntax: '$$\n\\int_0^1 x^2 dx\n$$', desc: '块级公式', effect: '独占一段，前后留空行更稳妥' },
+      { syntax: '```math\n\\frac{a}{b}\n```', desc: 'math 代码块', effect: '适合较长的公式' }
     ]
   }
 ]

@@ -1,45 +1,81 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { activeTab, setTabViewMode, sidebarVisible, tabs } from '../store'
+import { tabs } from '../store'
 import AppIcon from './AppIcon.vue'
-import type { ViewMode, WindowState } from '../../../shared/types'
+import type { WindowState } from '../../../shared/types'
 
-/**
- * 自定义标题栏
- * 关键点：drag 区域只作用于纯空白占位元素，所有可交互元素都在 drag 区域之外，
- * 避免 Windows 无边框窗口下 no-drag 子元素点击被拖拽区域吞掉。
- */
+/** 应用标题栏：品牌、文件入口与窗口控制；文档操作放在工作区工具栏。 */
+defineProps<{
+  sidebarVisible: boolean
+}>()
 
 const emit = defineEmits<{
+  'toggle-sidebar': []
   'new-file': []
   'open-file': []
-  'save': []
   'save-as': []
   'insert-image': []
+  'export-markdown': []
+  'export-bundle': []
+  'export-html': []
   'open-settings': []
   'open-shortcuts': []
   'open-guide': []
 }>()
 
-const currentViewMode = computed(() => activeTab.value?.viewMode ?? 'edit')
-
-/** 标题文本：文档名 - MdPad（与记事本一致） */
-const titleText = computed(() => {
-  const tab = activeTab.value
-  if (!tab) return 'MdPad'
-  return `${tab.isModified ? '● ' : ''}${tab.fileName} - MdPad`
-})
-
 const hasTabs = computed(() => tabs.value.length > 0)
+const moreOpen = ref(false)
+const moreRoot = ref<HTMLElement | null>(null)
 
-function setMode(mode: ViewMode): void {
-  if (activeTab.value) {
-    setTabViewMode(activeTab.value.id, mode)
+function runAction(
+  action:
+    | 'save-as'
+    | 'insert-image'
+    | 'export-markdown'
+    | 'export-bundle'
+    | 'export-html'
+    | 'open-settings'
+    | 'open-shortcuts'
+    | 'open-guide'
+): void {
+  moreOpen.value = false
+  switch (action) {
+    case 'save-as':
+      emit('save-as')
+      break
+    case 'insert-image':
+      emit('insert-image')
+      break
+    case 'export-markdown':
+      emit('export-markdown')
+      break
+    case 'export-bundle':
+      emit('export-bundle')
+      break
+    case 'export-html':
+      emit('export-html')
+      break
+    case 'open-settings':
+      emit('open-settings')
+      break
+    case 'open-shortcuts':
+      emit('open-shortcuts')
+      break
+    case 'open-guide':
+      emit('open-guide')
+      break
   }
 }
 
-/* ---------- 窗口控制 ---------- */
+function onDocumentClick(event: MouseEvent): void {
+  if (!moreRoot.value?.contains(event.target as Node)) moreOpen.value = false
+}
 
+function onDocumentKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape') moreOpen.value = false
+}
+
+/* ---------- 窗口控制 ---------- */
 const isMaximized = ref(false)
 let unsubState: (() => void) | null = null
 
@@ -47,10 +83,14 @@ onMounted(() => {
   unsubState = window.mdpad.window.onStateChange((state: WindowState) => {
     isMaximized.value = state.isMaximized
   })
+  document.addEventListener('click', onDocumentClick)
+  document.addEventListener('keydown', onDocumentKeydown)
 })
 
 onUnmounted(() => {
   unsubState?.()
+  document.removeEventListener('click', onDocumentClick)
+  document.removeEventListener('keydown', onDocumentKeydown)
 })
 
 function minimize(): void {
@@ -62,100 +102,88 @@ function toggleMaximize(): void {
 }
 
 function closeWindow(): void {
-  // 主进程 close 事件会回问渲染层是否有未保存内容（见 App.vue 的 onRequestClose）
   void window.mdpad.window.close()
-}
-
-function toggleSidebar(): void {
-  sidebarVisible.value = !sidebarVisible.value
 }
 </script>
 
 <template>
-  <div class="title-bar">
-    <!-- 左侧：图标 + 文档标题（可拖拽区域） -->
-    <div class="tb-drag tb-title" @dblclick="toggleMaximize">
-      <span class="app-logo"><AppIcon name="markdown" :size="16" :stroke-width="1.6" /></span>
-      <span class="app-title">{{ titleText }}</span>
+  <header class="title-bar">
+    <div class="tb-drag tb-brand" @dblclick="toggleMaximize">
+      <span class="app-logo"><AppIcon name="markdown" :size="17" :stroke-width="1.7" /></span>
+      <span class="brand-copy">
+        <strong>MdPad</strong>
+        <span>Markdown 工作区</span>
+      </span>
     </div>
 
-    <!-- 中间：操作按钮（不可拖拽） -->
-    <div class="title-actions">
-      <button class="tb-btn" @click="emit('new-file')" title="新建 (Ctrl+N)">
-        <AppIcon name="file-plus" :size="16" />
-      </button>
-      <button class="tb-btn" @click="emit('open-file')" title="打开文件 (Ctrl+O)">
-        <AppIcon name="folder-open" :size="16" />
-      </button>
-      <button class="tb-btn" :disabled="!hasTabs" @click="emit('save')" title="保存 (Ctrl+S)">
-        <AppIcon name="save" :size="16" />
-      </button>
-      <button class="tb-btn" :disabled="!hasTabs" @click="emit('save-as')" title="另存为 (Ctrl+Shift+S)">
-        <AppIcon name="save-as" :size="16" />
-      </button>
-      <button
-        class="tb-btn"
-        @click="emit('insert-image')"
-        title="插入图片（Base64 内嵌到文档，单文件可携带）"
-      >
-        <AppIcon name="image" :size="16" />
-      </button>
+    <span class="tb-divider" aria-hidden="true"></span>
 
-      <span class="tb-sep"></span>
+    <button
+      class="sidebar-toggle"
+      :class="{ active: sidebarVisible }"
+      type="button"
+      :aria-pressed="sidebarVisible"
+      :title="sidebarVisible ? '隐藏侧栏 (Ctrl+\\)' : '显示侧栏 (Ctrl+\\)'"
+      @click="emit('toggle-sidebar')"
+    >
+      <AppIcon name="panel-left" :size="15" />
+    </button>
 
-      <button
-        class="tb-btn"
-        :class="{ active: currentViewMode === 'edit' }"
-        :disabled="!hasTabs"
-        @click="setMode('edit')"
-        title="编辑模式 (Ctrl+1)"
-      >
-        <AppIcon name="pencil" :size="16" />
+    <nav class="file-actions" aria-label="文件操作">
+      <button class="file-action" @click="emit('new-file')" title="新建文件 (Ctrl+N)">
+        <AppIcon name="file-plus" :size="15" />
+        <span>新建</span>
       </button>
-      <button
-        class="tb-btn"
-        :class="{ active: currentViewMode === 'preview' }"
-        :disabled="!hasTabs"
-        @click="setMode('preview')"
-        title="预览模式 (Ctrl+2)"
-      >
-        <AppIcon name="eye" :size="16" />
+      <button class="file-action" @click="emit('open-file')" title="打开文件 (Ctrl+O)">
+        <AppIcon name="folder-open" :size="15" />
+        <span>打开</span>
       </button>
-      <button
-        class="tb-btn"
-        :class="{ active: currentViewMode === 'split' }"
-        :disabled="!hasTabs"
-        @click="setMode('split')"
-        title="分栏模式 (Ctrl+3)"
-      >
-        <AppIcon name="columns" :size="16" />
-      </button>
+    </nav>
 
-      <span class="tb-sep"></span>
-
-      <button
-        class="tb-btn"
-        :class="{ active: sidebarVisible }"
-        @click="toggleSidebar"
-        title="显示 / 隐藏侧边栏 (Ctrl+\)"
-      >
-        <AppIcon name="panel-left" :size="16" />
-      </button>
-      <button class="tb-btn" @click="emit('open-settings')" title="设置 (Ctrl+,)">
-        <AppIcon name="settings" :size="16" />
-      </button>
-      <button class="tb-btn" @click="emit('open-guide')" title="Markdown 语法指南 (F2)">
-        <AppIcon name="help" :size="16" />
-      </button>
-      <button class="tb-btn" @click="emit('open-shortcuts')" title="快捷键 (F1)">
-        <AppIcon name="keyboard" :size="16" />
-      </button>
-    </div>
-
-    <!-- 右侧空白：可拖拽区域 -->
     <div class="tb-drag tb-spacer" @dblclick="toggleMaximize"></div>
 
-    <!-- 窗口控制三键 -->
+    <div ref="moreRoot" class="more-wrap">
+      <button
+        class="more-button"
+        :class="{ active: moreOpen }"
+        title="更多操作"
+        aria-label="更多操作"
+        aria-haspopup="menu"
+        :aria-expanded="moreOpen"
+        @click.stop="moreOpen = !moreOpen"
+      >
+        <AppIcon name="more" :size="17" />
+      </button>
+      <div v-if="moreOpen" class="more-menu" role="menu" @click.stop>
+        <button class="more-item" :disabled="!hasTabs" role="menuitem" @click="runAction('save-as')">
+          <AppIcon name="save-as" :size="14" /><span>另存为</span><kbd>Ctrl+Shift+S</kbd>
+        </button>
+        <div class="more-divider"></div>
+        <button class="more-item" :disabled="!hasTabs" role="menuitem" @click="runAction('export-markdown')">
+          <AppIcon name="markdown" :size="14" /><span>导出 Markdown</span><small>单文件</small>
+        </button>
+        <button class="more-item" :disabled="!hasTabs" role="menuitem" @click="runAction('export-bundle')">
+          <AppIcon name="folder" :size="14" /><span>导出资料包</span><small>ZIP</small>
+        </button>
+        <button class="more-item" :disabled="!hasTabs" role="menuitem" @click="runAction('export-html')">
+          <AppIcon name="external" :size="14" /><span>导出 HTML</span><small>单文件</small>
+        </button>
+        <button class="more-item" :disabled="!hasTabs" role="menuitem" @click="runAction('insert-image')">
+          <AppIcon name="image" :size="14" /><span>插入图片</span>
+        </button>
+        <div class="more-divider"></div>
+        <button class="more-item" role="menuitem" @click="runAction('open-settings')">
+          <AppIcon name="settings" :size="14" /><span>偏好设置</span><kbd>Ctrl+,</kbd>
+        </button>
+        <button class="more-item" role="menuitem" @click="runAction('open-guide')">
+          <AppIcon name="help" :size="14" /><span>Markdown 语法指南</span><kbd>F2</kbd>
+        </button>
+        <button class="more-item" role="menuitem" @click="runAction('open-shortcuts')">
+          <AppIcon name="keyboard" :size="14" /><span>键盘快捷键</span><kbd>F1</kbd>
+        </button>
+      </div>
+    </div>
+
     <div class="window-controls">
       <button class="win-btn" @click="minimize" title="最小化">
         <AppIcon name="minimize" :size="14" :stroke-width="1.4" />
@@ -167,113 +195,208 @@ function toggleSidebar(): void {
         <AppIcon name="close" :size="14" :stroke-width="1.4" />
       </button>
     </div>
-  </div>
+  </header>
 </template>
 
 <style scoped>
-/* 标题栏整体不参与拖拽，仅 .tb-drag 占位区域可拖拽 */
 .title-bar {
   display: flex;
-  align-items: stretch;
-  height: 40px;
-  background: var(--el-bg-color);
-  border-bottom: 1px solid var(--el-border-color-lighter);
+  align-items: center;
+  height: 48px;
+  padding-left: 10px;
+  background: var(--md-chrome-bg);
+  border-bottom: 1px solid var(--md-border);
   -webkit-app-region: no-drag;
   user-select: none;
   flex-shrink: 0;
 }
 
-.tb-drag {
-  -webkit-app-region: drag;
+.sidebar-toggle {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--el-text-color-placeholder);
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s, border-color 0.14s;
 }
 
-.tb-title {
+.sidebar-toggle:hover {
+  background: var(--md-hover);
+  border-color: var(--md-border);
+  color: var(--el-text-color-primary);
+}
+
+.sidebar-toggle.active {
+  background: transparent;
+  border-color: transparent;
+  color: var(--el-color-primary);
+}
+
+.sidebar-toggle.active::after {
+  content: '';
+  position: absolute;
+  bottom: 4px;
+  left: 50%;
+  width: 10px;
+  height: 2px;
+  border-radius: 2px;
+  transform: translateX(-50%);
+  background: var(--el-color-primary);
+  opacity: 0.7;
+}
+
+.tb-divider {
+  width: 1px;
+  height: 18px;
+  margin: 0 12px 0 7px;
+  flex-shrink: 0;
+  background: var(--md-border);
+}
+
+.tb-drag { -webkit-app-region: drag; }
+
+.tb-brand {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding-left: 12px;
-  max-width: 42%;
-  overflow: hidden;
-  flex-shrink: 1;
+  gap: 9px;
+  min-width: 170px;
+  flex-shrink: 0;
 }
 
 .app-logo {
   display: inline-flex;
-  color: var(--el-color-primary);
+  align-items: center;
+  justify-content: center;
+  width: 27px;
+  height: 27px;
+  border-radius: 8px;
+  background: var(--el-color-primary);
+  color: #fff;
 }
 
-.app-title {
-  font-size: 12.5px;
-  color: var(--el-text-color-primary);
+.brand-copy {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
-.tb-spacer {
-  flex: 1;
-  min-width: 24px;
+.brand-copy strong {
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
 }
 
-.title-actions {
+.brand-copy span {
+  color: var(--el-text-color-placeholder);
+  font-size: 10px;
+  letter-spacing: 0.02em;
+}
+
+.file-actions {
   display: flex;
   align-items: center;
   gap: 2px;
-  padding: 0 6px;
-  -webkit-app-region: no-drag;
+  margin-left: 18px;
 }
 
-.tb-btn {
+.file-action,
+.more-button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 28px;
-  border: none;
+  gap: 6px;
+  height: 30px;
+  border: 1px solid transparent;
+  border-radius: 7px;
   background: transparent;
-  border-radius: 4px;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
   cursor: pointer;
-  color: var(--el-text-color-regular);
-  transition: background 0.12s, color 0.12s;
-  padding: 0;
-  -webkit-app-region: no-drag;
+  transition: background 0.14s, color 0.14s, border-color 0.14s;
 }
 
-.tb-btn:hover {
-  background: var(--el-fill-color);
+.file-action { padding: 0 10px; }
+.file-action:hover,
+.more-button:hover,
+.more-button.active {
+  background: var(--md-hover);
+  border-color: var(--md-border);
   color: var(--el-text-color-primary);
 }
 
-.tb-btn:active {
-  background: var(--el-fill-color-dark);
+.tb-spacer { flex: 1; min-width: 16px; height: 100%; }
+
+.more-wrap {
+  position: relative;
+  margin-right: 8px;
 }
 
-.tb-btn.active {
-  background: var(--el-color-primary-light-9);
-  color: var(--el-color-primary);
+.more-button { width: 32px; padding: 0; }
+
+.more-menu {
+  position: absolute;
+  top: 37px;
+  right: 0;
+  z-index: 1000;
+  width: 238px;
+  padding: 5px;
+  border: 1px solid var(--md-border);
+  border-radius: 10px;
+  background: var(--md-surface);
+  box-shadow: var(--md-shadow);
 }
 
-.tb-btn:disabled {
-  opacity: 0.35;
-  cursor: default;
-}
-
-.tb-btn:disabled:hover {
+.more-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 32px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 6px;
   background: transparent;
   color: var(--el-text-color-regular);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
 }
 
-.tb-sep {
-  width: 1px;
-  height: 16px;
-  background: var(--el-border-color-lighter);
-  margin: 0 5px;
+.more-item > span { flex: 1; }
+.more-item:hover { background: var(--md-hover); color: var(--el-text-color-primary); }
+.more-item:disabled { opacity: 0.38; cursor: default; }
+.more-item:disabled:hover { background: transparent; }
+
+.more-item kbd {
+  color: var(--el-text-color-placeholder);
+  font-family: inherit;
+  font-size: 10px;
+}
+
+.more-item small {
+  color: var(--el-text-color-placeholder);
+  font-size: 10px;
+}
+
+.more-divider {
+  height: 1px;
+  margin: 5px 7px;
+  background: var(--md-border);
 }
 
 .window-controls {
   display: flex;
   align-items: stretch;
-  -webkit-app-region: no-drag;
+  align-self: stretch;
   flex-shrink: 0;
 }
 
@@ -281,22 +404,27 @@ function toggleSidebar(): void {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 46px;
+  width: 44px;
   border: none;
   background: transparent;
   cursor: pointer;
-  color: var(--el-text-color-regular);
+  color: var(--el-text-color-secondary);
   transition: background 0.12s, color 0.12s;
-  padding: 0;
-  -webkit-app-region: no-drag;
 }
 
-.win-btn:hover {
-  background: var(--el-fill-color-dark);
+.win-btn:hover { background: var(--md-hover); color: var(--el-text-color-primary); }
+.win-btn.close:hover { background: #e81123; color: #fff; }
+
+@media (max-width: 900px) {
+  .brand-copy span { display: none; }
+  .tb-brand { min-width: 100px; }
+  .file-actions { margin-left: 8px; }
 }
 
-.win-btn.close:hover {
-  background: #e81123;
-  color: #ffffff;
+@media (max-width: 640px) {
+  .title-bar { padding-left: 10px; }
+  .tb-brand { min-width: auto; }
+  .file-action { width: 32px; padding: 0; }
+  .file-action span { display: none; }
 }
 </style>

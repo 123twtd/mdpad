@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { ref } from 'vue'
-import { tabs, activeTabId } from '../store'
+import { computed, ref } from 'vue'
+import { activeTab, activeTabId, setTabViewMode, tabs } from '../store'
 import TypeBadge from './TypeBadge.vue'
 import AppIcon from './AppIcon.vue'
-import type { TabInfo } from '../../../shared/types'
+import type { TabInfo, ViewMode } from '../../../shared/types'
 
 const emit = defineEmits<{
   'close-tab': [tabId: string]
@@ -11,10 +11,17 @@ const emit = defineEmits<{
   'close-all': []
   'new-tab': []
   'add-to-category': [tabId: string]
+  'save': []
 }>()
+
+const currentViewMode = computed(() => activeTab.value?.viewMode ?? 'edit')
 
 function activateTab(tabId: string): void {
   activeTabId.value = tabId
+}
+
+function setMode(mode: ViewMode): void {
+  if (activeTab.value) setTabViewMode(activeTab.value.id, mode)
 }
 
 function handleClose(e: Event, tabId: string): void {
@@ -23,7 +30,6 @@ function handleClose(e: Event, tabId: string): void {
 }
 
 /* ---------- 右键菜单 ---------- */
-
 const contextMenuVisible = ref(false)
 const contextMenuX = ref(0)
 const contextMenuY = ref(0)
@@ -79,38 +85,73 @@ async function handleCtxShowInFolder(): Promise<void> {
 
 <template>
   <div class="tab-bar">
-    <div class="tab-list">
-      <div
-        v-for="tab in tabs"
-        :key="tab.id"
-        class="tab-item"
-        :class="{ active: tab.id === activeTabId }"
-        :title="tab.filePath || '未保存的新文件'"
-        @click="activateTab(tab.id)"
-        @contextmenu="handleContextMenu($event, tab)"
-        @mousedown.middle.prevent="handleClose($event, tab.id)"
-      >
-        <TypeBadge :category="tab.fileCategory" :size="12" />
-        <span class="tab-name">{{ tab.fileName }}</span>
-        <span v-if="tab.isModified" class="tab-modified" title="未保存的修改">
-          <AppIcon name="dot" :size="8" :stroke-width="2" filled />
-        </span>
-        <span
-          class="tab-close"
-          :class="{ 'always-show': tab.isModified }"
-          @click="handleClose($event, tab.id)"
-          title="关闭 (Ctrl+W)"
+    <div class="tab-scroll">
+      <div class="tab-list" role="tablist" aria-label="打开的文档">
+        <div
+          v-for="tab in tabs"
+          :key="tab.id"
+          class="tab-item"
+          :class="{ active: tab.id === activeTabId }"
+          :title="tab.filePath || '未保存的新文件'"
+          role="tab"
+          tabindex="0"
+          :aria-selected="tab.id === activeTabId"
+          @click="activateTab(tab.id)"
+          @keydown.enter.prevent="activateTab(tab.id)"
+          @keydown.space.prevent="activateTab(tab.id)"
+          @contextmenu="handleContextMenu($event, tab)"
+          @mousedown.middle.prevent="handleClose($event, tab.id)"
         >
-          <AppIcon name="close" :size="12" :stroke-width="2" />
-        </span>
+          <TypeBadge :category="tab.fileCategory" :size="12" />
+          <span class="tab-name">{{ tab.fileName }}</span>
+          <span v-if="tab.isModified" class="tab-modified" title="未保存的修改">
+            <AppIcon name="dot" :size="7" :stroke-width="2" filled />
+          </span>
+          <button
+            type="button"
+            class="tab-close"
+            :class="{ 'always-show': tab.isModified }"
+            @click="handleClose($event, tab.id)"
+            title="关闭 (Ctrl+W)"
+            aria-label="关闭标签"
+          >
+            <AppIcon name="close" :size="12" :stroke-width="2" />
+          </button>
+        </div>
       </div>
+      <button class="tab-add" @click="emit('new-tab')" title="新建标签 (Ctrl+N)">
+        <AppIcon name="plus" :size="14" />
+      </button>
     </div>
-    <button class="tab-add" @click="emit('new-tab')" title="新建标签 (Ctrl+N)">
-      <AppIcon name="plus" :size="14" />
-    </button>
+
+    <div v-if="activeTab" class="workspace-actions">
+      <div class="view-switch" aria-label="视图模式">
+        <button
+          v-for="mode in (['edit', 'preview', 'split'] as ViewMode[])"
+          :key="mode"
+          class="view-button"
+          :class="{ active: currentViewMode === mode }"
+          :disabled="!activeTab"
+          :title="`${mode === 'edit' ? '编辑' : mode === 'preview' ? '预览' : '分栏'}模式 (Ctrl+${mode === 'edit' ? '1' : mode === 'preview' ? '2' : '3'})`"
+          @click="setMode(mode)"
+        >
+          <AppIcon :name="mode === 'edit' ? 'pencil' : mode === 'preview' ? 'eye' : 'columns'" :size="13" />
+          <span>{{ mode === 'edit' ? '编辑' : mode === 'preview' ? '预览' : '分栏' }}</span>
+        </button>
+      </div>
+      <button
+        class="save-action"
+        :class="{ dirty: activeTab?.isModified }"
+        :disabled="!activeTab"
+        title="保存 (Ctrl+S)"
+        @click="emit('save')"
+      >
+        <AppIcon name="save" :size="14" />
+        <span class="save-label">保存</span>
+      </button>
+    </div>
   </div>
 
-  <!-- 右键菜单 -->
   <Teleport to="body">
     <div
       v-if="contextMenuVisible"
@@ -143,54 +184,63 @@ async function handleCtxShowInFolder(): Promise<void> {
 <style scoped>
 .tab-bar {
   display: flex;
-  align-items: stretch;
-  height: 36px;
-  background: var(--el-fill-color-light);
-  border-bottom: 1px solid var(--el-border-color-lighter);
-  overflow-x: auto;
-  overflow-y: hidden;
+  align-items: flex-end;
+  gap: 12px;
+  height: 46px;
+  padding: 6px 12px 0;
+  background: var(--md-chrome-bg);
+  border-bottom: 1px solid var(--md-border);
   user-select: none;
   flex-shrink: 0;
 }
 
-.tab-bar::-webkit-scrollbar {
-  height: 3px;
+.tab-scroll {
+  display: flex;
+  align-items: flex-end;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  gap: 3px;
+  overflow-x: auto;
+  overflow-y: hidden;
 }
 
-.tab-bar::-webkit-scrollbar-thumb {
-  background: var(--el-border-color);
-  border-radius: 2px;
-}
+.tab-scroll::-webkit-scrollbar { height: 3px; }
+.tab-scroll::-webkit-scrollbar-thumb { background: var(--md-border); border-radius: 2px; }
 
 .tab-list {
   display: flex;
-  flex: 1;
-  min-width: 0;
+  align-items: flex-end;
+  gap: 3px;
+  min-width: max-content;
+  height: 100%;
 }
 
 .tab-item {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
+  min-width: 124px;
+  max-width: 224px;
+  height: 34px;
   padding: 0 10px;
-  min-width: 120px;
-  max-width: 200px;
-  cursor: pointer;
-  border-right: 1px solid var(--el-border-color-lighter);
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: 8px 8px 0 0;
+  color: var(--el-text-color-secondary);
   font-size: 12px;
-  color: var(--el-text-color-regular);
-  transition: background 0.15s;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s, border-color 0.14s;
   flex-shrink: 0;
 }
 
-.tab-item:hover {
-  background: var(--el-fill-color);
-}
+.tab-item:hover { background: var(--md-hover); color: var(--el-text-color-primary); }
 
 .tab-item.active {
-  background: var(--el-bg-color);
+  background: var(--md-editor-bg);
+  border-color: var(--md-border);
   color: var(--el-text-color-primary);
-  box-shadow: inset 0 -2px 0 var(--el-color-primary);
+  box-shadow: inset 0 2px 0 var(--el-color-primary);
 }
 
 .tab-name {
@@ -213,25 +263,28 @@ async function handleCtxShowInFolder(): Promise<void> {
   justify-content: center;
   width: 18px;
   height: 18px;
-  border-radius: 3px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
   opacity: 0;
-  transition: all 0.15s;
+  pointer-events: none;
+  transition: all 0.14s;
   flex-shrink: 0;
 }
 
 .tab-item:hover .tab-close,
-.tab-item.active .tab-close {
-  opacity: 0.55;
-}
-
-/* 含未保存修改的标签始终显示关闭按钮，降低误关风险 */
+.tab-item.active .tab-close,
 .tab-close.always-show {
-  opacity: 0.55;
+  opacity: 0.62;
+  pointer-events: auto;
 }
 
 .tab-close:hover {
   opacity: 1 !important;
-  background: var(--el-color-danger-light-5);
+  background: var(--el-color-danger-light-9);
   color: var(--el-color-danger);
 }
 
@@ -239,20 +292,94 @@ async function handleCtxShowInFolder(): Promise<void> {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  border: none;
+  width: 28px;
+  height: 28px;
+  margin: 0 0 3px 2px;
+  border: 1px solid transparent;
+  border-radius: 7px;
   background: transparent;
-  cursor: pointer;
   color: var(--el-text-color-secondary);
+  cursor: pointer;
   flex-shrink: 0;
-  padding: 0;
-  border-radius: 4px;
-  margin: 4px;
-  height: calc(100% - 8px);
 }
 
-.tab-add:hover {
+.tab-add:hover { background: var(--md-hover); border-color: var(--md-border); color: var(--el-color-primary); }
+
+.workspace-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding-bottom: 5px;
+  flex-shrink: 0;
+}
+
+.view-switch {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 32px;
+  padding-right: 9px;
+  border-right: 1px solid var(--md-border);
+}
+
+.view-button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 9px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--el-text-color-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  transition: color 0.14s, border-color 0.14s, background 0.14s;
+}
+
+.view-button:hover {
   color: var(--el-text-color-primary);
-  background: var(--el-fill-color);
+  background: var(--md-hover);
+}
+
+.view-button.active {
+  border-bottom-color: var(--el-color-primary);
+  color: var(--el-color-primary);
+  font-weight: 600;
+}
+
+.view-button:disabled { opacity: 0.4; cursor: default; }
+
+.save-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 29px;
+  padding: 0 11px;
+  border: 1px solid var(--md-border);
+  border-radius: 7px;
+  background: var(--md-surface);
+  color: var(--el-text-color-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s, border-color 0.14s;
+}
+
+.save-action:hover:not(:disabled) { border-color: var(--el-color-primary-light-5); color: var(--el-color-primary); }
+.save-action.dirty { border-color: var(--el-color-primary-light-5); background: var(--el-color-primary-light-9); color: var(--el-color-primary); }
+.save-action:disabled { opacity: 0.4; cursor: default; }
+
+@media (max-width: 980px) {
+  .save-label { display: none; }
+  .save-action { width: 30px; padding: 0; }
+  .view-button { padding: 0 7px; }
+}
+
+@media (max-width: 720px) {
+  .view-switch { display: none; }
 }
 </style>

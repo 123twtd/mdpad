@@ -1,9 +1,18 @@
 {
   "name": "mdpad",
   "productName": "MdPad",
-  "version": "1.0.0",
-  "description": "MdPad - Markdown 管理器与编辑器",
-  "author": "MdPad",
+  "version": "1.0.6",
+  "description": "MdPad — 结构化本地 Markdown 工作台",
+  "author": "123twtd",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/123twtd/mdpad.git"
+  },
+  "homepage": "https://github.com/123twtd/mdpad#readme",
+  "bugs": {
+    "url": "https://github.com/123twtd/mdpad/issues"
+  },
   "main": "./out/main/index.js",
   "private": true,
   "scripts": {
@@ -11,7 +20,7 @@
     "start": "electron out/main/index.js",
     "build": "electron-vite build",
     "preview": "electron-vite preview",
-    "dist": "electron-vite build && electron-builder --win nsis",
+    "dist": "electron-vite build && electron-builder --win nsis --publish never",
     "typecheck:node": "tsc --noEmit -p tsconfig.node.json",
     "typecheck:web": "vue-tsc --noEmit -p tsconfig.web.json",
     "typecheck": "npm run typecheck:node && npm run typecheck:web"
@@ -22,18 +31,37 @@
     "directories": {
       "output": "release"
     },
+    "electronDist": "node_modules/electron/dist",
     "files": [
       "out/**/*",
       "package.json",
+      "LICENSE",
+      "THIRD_PARTY_NOTICES.md",
+      "CHANGELOG.md",
+      "licenses/**/*",
       "!node_modules/**/*",
       "node_modules/iconv-lite/**/*",
-      "node_modules/safer-buffer/**/*"
+      "node_modules/safer-buffer/**/*",
+      "node_modules/adm-zip/**/*",
+      "node_modules/markdown-it/**/*",
+      "node_modules/@vscode/markdown-it-katex/**/*",
+      "node_modules/highlight.js/**/*",
+      "node_modules/katex/**/*",
+      "node_modules/argparse/**/*",
+      "node_modules/entities/**/*",
+      "node_modules/linkify-it/**/*",
+      "node_modules/mdurl/**/*",
+      "node_modules/punycode.js/**/*",
+      "node_modules/uc.micro/**/*",
+      "node_modules/commander/**/*"
     ],
     "win": {
       "target": [
         {
           "target": "nsis",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         }
       ],
       "icon": "resources/icon.ico",
@@ -93,13 +121,13 @@
     "@codemirror/search": "^6.5.10",
     "@codemirror/state": "^6.5.2",
     "@codemirror/view": "^6.36.5",
-    "@element-plus/icons-vue": "^2.3.2",
     "@vscode/markdown-it-katex": "^1.1.2",
+    "adm-zip": "^0.6.1",
     "codemirror": "^6.0.1",
     "element-plus": "^2.14.5",
     "highlight.js": "^11.12.0",
     "iconv-lite": "^0.6.3",
-    "katex": "^0.18.4",
+    "katex": "^0.18.11",
     "markdown-it": "^15.0.1",
     "vue": "^3.5.42"
   }
