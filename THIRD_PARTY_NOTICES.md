@@ -41,7 +41,7 @@ MdPad 的生产依赖闭包共 **88 个包**，许可证分布如下：
 | `element-plus` | 2.14.5 | MIT |
 | `highlight.js` | 11.12.0 | BSD-3-Clause |
 | `iconv-lite` | 0.6.3 | MIT |
-| `katex` | 0.16.47 | MIT |
+| `katex` | 0.18.11 | MIT |
 | `markdown-it` | 15.0.1 | MIT |
 | `vue` | 3.5.42 | MIT |
 
