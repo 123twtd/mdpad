@@ -46,6 +46,15 @@ const openFileChannel = bufferedChannel<string>('app:openFile')
 const windowStateChannel = bufferedChannel<WindowState>('window:stateChanged')
 const requestCloseChannel = bufferedChannel<void>('window:requestClose')
 
+/** 内核事件不需要缓冲：渲染层先订阅、再 start，事件不会早到；窗口重载时就当放弃这次运行 */
+function subscribe<T>(channel: string, callback: (payload: T) => void): () => void {
+  const listener = (_event: unknown, payload: T): void => callback(payload)
+  ipcRenderer.on(channel, listener)
+  return () => {
+    ipcRenderer.removeListener(channel, listener)
+  }
+}
+
 const api: MdPadApi = {
   file: {
     open: () => invoke<string[]>('file:open'),
@@ -54,7 +63,9 @@ const api: MdPadApi = {
     saveAs: (content: string, defaultName: string, encoding?, lineEnding?) =>
       invoke<string | null>('file:saveAs', content, defaultName, encoding, lineEnding),
     exists: (filePath: string) => invoke<boolean>('file:exists', filePath),
-    stat: (filePath: string) => invoke('file:stat', filePath)
+    stat: (filePath: string) => invoke('file:stat', filePath),
+    rename: (filePath: string, nextName: string) => invoke<string>('file:rename', filePath, nextName),
+    relocate: (params) => invoke('file:relocate', params)
   },
   export: {
     markdown: (request) => invoke('export:markdown', request),
@@ -74,12 +85,18 @@ const api: MdPadApi = {
     openPath: (targetPath: string) => invoke('shell:openPath', targetPath),
     openExternal: (url: string) => invoke('shell:openExternal', url)
   },
+  image: {
+    copy: (src) => invoke('image:copy', src),
+    save: (dataUrl, docPath, prefix) => invoke('image:save', dataUrl, docPath, prefix)
+  },
   history: {
     list: () => invoke('history:list'),
     add: (entry) => invoke('history:add', entry),
     remove: (filePath: string) => invoke('history:remove', filePath),
     clear: () => invoke('history:clear'),
-    togglePin: (filePath: string) => invoke('history:togglePin', filePath)
+    togglePin: (filePath: string) => invoke('history:togglePin', filePath),
+    searchContent: (query: string, filePaths?: string[]) =>
+      invoke('history:searchContent', query, filePaths)
   },
   category: {
     load: () => invoke('category:load'),
@@ -95,6 +112,98 @@ const api: MdPadApi = {
     // Electron 32+ 移除了 File.path，拖放文件需通过 webUtils 取绝对路径
     getPathForFile: (file: File) => webUtils.getPathForFile(file),
     onOpenFile: (callback: (filePath: string) => void) => openFileChannel.subscribe(callback)
+  },
+  agent: {
+    getConfig: () => invoke('agent:config:get'),
+    setConfig: (patch) => invoke('agent:config:set', patch),
+    probe: () => invoke('agent:config:probe'),
+    getBalance: () => invoke('agent:balance'),
+    listSkills: () => invoke('agent:skills'),
+    pickDirectory: () => invoke<string | null>('agent:pick-dir'),
+    start: (
+      task: string,
+      doc?: string,
+      projectId?: string | null,
+      conversationId?: string | null,
+      conversationContext?: string,
+      attachments?: import('../shared/types').AgentAttachment[],
+      activeDocPath?: string | null
+    ) =>
+      invoke(
+        'agent:start',
+        task,
+        doc,
+        projectId ?? null,
+        conversationId ?? null,
+        conversationContext ?? '',
+        attachments ?? [],
+        activeDocPath ?? null
+      ),
+    pickAttachments: () => invoke('agent:attachment:pick'),
+    inspectAttachment: (filePath: string) => invoke('agent:attachment:inspect', filePath),
+    saveAttachment: (name: string, dataBase64: string) => invoke('agent:attachment:save', name, dataBase64),
+    previewAttachment: (file: string) => invoke('agent:attachment:preview', file),
+    listWorkspaceFiles: (projectId?: string | null, conversationId?: string | null) =>
+      invoke('agent:workspace:files', projectId ?? null, conversationId ?? null),
+    listProjects: () => invoke('agent:project:list'),
+    createProject: (input) => invoke('agent:project:create', input),
+    updateProject: (id, patch) => invoke('agent:project:update', id, patch),
+    archiveProject: (id, archived) => invoke('agent:project:archive', id, archived),
+    deleteProject: (id) => invoke('agent:project:delete', id),
+    listConversations: (projectId) => invoke('agent:conversation:list', projectId),
+    createConversation: (input) => invoke('agent:conversation:create', input),
+    readConversation: (id) => invoke('agent:conversation:read', id),
+    saveConversation: (id, patch) => invoke('agent:conversation:save', id, patch),
+    setConversationOrder: (projectId, draggedId, targetId, position) =>
+      invoke('agent:conversation:order', projectId, draggedId, targetId, position),
+    deleteConversation: (id) => invoke('agent:conversation:delete', id),
+    resolveScope: (projectId, conversationId) => invoke('agent:scope:resolve', projectId, conversationId),
+    listVendors: () => invoke('agent:vendor:list'),
+    listModels: (profile) => invoke('agent:model:list', profile),
+    cancel: (conversationId?: string | null) => invoke<boolean>('agent:cancel', conversationId ?? null),
+    approve: (id: string, allow: boolean, conversationId?: string | null) =>
+      invoke<boolean>('agent:approve', id, allow, conversationId ?? null),
+    answerUiAction: (
+      conversationId: string,
+      id: string,
+      result: import('../shared/types').AgentUiActionResult
+    ) => invoke<boolean>('agent:ui-action-result', conversationId, id, result),
+    listTools: (all?: boolean) => invoke('agent:tools', all === true),
+    testModel: (profile) => invoke('agent:model:test', profile),
+    testMcp: (server) => invoke('agent:mcp:test', server),
+    readSkill: (file: string) => invoke('agent:skill:read', file),
+    saveSkill: (file: string, content: string) => invoke('agent:skill:save', file, content),
+    deleteSkill: (file: string) => invoke('agent:skill:delete', file),
+    importSkill: () => invoke('agent:skill:import'),
+    importSkillFolder: () => invoke<number>('agent:skill:import-folder'),
+    createSkill: () => invoke<string>('agent:skill:create'),
+    discoverEcosystem: () => invoke('agent:ecosystem:discover'),
+    importEcosystemSkills: (sourcePath?: string) => invoke('agent:ecosystem:import-skills', sourcePath),
+    importEcosystemMcp: (input?: { filePath?: string; rawText?: string }) =>
+      invoke('agent:ecosystem:import-mcp', input),
+    importEcosystemTeam: (input?: { filePath?: string; rawText?: string }) =>
+      invoke('agent:ecosystem:import-team', input),
+    listMemory: (projectId?: string | null) => invoke('agent:memory:list', projectId ?? null),
+    saveMemory: (file: string, content: string) => invoke('agent:memory:save', file, content),
+    deleteMemory: (file: string) => invoke('agent:memory:delete', file),
+    readMemoryProfile: (scope: 'global' | 'project', projectId?: string | null) =>
+      invoke<string>('agent:memory:profile:read', scope, projectId ?? null),
+    saveMemoryProfile: (scope: 'global' | 'project', content: string, projectId?: string | null) =>
+      invoke<void>('agent:memory:profile:save', scope, content, projectId ?? null),
+    distillMemories: (scope: 'global' | 'project', projectId?: string | null) =>
+      invoke('agent:memory:distill', scope, projectId ?? null),
+    listSessions: () => invoke('agent:sessions'),
+    readProjectInstructions: (projectId?: string | null) => invoke('agent:project:read', projectId),
+    saveProjectInstructions: (content: string, projectId?: string | null) =>
+      invoke('agent:project:save', content, projectId),
+    previewPrompt: (task: string, projectId?: string | null) => invoke('agent:prompt:preview', task, projectId),
+    defaultPrompt: (template?: 'default' | 'concise' | 'detailed') =>
+      invoke<string>('agent:prompt:default', template),
+    previewMemory: (query: string, projectId?: string | null) =>
+      invoke<string>('agent:memory:preview', query, projectId ?? null),
+    onEvent: (callback) => subscribe('agent:event', callback),
+    onLog: (callback) => subscribe('agent:log', callback),
+    onExit: (callback) => subscribe('agent:exit', callback)
   }
 }
 

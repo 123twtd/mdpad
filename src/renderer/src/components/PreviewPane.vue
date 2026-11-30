@@ -2,9 +2,26 @@
 import { ref, computed, nextTick, onMounted, onUnmounted, watch } from 'vue'
 import MarkdownIt from 'markdown-it'
 import markdownItKatex from '@vscode/markdown-it-katex'
+import katex from 'katex'
 import hljs from '../lib/highlight'
 import 'katex/dist/katex.min.css'
 import type { FileCategory } from '../../../shared/types'
+import { installMarkdownCompat, normalizeLeadingTabs, normalizeTabSize } from '../../../shared/markdownCompat'
+import { installProgressBlock } from '../../../shared/progressMarkdown'
+import { settings } from '../store'
+import AppIcon from './AppIcon.vue'
+import ImageViewer from './ImageViewer.vue'
+import type { ViewerImage } from '../lib/imageViewer'
+import { resolveImageSrc } from '../lib/imagePath'
+import { fitContextMenuPosition } from '../utils/contextMenuPosition'
+import { bindContextMenuDismiss } from '../utils/contextMenuDismiss'
+import {
+  currentPeriodKey,
+  currentStageIndex,
+  findProgressBlock,
+  parseProgressSpec,
+  updateProgressFields
+} from '../lib/progressDirective'
 
 const props = defineProps<{
   content: string
@@ -13,7 +30,368 @@ const props = defineProps<{
   filePath: string | null
 }>()
 
+const emit = defineEmits<{
+  'update-content': [content: string]
+}>()
+
 const previewRef = ref<HTMLElement | null>(null)
+const copyNotice = ref('')
+let copyNoticeTimer: ReturnType<typeof setTimeout> | null = null
+const progressNow = ref(new Date())
+let progressClock: ReturnType<typeof setInterval> | null = null
+
+/**
+ * 预览渲染的输入源。小文档继续逐键即时更新；
+ * 大文档改为停手后再渲染，避免每个按键都同步跑整篇 markdown + KaTeX。
+ */
+const PREVIEW_IMMEDIATE_LIMIT = 16000
+const PREVIEW_DEBOUNCE_MS = 200
+const previewContent = ref(props.content)
+let previewTimer: ReturnType<typeof setTimeout> | null = null
+
+function cancelPreviewTimer(): void {
+  if (previewTimer !== null) {
+    clearTimeout(previewTimer)
+    previewTimer = null
+  }
+}
+
+watch(
+  () => props.content,
+  (value) => {
+    if (value.length <= PREVIEW_IMMEDIATE_LIMIT) {
+      cancelPreviewTimer()
+      previewContent.value = value
+      return
+    }
+    cancelPreviewTimer()
+    previewTimer = setTimeout(() => {
+      previewContent.value = value
+      previewTimer = null
+    }, PREVIEW_DEBOUNCE_MS)
+  }
+)
+
+// 切换标签时立即换成新文件内容，不能在防抖窗口里先显示上一个文件
+watch(
+  () => props.filePath,
+  () => {
+    cancelPreviewTimer()
+    previewContent.value = props.content
+  }
+)
+
+function flashCopyNotice(text: string): void {
+  copyNotice.value = text
+  if (copyNoticeTimer) clearTimeout(copyNoticeTimer)
+  copyNoticeTimer = setTimeout(() => {
+    copyNotice.value = ''
+    copyNoticeTimer = null
+  }, 1600)
+}
+
+async function copyText(text: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text)
+  } catch {
+    // file:// 或受限环境下退回临时 textarea
+    const area = document.createElement('textarea')
+    area.value = text
+    area.style.position = 'fixed'
+    area.style.opacity = '0'
+    document.body.appendChild(area)
+    area.select()
+    document.execCommand('copy')
+    area.remove()
+  }
+}
+
+async function copyAll(): Promise<void> {
+  await copyText(props.content)
+  flashCopyNotice('全文已复制')
+}
+
+/* ---------- 预览内查找（Ctrl+F / F3） ----------
+ * 用 CSS Custom Highlight API 上色，不往渲染结果里插 DOM，
+ * 因此不会破坏 KaTeX、代码高亮和任务复选框的结构。 */
+
+const FIND_LIMIT = 5000
+const HL_ALL = 'mdpad-find'
+const HL_CURRENT = 'mdpad-find-current'
+
+const findVisible = ref(false)
+const findQuery = ref('')
+const findIndex = ref(0)
+const findCount = ref(0)
+const findInputRef = ref<HTMLInputElement | null>(null)
+let findRanges: Range[] = []
+let findTimer: ReturnType<typeof setTimeout> | null = null
+
+const highlightCtor = (window as unknown as {
+  Highlight?: new (...ranges: Range[]) => unknown
+}).Highlight
+const highlightRegistry = (CSS as unknown as {
+  highlights?: Map<string, unknown>
+}).highlights
+
+function clearFindHighlights(): void {
+  highlightRegistry?.delete(HL_ALL)
+  highlightRegistry?.delete(HL_CURRENT)
+}
+
+function collectFindRanges(query: string): Range[] {
+  const root = previewRef.value?.querySelector('.preview-content')
+  if (!root || !query) return []
+  const needle = query.toLowerCase()
+  const ranges: Range[] = []
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  let node = walker.nextNode() as Text | null
+  while (node && ranges.length < FIND_LIMIT) {
+    // 跳过复制按钮等控件文字，只搜正文
+    if (!node.parentElement?.closest('button, script, style')) {
+      const haystack = (node.textContent ?? '').toLowerCase()
+      let at = haystack.indexOf(needle)
+      while (at !== -1 && ranges.length < FIND_LIMIT) {
+        const range = document.createRange()
+        range.setStart(node, at)
+        range.setEnd(node, at + needle.length)
+        ranges.push(range)
+        at = haystack.indexOf(needle, at + needle.length)
+      }
+    }
+    node = walker.nextNode() as Text | null
+  }
+  return ranges
+}
+
+function applyFindHighlights(): void {
+  clearFindHighlights()
+  if (!highlightCtor || !highlightRegistry || findRanges.length === 0) return
+  highlightRegistry.set(HL_ALL, new highlightCtor(...findRanges))
+  const current = findRanges[findIndex.value]
+  if (current) highlightRegistry.set(HL_CURRENT, new highlightCtor(current))
+}
+
+function scrollCurrentFindIntoView(): void {
+  const range = findRanges[findIndex.value]
+  const scroller = previewRef.value?.querySelector('.preview-scroll')
+  if (!range || !scroller) return
+  const rect = range.getBoundingClientRect()
+  const box = scroller.getBoundingClientRect()
+  if (rect.top < box.top + 24 || rect.bottom > box.bottom - 24) {
+    scroller.scrollBy({ top: rect.top - box.top - scroller.clientHeight / 2, behavior: 'auto' })
+  }
+}
+
+function refreshFind(resetIndex = true): void {
+  findRanges = collectFindRanges(findQuery.value.trim())
+  findCount.value = findRanges.length
+  if (resetIndex || findIndex.value >= findRanges.length) findIndex.value = 0
+  applyFindHighlights()
+  if (findRanges.length > 0) scrollCurrentFindIntoView()
+}
+
+function openFind(): void {
+  findVisible.value = true
+  void nextTick(() => {
+    findInputRef.value?.focus()
+    findInputRef.value?.select()
+    if (findQuery.value.trim()) refreshFind(false)
+  })
+}
+
+function closeFind(): void {
+  findVisible.value = false
+  if (findTimer) { clearTimeout(findTimer); findTimer = null }
+  findRanges = []
+  findCount.value = 0
+  findIndex.value = 0
+  clearFindHighlights()
+}
+
+function findStep(delta: number): void {
+  if (findRanges.length === 0) return
+  findIndex.value = (findIndex.value + delta + findRanges.length) % findRanges.length
+  applyFindHighlights()
+  scrollCurrentFindIntoView()
+}
+
+function onFindInput(): void {
+  if (findTimer) clearTimeout(findTimer)
+  findTimer = setTimeout(() => {
+    findTimer = null
+    refreshFind()
+  }, 120)
+}
+
+function onFindKeydown(e: KeyboardEvent): void {
+  if (e.key === 'Enter') {
+    e.preventDefault()
+    findStep(e.shiftKey ? -1 : 1)
+  } else if (e.key === 'Escape') {
+    e.preventDefault()
+    e.stopPropagation()
+    closeFind()
+  }
+}
+
+/* ---------- 预览右键菜单 ---------- */
+
+const pctxVisible = ref(false)
+const pctxX = ref(0)
+const pctxY = ref(0)
+const pctxMenuRef = ref<HTMLElement | null>(null)
+const pctxSelection = ref('')
+const pctxLink = ref('')
+const pctxImage = ref('')
+/** 图片在 Markdown 里的原始写法，复制地址时给用户的就是它，不暴露 file:// */
+const pctxImageMd = ref('')
+let pctxImageNode: HTMLImageElement | null = null
+let unbindPctxDismiss: (() => void) | null = null
+
+function closePctx(): void {
+  pctxVisible.value = false
+  unbindPctxDismiss?.()
+  unbindPctxDismiss = null
+}
+
+function onPreviewContextMenu(e: MouseEvent): void {
+  e.preventDefault()
+  unbindPctxDismiss?.()
+  const target = e.target as HTMLElement | null
+  pctxSelection.value = window.getSelection()?.toString() ?? ''
+  pctxLink.value = target?.closest('a[href]')?.getAttribute('href') ?? ''
+  pctxImageNode = target?.closest('img') ?? null
+  pctxImage.value = pctxImageNode?.getAttribute('src') ?? ''
+  pctxImageMd.value = pctxImageNode?.dataset.mdSrc ?? pctxImage.value
+  pctxX.value = e.clientX
+  pctxY.value = e.clientY
+  pctxVisible.value = true
+  void nextTick(() => {
+    const pos = fitContextMenuPosition(pctxMenuRef.value, e.clientX, e.clientY)
+    if (!pos) return
+    pctxX.value = pos.left
+    pctxY.value = pos.top
+  })
+  unbindPctxDismiss = bindContextMenuDismiss(closePctx)
+}
+
+async function pctxCopySelection(): Promise<void> {
+  const text = pctxSelection.value
+  closePctx()
+  if (!text) return
+  await copyText(text)
+  flashCopyNotice('选中文本已复制')
+}
+
+async function pctxCopyValue(value: string, notice: string): Promise<void> {
+  closePctx()
+  if (!value) return
+  await copyText(value)
+  flashCopyNotice(notice)
+}
+
+function pctxOpenLink(): void {
+  const href = pctxLink.value
+  closePctx()
+  if (href) void window.mdpad.shell.openExternal(href)
+}
+
+function pctxFind(): void {
+  closePctx()
+  openFind()
+}
+
+function pctxOpenViewer(): void {
+  const node = pctxImageNode
+  closePctx()
+  if (node) openViewer(node)
+}
+
+/** 复制图片位图。之前这里只把 Markdown 地址当文本复制，粘出来就是"乱码"。 */
+async function pctxCopyImage(): Promise<void> {
+  const src = pctxImage.value
+  closePctx()
+  if (!src) return
+  const result = await window.mdpad.image.copy(src)
+  flashCopyNotice(result.message)
+}
+
+/** 预览里的任务复选框：点击后直接改 Markdown 源码，编辑区同步为 [x] / [ ] */
+const TASK_LINE_RE = /^(\s*(?:>\s*)*(?:[-*+]|\d+\.)\s+\[)([ xX])(\])/
+
+function toggleTaskLine(lineIndex: number, checked: boolean): void {
+  const lines = props.content.split('\n')
+  const line = lines[lineIndex]
+  if (line === undefined) return
+  const updated = line.replace(
+    TASK_LINE_RE,
+    (_match, head: string, _state: string, tail: string) => `${head}${checked ? 'x' : ' '}${tail}`
+  )
+  if (updated === line) return
+  lines[lineIndex] = updated
+  emit('update-content', lines.join('\n'))
+  // 浏览器对已操作过的 checkbox 有 dirty checked 状态，v-html 重绘不会自动清掉它。
+  // 等父组件把新内容传回来后再按源码校准一次，避免“源码已取消勾选、预览仍勾着”。
+  void nextTick(syncTaskCheckboxes)
+}
+
+/** 把预览中的 checkbox 状态强制对齐当前 Markdown 源码 */
+function syncTaskCheckboxes(): void {
+  const root = previewRef.value?.querySelector('.preview-content')
+  if (!root) return
+  const lines = props.content.split('\n')
+  for (const input of root.querySelectorAll<HTMLInputElement>('input.task-checkbox')) {
+    const lineIndex = Number(input.dataset.taskLine)
+    if (!Number.isInteger(lineIndex) || lineIndex < 0) continue
+    const matched = TASK_LINE_RE.exec(lines[lineIndex] ?? '')
+    if (matched) input.checked = matched[2] !== ' '
+  }
+}
+
+/* ---------- 进度组件的预览快捷操作 ---------- */
+
+function progressAt(lineIndex: number): ReturnType<typeof parseProgressSpec> | null {
+  if (!Number.isInteger(lineIndex) || lineIndex < 0) return null
+  const block = findProgressBlock(props.content.split('\n'), lineIndex)
+  return block ? parseProgressSpec(block.content) : null
+}
+
+function patchProgress(lineIndex: number, patch: Record<string, string | null>): void {
+  const updated = updateProgressFields(props.content, lineIndex, patch)
+  if (updated !== props.content) emit('update-content', updated)
+}
+
+function togglePeriodProgress(lineIndex: number, checked: boolean): void {
+  const spec = progressAt(lineIndex)
+  if (!spec) return
+  const period = spec.period ?? 'day'
+  const periodKey = currentPeriodKey(period)
+  if (checked && spec.last === periodKey) return
+  const currentDone = spec.done ?? 0
+  const nextDone = checked
+    ? Math.min(spec.total ?? Number.MAX_SAFE_INTEGER, currentDone + 1)
+    : Math.max(0, currentDone - 1)
+  patchProgress(lineIndex, {
+    done: String(nextDone),
+    last: checked ? periodKey : null
+  })
+}
+
+function incrementProgress(lineIndex: number): void {
+  const spec = progressAt(lineIndex)
+  if (!spec || spec.done === undefined || spec.total === undefined) return
+  if (spec.done >= spec.total) return
+  patchProgress(lineIndex, { done: String(spec.done + 1) })
+}
+
+function nextProgressStage(lineIndex: number): void {
+  const spec = progressAt(lineIndex)
+  if (!spec) return
+  const index = currentStageIndex(spec)
+  if (index < 0 || index >= spec.stages.length - 1) return
+  patchProgress(lineIndex, { stage: spec.stages[index + 1].name })
+}
 
 const md = new MarkdownIt({
   html: true,
@@ -33,24 +411,8 @@ const md = new MarkdownIt({
 // 这样从聊天、网页粘贴来的缩进正文不会再变成灰底代码框。
 md.block.ruler.at('code', () => false)
 
-// 缩进正文不再作为代码块，但仍按原始缩进量给段落留出左边距，
-// 让“缩进”在预览里可见，而不是被 Markdown 直接吃掉。
-const defaultParagraphOpen = md.renderer.rules.paragraph_open
-md.renderer.rules.paragraph_open = (tokens, idx, options, env, self) => {
-  const token = tokens[idx]
-  const lines = (env as { sourceLines?: string[] } | undefined)?.sourceLines
-  const start = token.map?.[0]
-  if (lines && start !== undefined) {
-    const spaces = (lines[start] ?? '').replace(/\t/g, '    ').match(/^ {2,}/)?.[0].length ?? 0
-    if (spaces >= 4) {
-      token.attrJoin('class', 'md-indented')
-      token.attrSet('style', `padding-left:${Math.min(spaces / 2, 6)}em`)
-    }
-  }
-  return defaultParagraphOpen
-    ? defaultParagraphOpen(tokens, idx, options, env, self)
-    : self.renderToken(tokens, idx, options)
-}
+// 缩进正文不再作为代码块，段落缩进由共享的 installMarkdownCompat 统一处理。
+// 不在这里再写一套，否则会和导出 / 设置切换后的规则叠成两层。
 
 // markdown-it 默认 validateLink 拒绝 data: 协议，会把内嵌图片直接丢弃；
 // 这里仅放行我们自己写入的 data:image/，其余链接仍走默认安全校验。
@@ -61,64 +423,70 @@ md.validateLink = (url: string): boolean => {
 }
 
 // 数学公式：行内 $...$ / 块级 $$...$$ 与 ```math 围栏
-md.use(markdownItKatex, { throwOnError: false, enableFencedBlocks: true })
+const katexPlugin =
+  (markdownItKatex as unknown as { default?: typeof markdownItKatex }).default ?? markdownItKatex
+md.use(katexPlugin, { throwOnError: false, enableFencedBlocks: true })
 
-/* ---------- 相对路径图片解析 ---------- */
-
-/** 取文件所在目录（同时支持 Windows 反斜杠与 POSIX 斜杠） */
-function dirOf(filePath: string): string {
-  const idx = Math.max(filePath.lastIndexOf('/'), filePath.lastIndexOf('\\'))
-  return idx > 0 ? filePath.slice(0, idx) : ''
-}
-
-/** 规范化路径中的 . / ..，保留 Windows 盘符 */
-function normalizePath(input: string): string {
-  const slashed = input.replace(/\\/g, '/')
-  const drive = /^[A-Za-z]:/.exec(slashed)?.[0] ?? ''
-  const isPosixAbsolute = !drive && slashed.startsWith('/')
-  const rest = drive ? slashed.slice(drive.length) : slashed
-  const parts = rest.split('/')
-  const out: string[] = []
-  for (const part of parts) {
-    if (!part || part === '.') continue
-    if (part === '..') {
-      if (out.length > 0 && out[out.length - 1] !== '..') out.pop()
-      else if (!isPosixAbsolute) out.push('..')
-      continue
-    }
-    out.push(part)
-  }
-  const joined = out.join('/')
-  if (drive) return `${drive}/${joined}`
-  if (isPosixAbsolute) return `/${joined}`
-  return joined
-}
-
-/** 绝对路径 -> file:// URL；保留中文/空格，转义 # 与 ? */
-function toFileUrl(absPath: string): string {
-  const normalized = absPath.replace(/\\/g, '/')
-  const encoded = encodeURI(normalized).replace(/#/g, '%23').replace(/\?/g, '%3F')
-  return normalized.startsWith('/') ? `file://${encoded}` : `file:///${encoded}`
-}
+// 列表保留源数字、段首空格转为可见缩进，和编辑器 / HTML 导出共用
+installMarkdownCompat(md)
 
 /**
- * 把 Markdown 中的图片 src 重写为浏览器可加载的绝对 URL。
- * - data: / http(s): / file: 等已有协议保持不变
- * - Windows 绝对路径（C:/...）直接转 file://
- * - 相对路径以当前文档目录为基准，而不是预览页所在的 out/renderer 目录
+ * KaTeX 是整篇预览里最贵的部分：同一份 50 KB 文档就有 600+ 个公式、
+ * 生成 2 万多 span。逐键重算时每次都把每个公式重新排版，输入自然卡。
+ *
+ * 这里做三件事：
+ * 1. 公式级缓存，正文没改的公式直接复用 HTML；
+ * 2. 大文档只用 KaTeX 的 HTML 输出（MathML 对肉眼不可见，却让 DOM 接近翻倍）；
+ * 3. 渲染入口仍由下方 debounce 控制，避免每个按键都跑一遍整篇。
  */
-function resolveImageSrc(src: string, docPath: string | null): string | null {
-  const raw = src.trim()
-  if (!raw) return null
-  // Windows 绝对路径要先于“协议”判断，否则 C:/ 会被当成 c: 协议
-  if (/^[A-Za-z]:[\\/]/.test(raw)) return toFileUrl(normalizePath(raw))
-  // 已有协议（data: / https: / http: / file: / mailto: 等）不重写
-  if (/^[a-z][a-z0-9+.-]*:/i.test(raw)) return null
-  if (!docPath) return null
-  if (raw.startsWith('//')) return null // UNC / 协议相对地址交给浏览器
-  const dir = dirOf(docPath)
-  if (!dir) return null
-  return toFileUrl(normalizePath(`${dir}/${raw}`))
+const katexCache = new Map<string, string>()
+const KATEX_CACHE_LIMIT = 2000
+let katexOutputMode: 'html' | 'htmlAndMathml' = 'htmlAndMathml'
+
+function renderKatex(tex: string, displayMode: boolean): string {
+  const key = `${katexOutputMode}\u0000${displayMode ? 'd' : 'i'}\u0000${tex}`
+  const cached = katexCache.get(key)
+  if (cached !== undefined) return cached
+
+  let html: string
+  try {
+    html = katex.renderToString(tex, {
+      throwOnError: false,
+      displayMode,
+      output: katexOutputMode
+    })
+  } catch (error) {
+    html = `<span class="katex-error" title="${md.utils.escapeHtml(tex)}">${md.utils.escapeHtml(String(error))}</span>`
+  }
+
+  if (katexCache.size >= KATEX_CACHE_LIMIT) katexCache.clear()
+  katexCache.set(key, html)
+  return html
+}
+
+md.renderer.rules.math_inline = (tokens, idx) => {
+  let content = tokens[idx].content
+  // 与插件保持一致：支持 $`1+1=2`$ 这种带反引号的写法
+  if (content.length > 2 && content[0] === '`' && content[content.length - 1] === '`') {
+    content = content.slice(1, -1)
+  }
+  return renderKatex(content, false)
+}
+md.renderer.rules.math_inline_block = (tokens, idx) =>
+  `<p class="katex-block">${renderKatex(tokens[idx].content, true)}</p>\n`
+md.renderer.rules.math_inline_bare_block = md.renderer.rules.math_inline_block
+md.renderer.rules.math_block = md.renderer.rules.math_inline_block
+
+// ```math 围栏也走同一个缓存；其余围栏保持原有高亮逻辑
+const defaultFence = md.renderer.rules.fence
+md.renderer.rules.fence = (tokens, idx, options, env, self) => {
+  const token = tokens[idx]
+  if (token.info.trim().toLowerCase() === 'math') {
+    return `<p class="katex-block">${renderKatex(token.content, true)}</p>\n`
+  }
+  return defaultFence
+    ? defaultFence(tokens, idx, options, env, self)
+    : self.renderToken(tokens, idx, options)
 }
 
 // markdown-it 默认的图片渲染规则；在其之前改写 src，保留原有 alt/title/尺寸属性
@@ -127,6 +495,8 @@ md.renderer.rules.image = (tokens, idx, options, env, self) => {
   const token = tokens[idx]
   const src = token.attrGet('src')
   if (typeof src === 'string' && src) {
+    // 记住 Markdown 里的原始写法，查看器插入裁剪图时要凭它回到源码位置
+    token.attrSet('data-md-src', src)
     const rewritten = resolveImageSrc(src, props.filePath)
     if (rewritten) token.attrSet('src', rewritten)
   }
@@ -134,6 +504,16 @@ md.renderer.rules.image = (tokens, idx, options, env, self) => {
     ? defaultImageRule(tokens, idx, options, env, self)
     : self.renderToken(tokens, idx, options)
 }
+
+/*
+ * 宽表格横向滚动：Markdown 表格列数多、单元格内容长时，直接让 table 撑开会
+ * 把整个预览区推出横向滚动条。这里给表格套一个局部滚动容器，表格保留自身
+ * 自然宽度，不再压缩列宽，也不会影响正文其他块。
+ */
+md.renderer.rules.table_open = (tokens, idx, options, _env, self) =>
+  `<div class="md-table-wrap">${self.renderToken(tokens, idx, options)}`
+md.renderer.rules.table_close = (tokens, idx, options, _env, self) =>
+  `${self.renderToken(tokens, idx, options)}</div>`
 
 /*
  * ==高亮== 语法（Typora / Obsidian 风格，markdown-it 核心不支持，自实现）：
@@ -177,29 +557,8 @@ function markRule(state: { pos: number; posMax: number; src: string; env: unknow
 }
 md.inline.ruler.after('emphasis', 'mark', markRule as never)
 
-/*
- * 任务列表（GFM）：markdown-it 核心不识别 - [ ] / - [x]，
- * 直接渲染会原样显示 “[ ]” 文本，而 README / 语法指南都写明支持。
- * 在 inline 阶段之后把行首标记替换成只读复选框（改动仍需回到编辑区）。
- */
-md.core.ruler.after('inline', 'task-lists', (state) => {
-  const tokens = state.tokens
-  for (let i = 2; i < tokens.length; i++) {
-    if (tokens[i].type !== 'inline') continue
-    if (tokens[i - 1].type !== 'paragraph_open' || tokens[i - 2].type !== 'list_item_open') continue
-    const children = tokens[i].children
-    const first = children?.[0]
-    if (!children || !first || first.type !== 'text') continue
-    const matched = /^\[([ xX])\]\s+/.exec(first.content)
-    if (!matched) continue
-    first.content = first.content.slice(matched[0].length)
-    tokens[i].content = tokens[i].content.slice(matched[0].length)
-    const checkbox = new state.Token('html_inline', '', 0)
-    checkbox.content = `<input class="task-checkbox" type="checkbox" disabled${matched[1] === ' ' ? '' : ' checked'}> `
-    children.unshift(checkbox)
-    tokens[i - 2].attrJoin('class', 'task-list-item')
-  }
-})
+// 单行进度组件：解析与渲染规则放在 shared，HTML 导出复用同一份。
+installProgressBlock(md)
 
 /**
  * 预览层“救回”被代码围栏吞掉的内嵌图片。
@@ -255,10 +614,101 @@ function liftEmbeddedImagesOutOfFencedCode(source: string): string {
   return changed ? out.join('\n') : source
 }
 
+/**
+ * 引用块缩进：行首 Tab / 4 个空格后再写 `>`，转换为嵌套引用。
+ * Markdown-it 会把行首缩进直接吃掉，导致 `    > 内容` 和 `> 内容` 看起来同级；
+ * 这里按缩进深度补 `>`，让预览出现真实的内层引用缩进，源码保持不变。
+ */
+function liftIndentedBlockquotes(source: string): string {
+  const lines = source.split('\n')
+  let fence: { marker: string; length: number } | null = null
+  return lines.map((line) => {
+    const fenceMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
+    if (fence) {
+      if (
+        fenceMatch &&
+        fenceMatch[1][0] === fence.marker &&
+        fenceMatch[1].length >= fence.length &&
+        fenceMatch[2].trim() === ''
+      ) {
+        fence = null
+      }
+      return line
+    }
+    if (fenceMatch) {
+      fence = { marker: fenceMatch[1][0], length: fenceMatch[1].length }
+      return line
+    }
+    const quoted = /^([\t ]+)(>.*)$/.exec(line)
+    if (!quoted) return line
+    const width = quoted[1].replace(/\t/g, '    ').length
+    if (width < 4) return line
+    const depth = Math.max(1, Math.floor(width / 4))
+    return `${'> '.repeat(depth)}${quoted[2]}`
+  }).join('\n')
+}
+
+/**
+ * LaTeX 定界符兼容：`\[...\]` / `\(...\)` 是很多 AI / 教材输出的默认写法，
+ * markdown-it 会把反斜杠当转义符吃掉，只剩 `[ ... ]` 文本。
+ * 在渲染前换成 KaTeX 能识别的 `$$...$$` / `$...$`，并跳过围栏代码与行内代码。
+ */
+function normalizeLatexDelimiters(source: string): string {
+  const lines = source.split('\n')
+  let fence: { marker: string; length: number } | null = null
+  return lines.map((line) => {
+    const fenceMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
+    if (fence) {
+      if (
+        fenceMatch &&
+        fenceMatch[1][0] === fence.marker &&
+        fenceMatch[1].length >= fence.length &&
+        fenceMatch[2].trim() === ''
+      ) {
+        fence = null
+      }
+      return line
+    }
+    if (fenceMatch) {
+      fence = { marker: fenceMatch[1][0], length: fenceMatch[1].length }
+      return line
+    }
+
+    let out = ''
+    let inCode = false
+    for (let i = 0; i < line.length; i++) {
+      const char = line[i]
+      if (char === '`') {
+        inCode = !inCode
+        out += char
+        continue
+      }
+      if (!inCode && char === '\\' && i + 1 < line.length) {
+        const next = line[i + 1]
+        if (next === '[' || next === ']') {
+          out += '$$'
+          i++
+          continue
+        }
+        if (next === '(' || next === ')') {
+          out += '$'
+          i++
+          continue
+        }
+      }
+      out += char
+    }
+    return out
+  }).join('\n')
+}
+
 const renderedHtml = computed(() => {
   if (props.fileCategory === 'markdown') {
-    const source = liftEmbeddedImagesOutOfFencedCode(props.content)
-    return md.render(source, { sourceLines: source.split('\n') })
+    const tabSize = normalizeTabSize(settings.value.tabSize)
+    const source = normalizeLatexDelimiters(liftIndentedBlockquotes(liftEmbeddedImagesOutOfFencedCode(normalizeLeadingTabs(previewContent.value, tabSize))))
+    // 大文档去掉肉眼不可见的 MathML 副本，DOM 节点与解析成本都会明显下降
+    katexOutputMode = source.length > PREVIEW_IMMEDIATE_LIMIT ? 'html' : 'htmlAndMathml'
+    return md.render(source, { sourceLines: source.split('\n'), progressNow: progressNow.value, tabSize })
   }
   // 非 Markdown 文件：按类型高亮为代码预览，而不是整块纯黑文本
   const langMap: Record<FileCategory, string | null> = {
@@ -291,10 +741,37 @@ const renderedHtml = computed(() => {
 /** 预览中的链接不能在窗口内导航（会把整个应用替换成网页），外链交给系统浏览器 */
 function handleContentClick(e: MouseEvent): void {
   const target = e.target as HTMLElement | null
+
+  const progressAction =
+    (target?.closest('[data-progress-action]') as HTMLElement | null) ??
+    (target?.closest('label.mdpad-progress-check')?.querySelector<HTMLInputElement>('input') ?? null)
+  if (progressAction) {
+    const line = Number(progressAction.dataset.progressLine)
+    const action = progressAction.dataset.progressAction
+    if (action === 'period') {
+      const input =
+        progressAction instanceof HTMLInputElement
+          ? progressAction
+          : progressAction.querySelector<HTMLInputElement>('input')
+      if (input) togglePeriodProgress(line, input.checked)
+    } else if (action === 'increment') {
+      incrementProgress(line)
+    } else if (action === 'next-stage') {
+      nextProgressStage(line)
+    }
+    return
+  }
+
+  const checkbox = target?.closest('input.task-checkbox') as HTMLInputElement | null
+  if (checkbox) {
+    const line = Number(checkbox.dataset.taskLine)
+    if (Number.isInteger(line) && line >= 0) toggleTaskLine(line, checkbox.checked)
+    return
+  }
   const image = target?.closest('img')
   if (image) {
     e.preventDefault()
-    lightbox.value = { src: image.src, alt: image.alt }
+    openViewer(image)
     return
   }
   const anchor = target?.closest('a')
@@ -305,16 +782,73 @@ function handleContentClick(e: MouseEvent): void {
   if (/^(https?|mailto):/i.test(href)) void window.mdpad.shell.openExternal(href)
 }
 
-/* ---------- 预览图片放大 ---------- */
+/* ---------- 图片查看器（与编辑模式共用） ---------- */
 
-const lightbox = ref<{ src: string; alt: string } | null>(null)
+const viewerImages = ref<ViewerImage[]>([])
+const viewerIndex = ref(-1)
 
-function closeLightbox(): void {
-  lightbox.value = null
+function collectImages(): HTMLImageElement[] {
+  return Array.from(
+    previewRef.value?.querySelectorAll<HTMLImageElement>('.preview-content img') ?? []
+  )
+}
+
+function openViewer(image?: HTMLImageElement | null) {
+  const nodes = collectImages()
+  if (!nodes.length) return
+  viewerImages.value = nodes.map((node) => ({
+    src: node.currentSrc || node.src,
+    alt: node.alt,
+    mdSrc: node.dataset.mdSrc ?? null
+  }))
+  const at = image ? nodes.indexOf(image) : 0
+  viewerIndex.value = at >= 0 ? at : 0
+}
+
+function closeViewer(): void {
+  viewerIndex.value = -1
+}
+
+/** 把裁剪/缩放产生的新图插到原图所在行之后；找不到原图就追加到文末 */
+function insertViewerImage(markdown: string): void {
+  const currentImage = viewerImages.value[viewerIndex.value]
+  const content = props.content
+  const mdSrc = currentImage?.mdSrc
+  if (mdSrc) {
+    const at = content.indexOf(`](${mdSrc})`)
+    if (at >= 0) {
+      const lineEnd = content.indexOf('\n', at)
+      const insertAt = lineEnd < 0 ? content.length : lineEnd
+      emit('update-content', `${content.slice(0, insertAt)}\n\n${markdown}${content.slice(insertAt)}`)
+      return
+    }
+  }
+  const suffix = content.length && !content.endsWith('\n') ? '\n\n' : content.length ? '\n' : ''
+  emit('update-content', `${content}${suffix}${markdown}\n`)
 }
 
 function onKeydown(e: KeyboardEvent): void {
-  if (e.key === 'Escape' && lightbox.value) closeLightbox()
+  if (e.key === 'Escape') {
+    if (findVisible.value) { closeFind(); return }
+    if (viewerIndex.value >= 0) closeViewer()
+    return
+  }
+  // 弹窗打开时让位；焦点在编辑器（分栏模式）时 Ctrl+F 交给 CodeMirror
+  const overlayOpen = Array.from(document.querySelectorAll<HTMLElement>('.el-overlay')).some(
+    (el) => el.style.display !== 'none' && el.getClientRects().length > 0
+  )
+  if (overlayOpen) return
+  const active = document.activeElement as HTMLElement | null
+  if ((e.ctrlKey || e.metaKey) && (e.key === 'f' || e.key === 'F')) {
+    if (active?.closest('.cm-editor')) return
+    e.preventDefault()
+    openFind()
+    return
+  }
+  if (findVisible.value && e.key === 'F3') {
+    e.preventDefault()
+    findStep(e.shiftKey ? -1 : 1)
+  }
 }
 
 /**
@@ -333,51 +867,275 @@ async function rewriteRawHtmlImages(): Promise<void> {
   }
 }
 
+/** 给每个代码块挂一个只在悬停时出现的复制按钮；复制的是代码原文，不带行号 */
+async function decorateCodeBlocks(): Promise<void> {
+  await nextTick()
+  const root = previewRef.value?.querySelector('.preview-content')
+  if (!root) return
+  for (const pre of root.querySelectorAll('pre')) {
+    if (pre.querySelector('.code-copy')) continue
+    const code = pre.querySelector('code')?.textContent ?? pre.textContent ?? ''
+    if (!code.trim()) continue
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.className = 'code-copy'
+    button.title = '复制此代码块'
+    button.textContent = '复制'
+    button.addEventListener('click', async (event) => {
+      event.preventDefault()
+      event.stopPropagation()
+      await copyText(code)
+      button.textContent = '已复制'
+      setTimeout(() => { button.textContent = '复制' }, 1400)
+    })
+    pre.appendChild(button)
+  }
+}
+
 watch(renderedHtml, () => {
   void rewriteRawHtmlImages()
+  void decorateCodeBlocks()
+  void nextTick(syncTaskCheckboxes)
+  // 渲染结果整体替换后旧 Range 失效，查找必须重算
+  if (findVisible.value && findQuery.value.trim()) {
+    void nextTick(() => refreshFind(false))
+  }
 })
 
 onMounted(() => {
   void rewriteRawHtmlImages()
+  void decorateCodeBlocks()
+  void nextTick(syncTaskCheckboxes)
+  progressClock = setInterval(() => {
+    progressNow.value = new Date()
+  }, 60000)
   window.addEventListener('keydown', onKeydown)
 })
 
 onUnmounted(() => {
   window.removeEventListener('keydown', onKeydown)
+  if (copyNoticeTimer) clearTimeout(copyNoticeTimer)
+  cancelPreviewTimer()
+  if (progressClock) clearInterval(progressClock)
+  progressClock = null
+  closeFind()
+  closePctx()
 })
 </script>
 
 <template>
   <div class="preview-pane" ref="previewRef">
-    <div class="preview-content markdown-body" v-html="renderedHtml" @click="handleContentClick"></div>
+    <div class="preview-toolbar">
+      <div class="preview-caption">
+        <span class="preview-dot"></span>
+        预览
+        <span class="preview-hint">复选框可直接勾选，代码块悬停复制</span>
+      </div>
+      <div class="preview-tools">
+        <span v-if="copyNotice" class="preview-copy-notice">{{ copyNotice }}</span>
+        <button class="preview-copy-all" title="复制当前文档的 Markdown 原文" @click="copyAll">
+          <AppIcon name="copy" :size="13" />
+          <span>复制全文</span>
+        </button>
+      </div>
+    </div>
+    <div v-if="findVisible" class="preview-find" role="search">
+      <AppIcon name="search" :size="13" />
+      <input
+        ref="findInputRef"
+        v-model="findQuery"
+        class="preview-find-input"
+        type="text"
+        placeholder="在预览中查找…"
+        @input="onFindInput"
+        @keydown="onFindKeydown"
+      />
+      <span class="preview-find-count" :class="{ empty: findQuery.trim() && findCount === 0 }">
+        {{ findQuery.trim() ? (findCount > 0 ? `${findIndex + 1} / ${findCount}` : '无结果') : '' }}
+      </span>
+      <button class="preview-find-btn" title="上一个 (Shift+Enter)" :disabled="findCount === 0" @click="findStep(-1)">
+        <AppIcon name="chevron-left" :size="13" />
+      </button>
+      <button class="preview-find-btn" title="下一个 (Enter)" :disabled="findCount === 0" @click="findStep(1)">
+        <AppIcon name="chevron-right" :size="13" />
+      </button>
+      <button class="preview-find-btn" title="关闭 (Esc)" @click="closeFind">
+        <AppIcon name="close" :size="13" />
+      </button>
+    </div>
+    <div class="preview-scroll">
+      <div
+        class="preview-content markdown-body"
+        v-html="renderedHtml"
+        @click="handleContentClick"
+        @contextmenu="onPreviewContextMenu"
+      ></div>
+    </div>
   </div>
 
   <Teleport to="body">
-    <div v-if="lightbox" class="image-lightbox" @click.self="closeLightbox">
-      <button class="lightbox-close" title="关闭 (Esc)" @click="closeLightbox">
-        <span>×</span>
-      </button>
-      <img :src="lightbox.src" :alt="lightbox.alt" @click.stop />
+    <div
+      v-if="pctxVisible"
+      ref="pctxMenuRef"
+      class="ctx-menu"
+      :style="{ left: pctxX + 'px', top: pctxY + 'px' }"
+    >
+      <div class="ctx-item" :class="{ disabled: !pctxSelection }" @click="pctxCopySelection">
+        <AppIcon name="copy" :size="13" /><span>复制选中文本</span>
+      </div>
+      <div class="ctx-item" @click="copyAll(); closePctx()">
+        <AppIcon name="markdown" :size="13" /><span>复制全文 Markdown</span>
+      </div>
+      <div class="ctx-item" @click="pctxFind">
+        <AppIcon name="search" :size="13" /><span>在预览中查找</span><kbd>Ctrl+F</kbd>
+      </div>
+      <template v-if="pctxLink || pctxImage">
+        <div class="ctx-divider"></div>
+        <div v-if="pctxLink" class="ctx-item" @click="pctxOpenLink">
+          <AppIcon name="external" :size="13" /><span>打开链接</span>
+        </div>
+        <div v-if="pctxLink" class="ctx-item" @click="pctxCopyValue(pctxLink, '链接已复制')">
+          <AppIcon name="copy" :size="13" /><span>复制链接地址</span>
+        </div>
+        <template v-if="pctxImage">
+          <div class="ctx-item" @click="pctxOpenViewer">
+            <AppIcon name="image" :size="13" /><span>打开图片查看器</span>
+          </div>
+          <div class="ctx-item" @click="pctxCopyImage">
+            <AppIcon name="copy" :size="13" /><span>复制图片</span><kbd>位图</kbd>
+          </div>
+          <div class="ctx-item" @click="pctxCopyValue(pctxImageMd, '图片地址已复制')">
+            <AppIcon name="external" :size="13" /><span>复制图片地址</span>
+          </div>
+        </template>
+      </template>
     </div>
+  </Teleport>
+
+  <Teleport to="body">
+    <ImageViewer
+      v-if="viewerIndex >= 0"
+      :images="viewerImages"
+      :start-index="viewerIndex"
+      :doc-path="filePath"
+      @close="closeViewer"
+      @insert="insertViewerImage"
+    />
   </Teleport>
 </template>
 
 <style scoped>
 .preview-pane {
+  display: flex;
+  flex-direction: column;
   flex: 1;
-  overflow: auto;
+  overflow: hidden;
   height: 100%;
-  padding: 48px 64px 80px;
   background: var(--md-editor-bg);
+  container-type: inline-size;
+}
+
+.preview-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex: 0 0 auto;
+  height: 38px;
+  min-width: 0;
+  padding: 0 clamp(10px, 2%, 18px);
+  border-bottom: 1px solid var(--md-border);
+  background: color-mix(in srgb, var(--md-editor-bg) 88%, var(--md-surface));
+}
+
+.preview-caption {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  color: var(--el-text-color-secondary);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+}
+
+.preview-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--el-color-primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--el-color-primary) 16%, transparent);
+}
+
+.preview-hint {
+  margin-left: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--el-text-color-placeholder);
+  letter-spacing: 0;
+}
+
+.preview-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex: 0 0 auto;
+}
+
+.preview-copy-notice {
+  color: var(--el-color-primary);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.preview-copy-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--md-border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--el-text-color-secondary);
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+@container (max-width: 360px) {
+  .preview-toolbar { gap: 6px; padding: 0 9px; }
+  .preview-hint { display: none; }
+  .preview-copy-all { gap: 0; padding: 0 6px; }
+  .preview-copy-all span { display: none; }
+}
+
+.preview-copy-all:hover {
+  border-color: var(--el-color-primary-light-5);
+  color: var(--el-color-primary);
+  background: var(--md-hover);
+}
+
+.preview-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  /* 分栏被拖窄时，固定 64px 内边距会把正文压成 0；按容器宽度收敛左右留白。 */
+  padding: 48px clamp(16px, 5%, 64px) 80px;
 }
 
 .preview-content {
   max-width: 780px;
+  min-width: 0;
   margin: 0 auto;
   font-size: 16px;
   line-height: 1.85;
   color: var(--el-text-color-primary);
   word-wrap: break-word;
+  overflow-wrap: anywhere;
 }
 
 /* Markdown 样式 - GitHub 风格 */
@@ -402,23 +1160,24 @@ onUnmounted(() => {
 .preview-content :deep(h4) { margin: 1.2em 0 0.5em; font-size: 1em; font-weight: 650; }
 .preview-content :deep(p) { margin: 0.8em 0; }
 .preview-content :deep(.katex-block) {
-  margin: 0.4em 0 1em;
-  padding: 10px 14px;
+  margin: 1.1em 0;
+  padding: 14px 18px;
   overflow-x: auto;
   background: var(--el-fill-color-lighter);
-  border-left: 3px solid var(--el-color-primary-light-5);
-  border-radius: 0 6px 6px 0;
+  border: 1px solid var(--md-border);
+  border-radius: 8px;
 }
 .preview-content :deep(.katex-block .katex-display) {
   margin: 0;
-  text-align: left;
+  text-align: center;
 }
 .preview-content :deep(.katex-block .katex) {
-  text-align: left;
+  text-align: center;
 }
 .preview-content :deep(a) { color: var(--el-color-primary); text-decoration: none; }
 .preview-content :deep(a:hover) { text-decoration: underline; }
-.preview-content :deep(blockquote) { margin: 1em 0; padding: 0.5em 1em; border-left: 4px solid var(--el-color-primary-light-5); background: var(--el-fill-color-light); color: var(--el-text-color-secondary); }
+.preview-content :deep(blockquote) { margin: 1em 0; padding: 0.5em 1em; border-left: 4px solid var(--el-color-primary-light-5); border-radius: 0 4px 4px 0; background: var(--el-fill-color-light); color: var(--el-text-color-secondary); }
+.preview-content :deep(blockquote blockquote) { margin: 0.35em 0 0.35em 0.6em; padding: 0.3em 0.85em; border-left-width: 3px; background: var(--el-fill-color-lighter); }
 .preview-content :deep(code) { background: var(--el-fill-color); padding: 2px 6px; border-radius: 4px; font-size: 0.9em; font-family: 'Cascadia Code', 'Consolas', monospace; }
 .preview-content :deep(pre) {
   margin: 1.2em 0;
@@ -427,6 +1186,32 @@ onUnmounted(() => {
   border-radius: 10px;
   background: var(--md-code-bg);
   overflow-x: auto;
+  position: relative;
+}
+.preview-content :deep(.code-copy) {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 2;
+  padding: 3px 7px;
+  border: 1px solid var(--md-border);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--md-code-bg) 82%, var(--md-surface));
+  color: var(--el-text-color-secondary);
+  font-family: inherit;
+  font-size: 10px;
+  line-height: 1.3;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s, color 0.12s, border-color 0.12s;
+}
+.preview-content :deep(pre:hover .code-copy),
+.preview-content :deep(pre:focus-within .code-copy) {
+  opacity: 1;
+}
+.preview-content :deep(.code-copy:hover) {
+  color: var(--el-color-primary);
+  border-color: var(--el-color-primary-light-5);
 }
 .preview-content :deep(pre code) { background: transparent; padding: 0; }
 .preview-content :deep(pre.hljs) { color: var(--md-code-text); }
@@ -470,8 +1255,155 @@ onUnmounted(() => {
 .preview-content :deep(ul), .preview-content :deep(ol) { padding-left: 2em; margin: 0.5em 0; }
 .preview-content :deep(li) { margin: 0.3em 0; }
 .preview-content :deep(.task-list-item) { list-style: none; }
-.preview-content :deep(.task-checkbox) { margin-right: 0.4em; vertical-align: middle; }
-.preview-content :deep(table) { border-collapse: collapse; width: 100%; margin: 1em 0; }
+.preview-content :deep(.task-checkbox) { margin-right: 0.4em; vertical-align: middle; cursor: pointer; accent-color: var(--el-color-primary); }
+
+/* 单行进度组件：背景填充表示进度，永远只占一行 */
+.preview-content :deep(.mdpad-progress) {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 14px 0;
+  padding: 8px 14px;
+  min-height: 34px;
+  overflow: hidden;
+  white-space: nowrap;
+  border: 1px solid var(--el-border-color-lighter);
+  border-left: 3px solid var(--el-color-primary);
+  border-radius: 8px;
+  background: var(--el-fill-color-lighter);
+  color: var(--el-text-color-primary);
+  box-shadow: 0 1px 0 rgba(15, 23, 42, 0.03);
+}
+.preview-content :deep(.mdpad-progress::before) {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--progress, 0%);
+  background: var(--el-color-primary-light-9);
+  opacity: 0.8;
+  pointer-events: none;
+}
+.preview-content :deep(.mdpad-progress-mark) {
+  position: relative;
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--el-color-primary);
+}
+.preview-content :deep(.mdpad-progress-text) {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.preview-content :deep(.mdpad-progress-check) {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  cursor: pointer;
+}
+.preview-content :deep(.progress-period-check) {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  cursor: pointer;
+  accent-color: var(--el-color-primary);
+}
+.preview-content :deep(.mdpad-progress-action) {
+  position: relative;
+  flex: 0 0 auto;
+  min-height: 23px;
+  padding: 2px 9px;
+  border: 1px solid var(--el-border-color);
+  border-radius: 999px;
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.preview-content :deep(.mdpad-progress-action:hover) {
+  border-color: var(--el-color-primary);
+  background: var(--el-color-primary-light-8);
+}
+.preview-content :deep(.mdpad-progress-percent) {
+  border-left-color: var(--el-color-success);
+}
+.preview-content :deep(.mdpad-progress-percent .mdpad-progress-mark) {
+  background: var(--el-color-success);
+}
+.preview-content :deep(.mdpad-progress-stage-table) {
+  margin: -6px 0 14px;
+  overflow-x: auto;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 8px;
+  background: var(--el-fill-color-blank);
+}
+.preview-content :deep(.mdpad-progress-stage-table table) {
+  width: 100%;
+  margin: 0;
+  border-collapse: collapse;
+  font-size: 12px;
+  table-layout: auto;
+}
+.preview-content :deep(.mdpad-progress-stage-table th),
+.preview-content :deep(.mdpad-progress-stage-table td) {
+  padding: 7px 10px;
+  border: 0;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+  text-align: left;
+  vertical-align: top;
+  white-space: nowrap;
+}
+.preview-content :deep(.mdpad-progress-stage-table th) {
+  color: var(--el-text-color-secondary);
+  font-weight: 500;
+  background: var(--el-fill-color-lighter);
+}
+.preview-content :deep(.mdpad-progress-stage-table tr:last-child td) {
+  border-bottom: 0;
+}
+.preview-content :deep(.mdpad-progress-stage-current td) {
+  color: var(--el-text-color-primary);
+  background: var(--el-color-primary-light-9);
+  font-weight: 600;
+}
+.preview-content :deep(.mdpad-progress-stage-done td) {
+  color: var(--el-text-color-secondary);
+}
+.preview-content :deep(.mdpad-progress-stage-note) {
+  max-width: 260px;
+  white-space: normal;
+  color: var(--el-text-color-regular);
+}
+.preview-content :deep(.mdpad-progress-stage-notes) {
+  margin: -8px 0 14px;
+  padding: 0 2px;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.preview-content :deep(.md-table-wrap) {
+  max-width: 100%;
+  margin: 1em 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border-radius: 4px;
+}
+.preview-content :deep(.md-table-wrap table) {
+  width: max-content;
+  min-width: 100%;
+  margin: 0;
+}
+.preview-content :deep(table) { border-collapse: collapse; margin: 1em 0; }
 .preview-content :deep(th), .preview-content :deep(td) { border: 1px solid var(--el-border-color); padding: 8px 12px; text-align: left; }
 .preview-content :deep(th) { background: var(--el-fill-color-light); font-weight: 600; }
 .preview-content :deep(img) {
@@ -499,51 +1431,83 @@ onUnmounted(() => {
 }
 
 @media (max-width: 720px) {
-  .preview-pane { padding: 28px 24px 56px; }
+  .preview-scroll { padding: 28px 24px 56px; }
   .preview-content { font-size: 15px; }
+  .preview-hint { display: none; }
 }
 
-/* 预览图片放大层 */
-.image-lightbox {
-  position: fixed;
-  inset: 0;
-  z-index: 10000;
+.preview-find {
   display: flex;
   align-items: center;
-  justify-content: center;
-  padding: 48px;
-  background: rgba(0, 0, 0, 0.78);
-  cursor: zoom-out;
+  gap: 6px;
+  flex: 0 0 auto;
+  padding: 6px clamp(10px, 2%, 18px);
+  border-bottom: 1px solid var(--md-border);
+  background: var(--md-surface);
+  color: var(--el-text-color-secondary);
 }
 
-.image-lightbox img {
-  max-width: 92vw;
-  max-height: 88vh;
-  border-radius: 6px;
-  box-shadow: 0 12px 48px rgba(0, 0, 0, 0.45);
-  cursor: default;
+.preview-find-input {
+  flex: 1;
+  min-width: 60px;
+  max-width: 320px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 5px;
+  background: var(--el-fill-color-blank);
+  color: var(--el-text-color-primary);
+  font-size: 12px;
+  outline: none;
 }
 
-.lightbox-close {
-  position: absolute;
-  top: 18px;
-  right: 22px;
-  display: flex;
+.preview-find-input:focus {
+  border-color: var(--el-color-primary);
+}
+
+.preview-find-count {
+  min-width: 52px;
+  font-size: 11px;
+  color: var(--el-text-color-placeholder);
+  white-space: nowrap;
+}
+
+.preview-find-count.empty {
+  color: var(--el-color-danger);
+}
+
+.preview-find-btn {
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 34px;
-  height: 34px;
-  padding: 0;
-  border: 1px solid rgba(255, 255, 255, 0.35);
-  border-radius: 50%;
-  background: rgba(0, 0, 0, 0.35);
-  color: #ffffff;
-  font-size: 22px;
-  line-height: 1;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--el-text-color-secondary);
   cursor: pointer;
 }
 
-.lightbox-close:hover {
-  background: rgba(255, 255, 255, 0.18);
+.preview-find-btn:hover:not(:disabled) {
+  background: var(--md-hover);
+  color: var(--el-text-color-primary);
+}
+
+.preview-find-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+</style>
+
+<style>
+/* Custom Highlight API 是全局伪元素，不能放在 scoped 样式里 */
+::highlight(mdpad-find) {
+  background: rgba(250, 204, 21, 0.4);
+}
+
+::highlight(mdpad-find-current) {
+  background: #f59e0b;
+  color: #1f2937;
 }
 </style>

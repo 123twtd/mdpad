@@ -1,6 +1,8 @@
 node_modules/
 out/
 out-test/
+tests/.build/
+tests/.artifacts/
 release/
 dist/
 .export-test/
@@ -10,3 +12,6 @@ dist/
 *.canvas.status.json
 .DS_Store
 Thumbs.db
+.recover/
+.aoci/
+resources/python/

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   categoryData,
@@ -9,29 +9,41 @@ import {
   historyList,
   removeFileFromCategoryById,
   addFileToCategoryById,
+  moveCategoryNode,
+  reorderCategoryNode,
+  reorderFileInCategory,
   settings,
   updateSettings,
   countCategoryFiles,
   countCategoryNodes,
-  getFileCategoryLabels
+  getFileCategoryLabels,
+  type CategoryMoveResult
 } from '../store'
 import TypeBadge from './TypeBadge.vue'
 import AppIcon from './AppIcon.vue'
 import { detectFileCategory } from '../utils/fileCategory'
 import { fileNameOf, normalizePathKey } from '../../../shared/pathUtils'
-import type { CategoryNode } from '../../../shared/types'
+import { matchSearchText } from '../../../shared/searchMatch'
+import { fitContextMenuPosition } from '../utils/contextMenuPosition'
+import { bindContextMenuDismiss } from '../utils/contextMenuDismiss'
+import type { CategoryNode, HistoryContentHit } from '../../../shared/types'
 
 /**
- * 虚拟分类面板：
+ * 分类导航：
+ * - 一个滚动面承载“分类树 + 未分类”两个 section，不再做两个固定高度卡片
  * - 任意层级分类，逐级缩进渲染；展开状态跨页签 / 重启保留
  * - 分类计数包含所有子分类中的唯一文件，不再只统计直接引用
  * - 文件以路径引用（不移动文件），失效文件在列表内标记
  * - 新建 / 重命名分类都必须输入名称，且同级不允许重名
  * - “添加当前文件”统一交给 App 的选择对话框，不再使用序号 prompt
+ * - 分类 section 只是标题，不承担整块折叠；模块折叠只由工具栏右侧按钮触发
  */
 
 const emit = defineEmits<{
   'add-to-category': [filePath: string, fileName?: string]
+  'rename-file': [filePath: string]
+  'toggle-collapse': []
+  'create-project': [payload: { name: string; categoryId: string; files: string[] }]
 }>()
 
 function generateId(): string {
@@ -42,6 +54,72 @@ function generateId(): string {
 
 const expandedIds = ref<Set<string>>(new Set(settings.value.categoryExpandedIds))
 const searchText = ref('')
+const contentHits = ref<HistoryContentHit[]>([])
+const contentSearching = ref(false)
+const topLevelCount = computed(() => categoryData.value.roots.length)
+const navScrollRef = ref<HTMLElement | null>(null)
+const categorizedHeadRef = ref<HTMLElement | null>(null)
+const stickyCategory = ref('')
+let stickyRaf: number | undefined
+let contentTimer: number | undefined
+let contentSeq = 0
+
+watch(searchText, (value) => {
+  const keyword = value.trim()
+  contentHits.value = []
+  if (contentTimer) window.clearTimeout(contentTimer)
+  contentSeq += 1
+  if (!keyword) {
+    contentSearching.value = false
+    return
+  }
+
+  const paths = new Set<string>()
+  allFilePaths(categoryData.value.roots, paths)
+  for (const entry of historyList.value) {
+    if (entry.exists) paths.add(entry.filePath)
+  }
+  if (paths.size === 0) {
+    contentSearching.value = false
+    return
+  }
+
+  const seq = contentSeq
+  contentSearching.value = true
+  contentTimer = window.setTimeout(async () => {
+    try {
+      const hits = await window.mdpad.history.searchContent(keyword, [...paths].slice(0, 100))
+      if (seq !== contentSeq || searchText.value.trim() !== keyword) return
+      contentHits.value = hits
+    } catch {
+      if (seq === contentSeq) contentHits.value = []
+    } finally {
+      if (seq === contentSeq) contentSearching.value = false
+    }
+  }, 300)
+})
+
+function onAgentOpenCategory(event: Event): void {
+  const detail = (event as CustomEvent<{ id?: string; ancestorIds?: string[] }>).detail
+  if (!detail?.id) return
+  const next = new Set(expandedIds.value)
+  for (const aid of detail.ancestorIds ?? []) next.add(aid)
+  next.add(detail.id)
+  replaceExpanded(next)
+}
+
+onMounted(() => {
+  window.addEventListener('mdpad:open-category', onAgentOpenCategory)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('mdpad:open-category', onAgentOpenCategory)
+  contentSeq += 1
+  if (contentTimer) window.clearTimeout(contentTimer)
+  if (stickyRaf !== undefined) window.cancelAnimationFrame(stickyRaf)
+  closeContextMenu()
+  closeCatContextMenu()
+})
 
 function collectIds(nodes: CategoryNode[], set = new Set<string>()): Set<string> {
   for (const node of nodes) {
@@ -79,6 +157,39 @@ function isExpanded(nodeId: string): boolean {
   return searchText.value.trim() ? true : expandedIds.value.has(nodeId)
 }
 
+/**
+ * 吸顶标题是模块级标题，不是某个分类的父行。
+ * 滚动到某个一级分类内部、父行已经离开视口时，标题右侧补上当前一级分类名，
+ * 让用户在标题下面看到的文件仍能直接读出归属；搜索结果不显示该状态。
+ */
+function updateStickyCategory(): void {
+  if (stickyRaf !== undefined) return
+  stickyRaf = window.requestAnimationFrame(() => {
+    stickyRaf = undefined
+    const nav = navScrollRef.value
+    const head = categorizedHeadRef.value
+    if (!nav || !head || searchText.value.trim()) {
+      stickyCategory.value = ''
+      return
+    }
+    const headBottom = head.getBoundingClientRect().bottom
+    let current = ''
+    for (const row of nav.querySelectorAll<HTMLElement>('.cat-row[data-depth="0"]')) {
+      if (row.getBoundingClientRect().top < headBottom) {
+        current = row.dataset.catName || ''
+      } else {
+        break
+      }
+    }
+    if (stickyCategory.value !== current) stickyCategory.value = current
+  })
+}
+
+watch([expandedIds, searchText, () => categoryData.value.roots.length], () => {
+  stickyCategory.value = ''
+  void nextTick(updateStickyCategory)
+})
+
 onMounted(() => {
   // 首次使用：默认展开顶级分类；用户主动全部收起不会在重开时被重置
   if (!settings.value.categoryExpandInitialized) {
@@ -92,25 +203,41 @@ onMounted(() => {
     if (filtered.length !== expandedIds.value.size) expandedIds.value = new Set(filtered)
   }
   void refreshFileStatus()
+  void nextTick(updateStickyCategory)
+})
+
+const contentByPath = computed(() => {
+  const map = new Map<string, HistoryContentHit>()
+  for (const hit of contentHits.value) map.set(normalizePathKey(hit.filePath), hit)
+  return map
 })
 
 const filteredRoots = computed(() => {
-  const keyword = searchText.value.trim().toLowerCase()
+  const keyword = searchText.value.trim()
   if (!keyword) return categoryData.value.roots
 
-  // 命中分类名或其下任一文件路径时保留该节点（含父链）。
-  // 仅因子分类命中而保留的父节点，不再显示自己的全部文件，避免搜索结果发散。
+  // 分类搜索查分类名、文件名和正文；不把完整路径当成命中文本。
+  // 文件所在分类通过第二行面包屑明确标出，避免搜索结果看起来像历史列表。
+  const matches = (value: string): boolean => matchSearchText(value, keyword).hit
+  const contentHit = (filePath: string): HistoryContentHit | undefined =>
+    contentByPath.value.get(normalizePathKey(filePath))
   const filterTree = (nodes: CategoryNode[]): CategoryNode[] => {
     const out: CategoryNode[] = []
     for (const node of nodes) {
       const children = filterTree(node.children)
-      const nameHit = node.name.toLowerCase().includes(keyword)
-      const fileHit = node.filePaths.some((path) => path.toLowerCase().includes(keyword))
+      const nameHit = matches(node.name)
+      const fileHit = node.filePaths.some(
+        (path) => matches(fileNameOf(path)) || !!contentHit(path)
+      )
       if (!nameHit && !fileHit && children.length === 0) continue
       out.push({
         ...node,
         children,
-        filePaths: nameHit ? node.filePaths : node.filePaths.filter((path) => path.toLowerCase().includes(keyword))
+        filePaths: nameHit
+          ? node.filePaths
+          : node.filePaths.filter(
+              (path) => matches(fileNameOf(path)) || !!contentHit(path)
+            )
       })
     }
     return out
@@ -124,31 +251,77 @@ interface CategoryRow {
   depth: number
   node: CategoryNode
   filePath?: string
+  /** 父级分类名称链，用于搜索结果里标明文件属于哪个分类 */
+  trail: string[]
+  /** 名称 / 文件名本身是否命中关键词；仅作为父链保留的分类不算命中 */
+  matched: boolean
+  /** 正文命中时携带行号与摘录 */
+  contentLine?: number
+  contentExcerpt?: string
 }
 
 const visibleRows = computed<CategoryRow[]>(() => {
   const rows: CategoryRow[] = []
   const forceExpand = searchText.value.trim().length > 0
+  const keyword = searchText.value.trim()
+  const matches = (value: string): boolean => !!keyword && matchSearchText(value, keyword).hit
 
-  const walk = (nodes: CategoryNode[], depth: number): void => {
+  const walk = (nodes: CategoryNode[], depth: number, trail: string[]): void => {
     for (const node of nodes) {
-      rows.push({ kind: 'category', key: `c:${node.id}`, depth, node })
+      const categoryMatched = matches(node.name)
+      rows.push({
+        kind: 'category',
+        key: `c:${node.id}`,
+        depth,
+        node,
+        trail,
+        matched: categoryMatched
+      })
       if (!forceExpand && !expandedIds.value.has(node.id)) continue
-      walk(node.children, depth + 1)
+      // 先渲染本分类直接引用的文件，再渲染子分类：
+      // 否则父分类自己的文件会排在子文件夹后面，看起来像子文件夹的内容。
       for (const filePath of node.filePaths) {
+        const nameHit = matches(fileNameOf(filePath))
+        const contentHit = contentByPath.value.get(normalizePathKey(filePath))
         rows.push({
           kind: 'file',
           key: `f:${node.id}:${normalizePathKey(filePath)}`,
           depth: depth + 1,
           node,
-          filePath
+          filePath,
+          trail: [...trail, node.name],
+          matched: nameHit,
+          contentLine: contentHit?.line,
+          contentExcerpt: contentHit?.excerpt
         })
       }
+      walk(node.children, depth + 1, [...trail, node.name])
     }
   }
 
-  walk(filteredRoots.value, 0)
+  walk(filteredRoots.value, 0, [])
   return rows
+})
+
+const searchCounts = computed(() => {
+  if (!searchText.value.trim()) return { categories: 0, files: 0, content: 0, uncategorized: 0 }
+  let categories = 0
+  let files = 0
+  let content = 0
+  for (const row of visibleRows.value) {
+    if (row.kind === 'category') {
+      if (row.matched) categories += 1
+      continue
+    }
+    if (row.matched) files += 1
+    if (row.contentLine) content += 1
+  }
+  return {
+    categories,
+    files,
+    content,
+    uncategorized: uncategorizedEntries.value.length
+  }
 })
 
 /* ---------- 未分类：历史里尚未归入任何分类的文件 ---------- */
@@ -164,67 +337,24 @@ function collectCategoryPathKeys(nodes: CategoryNode[], keys = new Set<string>()
 }
 
 const uncategorizedEntries = computed(() => {
+  // 未分类区受设置开关控制：默认关闭。分类树是知识库，只收录手动归类的文件；
+  // 历史里打开过的临时文件由历史记录模块负责，不该自动涌进这里。
+  if (!settings.value.showUncategorizedFiles) return []
   const categorized = collectCategoryPathKeys(categoryData.value.roots)
-  const keyword = searchText.value.trim().toLowerCase()
+  const keyword = searchText.value.trim()
   return historyList.value
     .filter((entry) => entry.exists && !categorized.has(normalizePathKey(entry.filePath)))
     .filter(
       (entry) =>
         !keyword ||
-        entry.fileName.toLowerCase().includes(keyword) ||
-        entry.filePath.toLowerCase().includes(keyword)
+        matchSearchText(entry.fileName, keyword).hit ||
+        contentByPath.value.has(normalizePathKey(entry.filePath))
     )
 })
 
 const uncategorizedVisible = computed(
   () => searchText.value.trim().length > 0 || uncategorizedOpen.value
 )
-
-/* 分类与未分类是核心工作区的两个独立区域，可拖动分隔条分配空间。 */
-const categoryWorkspace = ref<HTMLElement | null>(null)
-const uncategorizedHeight = ref(settings.value.categoryUncategorizedHeight)
-let stopSectionResize: (() => void) | null = null
-
-function clampUncategorizedHeight(value: number): number {
-  const available = categoryWorkspace.value?.clientHeight ?? 640
-  const max = Math.max(120, Math.min(420, available - 160))
-  return Math.min(max, Math.max(120, Math.round(value)))
-}
-
-watch(() => settings.value.categoryUncategorizedHeight, (value) => {
-  uncategorizedHeight.value = clampUncategorizedHeight(value)
-})
-
-function persistUncategorizedHeight(): void {
-  void updateSettings({ categoryUncategorizedHeight: uncategorizedHeight.value })
-}
-
-function adjustUncategorizedHeight(delta: number): void {
-  uncategorizedHeight.value = clampUncategorizedHeight(uncategorizedHeight.value + delta)
-  persistUncategorizedHeight()
-}
-
-function startSectionResize(event: MouseEvent): void {
-  event.preventDefault()
-  const startY = event.clientY
-  const startHeight = uncategorizedHeight.value
-  const onMove = (moveEvent: MouseEvent): void => {
-    uncategorizedHeight.value = clampUncategorizedHeight(startHeight + startY - moveEvent.clientY)
-  }
-  const onUp = (): void => {
-    document.removeEventListener('mousemove', onMove)
-    document.removeEventListener('mouseup', onUp)
-    stopSectionResize = null
-    persistUncategorizedHeight()
-  }
-  stopSectionResize = onUp
-  document.addEventListener('mousemove', onMove)
-  document.addEventListener('mouseup', onUp)
-}
-
-onUnmounted(() => {
-  stopSectionResize?.()
-})
 
 /* ---------- 文件存在状态 ---------- */
 
@@ -398,11 +528,11 @@ async function confirmRemoveNode(node: CategoryNode): Promise<void> {
     ? `\n将一并删除 ${cats - 1} 个子分类和 ${files} 条文件引用（文件本身不会被删除）。`
     : ''
   try {
-    await ElMessageBox.confirm(`确定删除分类“${node.name}”吗？${detail}`, '删除分类', {
-      confirmButtonText: '删除',
-      cancelButtonText: '取消',
-      type: 'warning'
-    })
+    await ElMessageBox.confirm(
+      `确定删除分类“${node.name}”吗？${detail}\n历史记录不受影响。`,
+      '删除分类',
+      { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' }
+    )
   } catch {
     return
   }
@@ -449,10 +579,8 @@ async function addCurrentTo(node: CategoryNode): Promise<void> {
 /* ---------- 文件操作 ---------- */
 
 async function openFile(filePath: string): Promise<void> {
-  if (isMissing(filePath)) {
-    ElMessage.warning('文件已被删除或移动，无法打开')
-    return
-  }
+  // 不在这里直接按旧路径判“已失效”：文件可能只是被外部移动，
+  // 交给 openFileInTab 先按文件身份 / 历史大小尝试重定位，再打开新路径。
   const tab = await openFileInTab(filePath)
   if (!tab) ElMessage.error('打开文件失败，文件可能已被移动或删除')
 }
@@ -466,50 +594,233 @@ async function removeFile(node: CategoryNode, filePath: string): Promise<void> {
   }
 }
 
-/* ---------- 拖拽归类：历史记录和分类内的文件都能拖到分类行 ---------- */
+/* ---------- 拖拽：文件归类、文件排序、分类排序 ---------- */
 
-const dragOverCategoryId = ref<string | null>(null)
+type CategoryDragPayload =
+  | { kind: 'file'; filePath: string }
+  | { kind: 'category'; nodeId: string }
 
-function onFileDragStart(event: DragEvent, filePath: string): void {
+interface DropTarget {
+  key: string
+  position: 'before' | 'after' | 'inside' | 'root'
+}
+
+const dragPayload = ref<CategoryDragPayload | null>(null)
+const draggingRowKey = ref<string | null>(null)
+const dropTarget = ref<DropTarget | null>(null)
+
+function resetDrag(): void {
+  dragPayload.value = null
+  draggingRowKey.value = null
+  dropTarget.value = null
+}
+
+function onFileDragStart(event: DragEvent, filePath: string, rowKey: string): void {
+  if (searchText.value.trim()) {
+    event.preventDefault()
+    return
+  }
   if (!event.dataTransfer) return
-  event.dataTransfer.effectAllowed = 'copy'
+  dragPayload.value = { kind: 'file', filePath }
+  draggingRowKey.value = rowKey
+  dropTarget.value = null
+  event.dataTransfer.effectAllowed = 'move'
+  event.dataTransfer.setData('text/mdpad-file', filePath)
+  // 保留旧键名，兼容已经在用的拖拽入口
   event.dataTransfer.setData('text/mdpad-path', filePath)
   event.dataTransfer.setData('text/plain', filePath)
 }
 
-function onCategoryDragOver(event: DragEvent, node: CategoryNode): void {
-  event.preventDefault()
-  if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
-  dragOverCategoryId.value = node.id
+function onCategoryDragStart(event: DragEvent, node: CategoryNode, rowKey: string): void {
+  if (searchText.value.trim()) {
+    event.preventDefault()
+    return
+  }
+  if (!event.dataTransfer) return
+  dragPayload.value = { kind: 'category', nodeId: node.id }
+  draggingRowKey.value = rowKey
+  dropTarget.value = null
+  event.dataTransfer.effectAllowed = 'move'
+  event.dataTransfer.setData('text/mdpad-category', node.id)
 }
 
-function onCategoryDragLeave(node: CategoryNode): void {
-  if (dragOverCategoryId.value === node.id) dragOverCategoryId.value = null
+function verticalDropPosition(event: DragEvent): 'before' | 'after' {
+  const element = event.currentTarget as HTMLElement | null
+  if (!element) return 'before'
+  const rect = element.getBoundingClientRect()
+  return event.clientY < rect.top + rect.height / 2 ? 'before' : 'after'
 }
 
-async function onCategoryDrop(event: DragEvent, node: CategoryNode): Promise<void> {
+/** 分类行分三段：上缘插入前、中间移入该分类、下缘插入后 */
+function categoryDropPosition(event: DragEvent): 'before' | 'after' | 'inside' {
+  const element = event.currentTarget as HTMLElement | null
+  if (!element) return 'inside'
+  const rect = element.getBoundingClientRect()
+  const ratio = (event.clientY - rect.top) / Math.max(1, rect.height)
+  if (ratio < 0.3) return 'before'
+  if (ratio > 0.7) return 'after'
+  return 'inside'
+}
+
+function nodeContains(node: CategoryNode, id: string): boolean {
+  if (node.id === id) return true
+  return node.children.some((child) => nodeContains(child, id))
+}
+
+function hasTextPayload(event: DragEvent): boolean {
+  const types = Array.from(event.dataTransfer?.types ?? [])
+  return types.includes('text/plain') || types.includes('text/mdpad-file') || types.includes('text/mdpad-path')
+}
+
+function onRowDragOver(event: DragEvent, row: CategoryRow): void {
+  if (!event.dataTransfer) return
+  const payload = dragPayload.value
+
+  if (payload?.kind === 'category') {
+    if (row.kind !== 'category' || searchText.value.trim()) return
+    if (row.node.id === payload.nodeId) return
+    const source = findNodeById(payload.nodeId)
+    // 拖进自己的子树没有意义，直接不给落点反馈
+    if (source && nodeContains(source, row.node.id)) return
+    event.preventDefault()
+    event.dataTransfer.dropEffect = 'move'
+    dropTarget.value = { key: row.key, position: categoryDropPosition(event) }
+    return
+  }
+
+  if (row.kind === 'category') {
+    if (!payload && !hasTextPayload(event)) return
+    event.preventDefault()
+    event.dataTransfer.dropEffect = payload ? 'move' : 'copy'
+    dropTarget.value = { key: row.key, position: 'inside' }
+    return
+  }
+
+  // 文件行只接受文件排序；搜索状态下的行是过滤视图，不参与顺序调整
+  if (row.kind !== 'file' || searchText.value.trim() || !payload) return
+  if (payload.filePath === row.filePath) return
   event.preventDefault()
-  dragOverCategoryId.value = null
+  event.dataTransfer.dropEffect = 'move'
+  dropTarget.value = { key: row.key, position: verticalDropPosition(event) }
+}
+
+function onRowDragLeave(event: DragEvent, row: CategoryRow): void {
+  const element = event.currentTarget as HTMLElement | null
+  const next = event.relatedTarget as Node | null
+  if (element && next && element.contains(next)) return
+  if (dropTarget.value?.key === row.key) dropTarget.value = null
+}
+
+function reportCategoryMove(result: CategoryMoveResult, name: string): boolean {
+  if (result === 'ok') return true
+  if (result === 'duplicate') ElMessage.warning(`目标层级已有同名分类「${name}」，未移动`)
+  else if (result === 'cycle') ElMessage.warning(`不能把「${name}」移到它自己的子分类里`)
+  else if (result === 'self') ElMessage.info(`「${name}」已经在这个位置`)
+  else ElMessage.error(`分类「${name}」不存在，未移动`)
+  return false
+}
+
+function expandCategory(nodeId: string): void {
+  const next = new Set(expandedIds.value)
+  next.add(nodeId)
+  replaceExpanded(next)
+}
+
+async function onRowDrop(event: DragEvent, row: CategoryRow): Promise<void> {
+  event.preventDefault()
+  const target = dropTarget.value
+  dropTarget.value = null
+  if (!target || target.key !== row.key) return
+
+  const payload = dragPayload.value
   const filePath =
-    event.dataTransfer?.getData('text/mdpad-path') || event.dataTransfer?.getData('text/plain') || ''
+    payload?.kind === 'file'
+      ? payload.filePath
+      : event.dataTransfer?.getData('text/mdpad-file') ||
+        event.dataTransfer?.getData('text/mdpad-path') ||
+        event.dataTransfer?.getData('text/plain') ||
+        ''
+
+  if (payload?.kind === 'category') {
+    const position = target.position
+    if (row.kind !== 'category' || position === 'root') return
+    const sourceName = findNodeById(payload.nodeId)?.name ?? ''
+    try {
+      const result = await moveCategoryNode(payload.nodeId, row.node.id, position)
+      if (!reportCategoryMove(result, sourceName)) return
+      if (position === 'inside') expandCategory(row.node.id)
+      void nextTick(updateStickyCategory)
+    } catch (error) {
+      categorySaveError(error)
+    }
+    return
+  }
+
   if (!filePath) return
-  let added = false
+
+  if (row.kind === 'category') {
+    let added = false
+    try {
+      added = await addFileToCategoryById(row.node.id, filePath)
+    } catch (error) {
+      categorySaveError(error)
+      return
+    }
+    const name = fileNameOf(filePath)
+    if (!added) {
+      ElMessage.info(`“${name}”已在分类「${row.node.name}」中`)
+      return
+    }
+    const next = new Set(expandedIds.value)
+    next.add(row.node.id)
+    replaceExpanded(next)
+    await refreshFileStatus()
+    ElMessage.success(`已将“${name}”添加到「${row.node.name}」`)
+    return
+  }
+
+  if (!row.filePath || target.position === 'inside' || target.position === 'root') return
   try {
-    added = await addFileToCategoryById(node.id, filePath)
+    await reorderFileInCategory(row.node.id, filePath, row.filePath, target.position)
   } catch (error) {
     categorySaveError(error)
-    return
   }
-  const name = filePath.split(/[\\/]/).pop() || filePath
-  if (!added) {
-    ElMessage.info(`“${name}”已在分类「${node.name}」中`)
-    return
+}
+
+/* ---------- 分类标题作为“移到根目录”的投放区 ---------- */
+
+function onRootDragOver(event: DragEvent): void {
+  if (dragPayload.value?.kind !== 'category' || searchText.value.trim() || !event.dataTransfer) return
+  event.preventDefault()
+  event.dataTransfer.dropEffect = 'move'
+  dropTarget.value = { key: 'root-drop', position: 'root' }
+}
+
+function onRootDragLeave(event: DragEvent): void {
+  const element = event.currentTarget as HTMLElement | null
+  const next = event.relatedTarget as Node | null
+  if (element && next && element.contains(next)) return
+  if (dropTarget.value?.key === 'root-drop') dropTarget.value = null
+}
+
+async function onRootDrop(event: DragEvent): Promise<void> {
+  event.preventDefault()
+  const target = dropTarget.value
+  dropTarget.value = null
+  if (target?.key !== 'root-drop') return
+  const payload = dragPayload.value
+  if (payload?.kind !== 'category') return
+
+  const sourceName = findNodeById(payload.nodeId)?.name ?? ''
+  try {
+    const result = await moveCategoryNode(payload.nodeId, null, 'inside')
+    if (reportCategoryMove(result, sourceName)) {
+      ElMessage.success(`已将「${sourceName}」移到根目录`)
+      void nextTick(updateStickyCategory)
+    }
+  } catch (error) {
+    categorySaveError(error)
   }
-  const next = new Set(expandedIds.value)
-  next.add(node.id)
-  replaceExpanded(next)
-  await refreshFileStatus()
-  ElMessage.success(`已将“${name}”添加到「${node.name}」`)
 }
 
 async function showInFolder(filePath: string): Promise<void> {
@@ -529,7 +840,7 @@ async function copyPath(filePath: string): Promise<void> {
   }
 }
 
-/** 当前文件所属分类（同一文件可能同时在多个分类） */
+/** 当前文件所属分类（同一文件只保留一个分类归属） */
 const currentFileCategoryNames = computed(() => {
   const tab = activeTab.value
   return tab?.filePath ? getFileCategoryLabels(tab.filePath) : []
@@ -542,26 +853,49 @@ const currentFilePath = computed(() => activeTab.value?.filePath ?? '')
 const ctxVisible = ref(false)
 const ctxX = ref(0)
 const ctxY = ref(0)
+const ctxMenuRef = ref<HTMLElement | null>(null)
 const ctxNode = ref<CategoryNode | null>(null)
 const ctxFile = ref<string | null>(null)
+let unbindFileCtxDismiss: (() => void) | null = null
 
 function closeContextMenu(): void {
   ctxVisible.value = false
+  unbindFileCtxDismiss?.()
+  unbindFileCtxDismiss = null
 }
 
-function openFileContextMenu(e: MouseEvent, node: CategoryNode, filePath: string): void {
+function ctxRenameFile(): void {
+  const filePath = ctxFile.value
+  closeContextMenu()
+  if (filePath) emit('rename-file', filePath)
+}
+
+function ctxAddFileToCategory(): void {
+  const filePath = ctxFile.value
+  closeContextMenu()
+  if (filePath) emit('add-to-category', filePath, fileNameOf(filePath))
+}
+
+/** 菜单靠近窗口边缘时向内/向上翻转，避免被窗口裁掉 */
+function applyContextMenuPosition(el: HTMLElement | null, x: number, y: number): void {
+  const pos = fitContextMenuPosition(el, x, y)
+  if (!pos) return
+  ctxX.value = pos.left
+  ctxY.value = pos.top
+}
+
+function openFileContextMenu(e: MouseEvent, node: CategoryNode | null, filePath: string): void {
   e.preventDefault()
   e.stopPropagation()
+  unbindFileCtxDismiss?.()
+  closeCatContextMenu()
   ctxNode.value = node
   ctxFile.value = filePath
   ctxX.value = e.clientX
   ctxY.value = e.clientY
   ctxVisible.value = true
-  const close = (): void => {
-    closeContextMenu()
-    document.removeEventListener('click', close)
-  }
-  setTimeout(() => document.addEventListener('click', close), 0)
+  void nextTick(() => applyContextMenuPosition(ctxMenuRef.value, e.clientX, e.clientY))
+  unbindFileCtxDismiss = bindContextMenuDismiss(closeContextMenu)
 }
 
 /* ---------- 分类右键菜单：把重命名 / 新建子分类 / 删除收进一个入口 ---------- */
@@ -569,30 +903,117 @@ function openFileContextMenu(e: MouseEvent, node: CategoryNode, filePath: string
 const catCtxVisible = ref(false)
 const catCtxX = ref(0)
 const catCtxY = ref(0)
+const catCtxMenuRef = ref<HTMLElement | null>(null)
 const catCtxNode = ref<CategoryNode | null>(null)
+let unbindCatCtxDismiss: (() => void) | null = null
 
 function closeCatContextMenu(): void {
   catCtxVisible.value = false
+  unbindCatCtxDismiss?.()
+  unbindCatCtxDismiss = null
 }
 
 function openCategoryContextMenu(e: MouseEvent, node: CategoryNode): void {
   e.preventDefault()
   e.stopPropagation()
+  unbindCatCtxDismiss?.()
+  closeContextMenu()
   catCtxNode.value = node
   catCtxX.value = e.clientX
   catCtxY.value = e.clientY
   catCtxVisible.value = true
-  const close = (): void => {
-    closeCatContextMenu()
-    document.removeEventListener('click', close)
-  }
-  setTimeout(() => document.addEventListener('click', close), 0)
+  void nextTick(() => {
+    const pos = fitContextMenuPosition(catCtxMenuRef.value, e.clientX, e.clientY)
+    if (!pos) return
+    catCtxX.value = pos.left
+    catCtxY.value = pos.top
+  })
+  unbindCatCtxDismiss = bindContextMenuDismiss(closeCatContextMenu)
 }
 
 function takeCatNode(): CategoryNode | null {
   const node = catCtxNode.value
   closeCatContextMenu()
   return node
+}
+
+const catCtxSiblings = computed(() => {
+  const node = catCtxNode.value
+  return node ? siblingsOf(node) : []
+})
+const catCtxIndex = computed(() => {
+  const node = catCtxNode.value
+  return node ? catCtxSiblings.value.findIndex((item) => item.id === node.id) : -1
+})
+const catCtxCanMoveUp = computed(() => catCtxIndex.value > 0)
+const catCtxCanMoveDown = computed(
+  () => catCtxIndex.value >= 0 && catCtxIndex.value < catCtxSiblings.value.length - 1
+)
+const catCtxIsRoot = computed(() => {
+  const node = catCtxNode.value
+  return !!node && categoryData.value.roots.some((item) => item.id === node.id)
+})
+
+const ctxFileIndex = computed(() => {
+  const node = ctxNode.value
+  const filePath = ctxFile.value
+  if (!node || !filePath) return -1
+  const key = normalizePathKey(filePath)
+  return node.filePaths.findIndex((path) => normalizePathKey(path) === key)
+})
+const ctxFileCanMoveUp = computed(() => ctxFileIndex.value > 0)
+const ctxFileCanMoveDown = computed(
+  () => ctxFileIndex.value >= 0 && ctxFileIndex.value < (ctxNode.value?.filePaths.length ?? 0) - 1
+)
+
+function ctxMoveCategory(offset: number): void {
+  if (searchText.value.trim()) {
+    closeCatContextMenu()
+    ElMessage.info('搜索结果中不能调整顺序，请先清除搜索')
+    return
+  }
+  const node = takeCatNode()
+  if (!node) return
+  const siblings = siblingsOf(node)
+  const index = siblings.findIndex((item) => item.id === node.id)
+  const neighbor = siblings[index + offset]
+  if (!neighbor) return
+  void reorderCategoryNode(node.id, neighbor.id, offset < 0 ? 'before' : 'after').catch(categorySaveError)
+}
+
+async function ctxMoveToRoot(): Promise<void> {
+  if (searchText.value.trim()) {
+    closeCatContextMenu()
+    ElMessage.info('搜索结果中不能移动分类，请先清除搜索')
+    return
+  }
+  const node = takeCatNode()
+  if (!node) return
+  try {
+    const result = await moveCategoryNode(node.id, null, 'inside')
+    if (reportCategoryMove(result, node.name)) {
+      ElMessage.success(`已将「${node.name}」移到根目录`)
+      void nextTick(updateStickyCategory)
+    }
+  } catch (error) {
+    categorySaveError(error)
+  }
+}
+
+function ctxMoveFile(offset: number): void {
+  if (searchText.value.trim()) {
+    closeContextMenu()
+    ElMessage.info('搜索结果中不能调整顺序，请先清除搜索')
+    return
+  }
+  const node = ctxNode.value
+  const filePath = ctxFile.value
+  closeContextMenu()
+  if (!node || !filePath) return
+  const index = node.filePaths.findIndex((path) => normalizePathKey(path) === normalizePathKey(filePath))
+  const neighbor = node.filePaths[index + offset]
+  if (!neighbor) return
+  void reorderFileInCategory(node.id, filePath, neighbor, offset < 0 ? 'before' : 'after').catch(categorySaveError)
 }
 
 function ctxAddCurrent(): void {
@@ -603,6 +1024,13 @@ function ctxAddCurrent(): void {
 function ctxAddChild(): void {
   const node = takeCatNode()
   if (node) void addChildNode(node)
+}
+
+function ctxCreateProject(): void {
+  const node = takeCatNode()
+  if (!node) return
+  const files = [...allFilePaths([node])]
+  emit('create-project', { name: node.name, categoryId: node.id, files })
 }
 
 function ctxRename(): void {
@@ -618,58 +1046,120 @@ function ctxRemove(): void {
 
 <template>
   <div class="category-tree">
+    <div
+      ref="categorizedHeadRef"
+      class="section-heading categorized-head"
+      :class="{ 'root-drop-active': dropTarget?.key === 'root-drop' }"
+      @dragover="onRootDragOver"
+      @dragleave="onRootDragLeave"
+      @drop="onRootDrop"
+    >
+      <span class="section-title">
+        <span class="section-title-icon"><AppIcon name="folder" :size="14" /></span>
+        分类
+      </span>
+      <span class="section-count">{{ topLevelCount }}</span>
+      <span
+        v-if="dragPayload?.kind === 'category' && !searchText"
+        class="root-drop-hint"
+      >
+        拖到标题→根目录
+      </span>
+      <span
+        v-else-if="stickyCategory && !searchText"
+        class="section-current"
+        :title="`当前分类：${stickyCategory}`"
+      >
+        <span class="section-current-divider" aria-hidden="true">›</span>
+        <span class="section-current-name">{{ stickyCategory }}</span>
+      </span>
+      <span class="section-spacer"></span>
+      <button
+        class="category-collapse-btn section-collapse-btn"
+        type="button"
+        title="收起整个分类面板"
+        aria-label="收起整个分类面板"
+        @click="emit('toggle-collapse')"
+      >
+        <span>收起分类</span>
+        <AppIcon name="chevron-up" :size="12" :stroke-width="2" />
+      </button>
+    </div>
+
     <div class="category-toolbar">
       <div class="search-box">
         <AppIcon name="search" :size="13" class="search-icon" />
-        <input v-model="searchText" class="cat-search" type="text" placeholder="搜索分类或文件…" />
+        <input v-model="searchText" class="cat-search" type="text" placeholder="搜索分类、文件或正文…" title="支持中文、全拼、首字母、中英混输" />
         <button v-if="searchText" class="search-clear" title="清除" @click="searchText = ''">
           <AppIcon name="close" :size="12" />
         </button>
       </div>
-      <button class="toolbar-btn new-category-btn" title="新建顶级分类" @click="addRootCategory">
-        <AppIcon name="folder-plus" :size="14" />
-        <span>新建</span>
-      </button>
-      <button
-        class="toolbar-btn add-current-btn"
-        :class="{ disabled: !activeTab?.filePath }"
-        title="将当前编辑的文件添加到分类"
-        @click="requestAddCurrent"
-      >
-        <AppIcon name="tag" :size="14" />
-        <span>添加</span>
-      </button>
+      <div class="toolbar-actions" role="toolbar" aria-label="分类操作">
+        <button class="toolbar-btn new-category-btn" title="新建顶级分类" @click="addRootCategory">
+          <AppIcon name="folder-plus" :size="13" />
+          <span>新建分类</span>
+        </button>
+        <button
+          class="toolbar-btn add-current-btn"
+          :class="{ disabled: !activeTab?.filePath }"
+          title="打开选择器，把当前编辑的文件加入分类"
+          @click="requestAddCurrent"
+        >
+          <AppIcon name="tag" :size="13" />
+          <span>加入分类</span>
+        </button>
+      </div>
     </div>
 
     <div
-      v-if="visibleRows.length > 0 || uncategorizedEntries.length > 0"
-      ref="categoryWorkspace"
-      class="category-workspace"
+      v-if="topLevelCount > 0 || uncategorizedEntries.length > 0"
+      ref="navScrollRef"
+      class="nav-scroll"
+      @scroll.passive="updateStickyCategory"
     >
-      <section class="category-panel categorized-panel">
-        <div class="section-heading">
-          <span class="section-title"><AppIcon name="folder" :size="13" />分类</span>
-          <span class="section-count">{{ categoryData.roots.length }}</span>
-        </div>
-        <div class="category-scroll">
+      <section v-if="topLevelCount > 0" class="nav-section categorized-section">
+        <div class="section-list">
+          <div v-if="searchText" class="search-summary">
+            <span>搜索结果</span>
+            <span class="search-summary-count">分类 {{ searchCounts.categories }}</span>
+            <span class="search-summary-count">文件 {{ searchCounts.files }}</span>
+            <span v-if="searchCounts.content" class="search-summary-count">正文 {{ searchCounts.content }}</span>
+            <span v-if="searchCounts.uncategorized" class="search-summary-count">未分类 {{ searchCounts.uncategorized }}</span>
+            <span v-if="contentSearching" class="search-summary-state">正文检索中…</span>
+          </div>
           <template v-for="row in visibleRows" :key="row.key">
             <!-- 分类行 -->
             <div
               v-if="row.kind === 'category'"
-              class="cat-row"
-              :class="{ 'drop-target': dragOverCategoryId === row.node.id }"
-              :style="{ paddingLeft: 8 + row.depth * 16 + 'px' }"
-              :title="`${row.node.name}：${countCategoryFiles(row.node)} 个文件，${countCategoryNodes(row.node) - 1} 个子分类`"
-              @click="toggleExpand(row.node.id)"
+              class="cat-row tree-node"
+              :class="{
+                'drop-target': dropTarget?.key === row.key && dropTarget.position === 'inside',
+                'drop-before': dropTarget?.key === row.key && dropTarget.position === 'before',
+                'drop-after': dropTarget?.key === row.key && dropTarget.position === 'after',
+                dragging: draggingRowKey === row.key
+              }"
+              :style="{ paddingLeft: 8 + row.depth * 16 + 'px', '--tree-depth': row.depth }"
+              :data-depth="row.depth"
+              :data-cat-name="row.node.name"
+              :title="`${row.node.name}：${countCategoryFiles(row.node)} 个文件，${countCategoryNodes(row.node) - 1} 个子分类；拖动可排序、放入其他分类，拖到标题栏可移到根目录`"
+              :aria-expanded="isExpanded(row.node.id)"
+              role="button"
+              tabindex="0"
+              :aria-label="`${row.node.name}，${countCategoryFiles(row.node)} 个文件，回车展开或收起`"
+              :draggable="!searchText"
+              @keydown.enter.prevent="toggleExpand(row.node.id)"
+              @keydown.space.prevent="toggleExpand(row.node.id)"
               @contextmenu="openCategoryContextMenu($event, row.node)"
-              @dragover="onCategoryDragOver($event, row.node)"
-              @dragleave="onCategoryDragLeave(row.node)"
-              @drop="onCategoryDrop($event, row.node)"
+              @dragstart="onCategoryDragStart($event, row.node, row.key)"
+              @dragend="resetDrag"
+              @dragover="onRowDragOver($event, row)"
+              @dragleave="onRowDragLeave($event, row)"
+              @drop="onRowDrop($event, row)"
             >
               <span
                 class="expand-icon"
                 :class="{ leaf: !row.node.children.length && !row.node.filePaths.length }"
-                @click="toggleExpand(row.node.id)"
+                @click.stop="toggleExpand(row.node.id)"
               >
                 <AppIcon
                   v-if="row.node.children.length || row.node.filePaths.length"
@@ -681,10 +1171,20 @@ function ctxRemove(): void {
               <span class="folder-icon">
                 <AppIcon :name="isExpanded(row.node.id) ? 'folder-open' : 'folder'" :size="14" />
               </span>
-              <span class="cat-name" @click.stop @dblclick="renameNode(row.node)">{{ row.node.name }}</span>
+              <span class="cat-label">
+                <span class="cat-name" @click.stop @dblclick="renameNode(row.node)">{{ row.node.name }}</span>
+                <span v-if="searchText && row.trail.length" class="search-trail">{{ row.trail.join(' / ') }}</span>
+              </span>
+              <span
+                v-if="dropTarget?.key === row.key && dropTarget.position === 'inside' && dragPayload"
+                class="drop-mode"
+              >
+                {{ dragPayload.kind === 'category' ? '成为子分类' : '移入此分类' }}
+              </span>
+              <span v-if="searchText" class="search-kind" :class="{ context: !row.matched && row.depth > 0 }">{{ row.matched || row.depth === 0 ? '分类' : '上级' }}</span>
               <span class="cat-count">{{ countCategoryFiles(row.node) }}</span>
               <div class="row-actions">
-                <button class="icon-btn" title="添加当前文件到此分类" @click.stop="addCurrentTo(row.node)">
+                <button class="icon-btn" title="把当前打开的文件加入此分类" aria-label="把当前打开的文件加入此分类" @click.stop="addCurrentTo(row.node)">
                   <AppIcon name="plus" :size="13" />
                 </button>
                 <button
@@ -700,83 +1200,114 @@ function ctxRemove(): void {
             <!-- 文件行 -->
             <div
               v-else
-              class="cat-file"
-              :class="{ missing: row.filePath && isMissing(row.filePath) }"
-              :style="{ paddingLeft: 32 + row.depth * 16 + 'px' }"
-              :title="row.filePath"
-              draggable="true"
-              @dragstart="row.filePath && onFileDragStart($event, row.filePath)"
+              class="cat-file tree-node tree-file"
+              :class="{
+                missing: row.filePath && isMissing(row.filePath),
+                'is-active': row.filePath === currentFilePath,
+                'drop-before': dropTarget?.key === row.key && dropTarget.position === 'before',
+                'drop-after': dropTarget?.key === row.key && dropTarget.position === 'after',
+                dragging: draggingRowKey === row.key
+              }"
+              :style="{ paddingLeft: 8 + row.depth * 16 + 'px', '--tree-depth': row.depth }"
+              :title="`${row.filePath}；拖动可调整文件顺序`"
+              role="button"
+              tabindex="0"
+              :aria-label="`打开 ${row.filePath ? fileNameOf(row.filePath) : ''}`"
+              :draggable="!searchText"
+              @dragstart="row.filePath && onFileDragStart($event, row.filePath, row.key)"
+              @dragend="resetDrag"
+              @dragover="onRowDragOver($event, row)"
+              @dragleave="onRowDragLeave($event, row)"
+              @drop="onRowDrop($event, row)"
               @click="row.filePath && openFile(row.filePath)"
+              @keydown.enter.prevent="row.filePath && openFile(row.filePath)"
+              @keydown.space.prevent="row.filePath && openFile(row.filePath)"
               @contextmenu="row.filePath && openFileContextMenu($event, row.node, row.filePath)"
             >
               <span class="file-bullet">
                 <AppIcon v-if="row.filePath && isMissing(row.filePath)" name="alert" :size="11" :stroke-width="2" />
               </span>
               <TypeBadge v-if="row.filePath" :category="detectFileCategory(row.filePath)" :size="12" />
-              <span class="file-name">{{ row.filePath ? fileNameOf(row.filePath) : '' }}</span>
+              <span class="file-label">
+                <span class="file-name">{{ row.filePath ? fileNameOf(row.filePath) : '' }}</span>
+                <span v-if="row.contentExcerpt" class="search-excerpt">L{{ row.contentLine }} · {{ row.contentExcerpt }}</span>
+                <span v-if="searchText" class="search-trail">{{ row.trail.join(' / ') }}</span>
+              </span>
+              <span v-if="searchText" class="search-kind file" :class="{ context: !row.matched && !row.contentLine }">{{ row.contentLine ? '正文' : row.matched ? '文件' : '同分类' }}</span>
               <span v-if="row.filePath && isMissing(row.filePath)" class="missing-text">已失效</span>
             </div>
           </template>
-          <div v-if="visibleRows.length === 0" class="section-empty">
+          <div v-if="visibleRows.length === 0" class="section-empty compact">
             <span>{{ searchText ? '没有匹配的分类' : '还没有分类' }}</span>
             <button v-if="!searchText" class="section-empty-action" @click="addRootCategory">创建分类</button>
           </div>
         </div>
       </section>
 
-      <template v-if="uncategorizedEntries.length > 0">
+      <section
+        v-if="uncategorizedEntries.length > 0"
+        class="nav-section uncategorized-section"
+      >
         <div
-          v-if="uncategorizedVisible"
-          class="category-resizer"
-          role="separator"
-          tabindex="0"
-          aria-label="调整未分类区域高度"
-          aria-orientation="horizontal"
-          :aria-valuenow="uncategorizedHeight"
-          aria-valuemin="120"
-          aria-valuemax="420"
-          title="拖动调整未分类区域高度，或用 ↑ ↓ 微调"
-          @mousedown="startSectionResize"
-          @keydown.up.prevent="adjustUncategorizedHeight(16)"
-          @keydown.down.prevent="adjustUncategorizedHeight(-16)"
+          class="section-heading uncategorized-head"
+          :class="{ static: !!searchText }"
+          @click="!searchText && (uncategorizedOpen = !uncategorizedOpen)"
         >
-          <span></span>
+          <span class="section-title">
+            <AppIcon name="inbox" :size="12" :stroke-width="1.7" />
+            未分类
+          </span>
+          <span class="section-count">{{ uncategorizedEntries.length }}</span>
+          <span class="section-spacer"></span>
+          <span v-if="!searchText" class="section-state">
+            {{ uncategorizedVisible ? '收起未分类' : '展开未分类' }}
+          </span>
         </div>
-        <section
-          class="category-panel uncategorized-panel"
-          :style="{ height: uncategorizedVisible ? uncategorizedHeight + 'px' : '42px' }"
-        >
-          <div class="section-heading uncategorized-head" @click="uncategorizedOpen = !uncategorizedOpen">
-            <span class="section-title">
-              <AppIcon :name="uncategorizedVisible ? 'chevron-down' : 'chevron-right'" :size="12" />
-              未分类
-            </span>
-            <span class="section-count">{{ uncategorizedEntries.length }}</span>
-          </div>
-          <div v-if="uncategorizedVisible" class="uncategorized-scroll">
-            <div
-              v-for="entry in uncategorizedEntries"
-              :key="entry.filePath"
-              class="cat-file"
-              :title="entry.filePath"
-              draggable="true"
-              @dragstart="onFileDragStart($event, entry.filePath)"
-              @click="openFile(entry.filePath)"
-            >
-              <span class="file-bullet"></span>
-              <TypeBadge :category="entry.fileCategory" :size="12" />
+        <div v-if="uncategorizedVisible" class="uncategorized-list">
+          <div
+            v-for="entry in uncategorizedEntries"
+            :key="entry.filePath"
+            class="cat-file"
+            :class="{ 'is-active': entry.filePath === currentFilePath }"
+            :title="entry.filePath"
+            role="button"
+            tabindex="0"
+            :aria-label="`打开 ${entry.fileName}`"
+            draggable="true"
+            @dragstart="onFileDragStart($event, entry.filePath, `u:${normalizePathKey(entry.filePath)}`)"
+            @dragend="resetDrag"
+            @click="openFile(entry.filePath)"
+            @keydown.enter.prevent="openFile(entry.filePath)"
+            @keydown.space.prevent="openFile(entry.filePath)"
+            @contextmenu="openFileContextMenu($event, null, entry.filePath)"
+          >
+            <span class="file-bullet"></span>
+            <TypeBadge :category="entry.fileCategory" :size="12" />
+            <span class="file-label">
               <span class="file-name">{{ entry.fileName }}</span>
-              <button
-                class="icon-btn uncategorized-action"
-                title="添加到分类"
-                @click.stop="emit('add-to-category', entry.filePath, entry.fileName)"
+              <span
+                v-if="contentByPath.get(normalizePathKey(entry.filePath))"
+                class="search-excerpt"
               >
-                <AppIcon name="tag" :size="12" />
-              </button>
-            </div>
+                L{{ contentByPath.get(normalizePathKey(entry.filePath))?.line }} ·
+                {{ contentByPath.get(normalizePathKey(entry.filePath))?.excerpt }}
+              </span>
+              <span v-if="searchText" class="search-trail">未分类</span>
+            </span>
+            <span v-if="searchText" class="search-kind file" :class="{ context: !contentByPath.get(normalizePathKey(entry.filePath)) && !matchSearchText(entry.fileName, searchText).hit }">
+              {{ contentByPath.get(normalizePathKey(entry.filePath)) ? '正文' : matchSearchText(entry.fileName, searchText).hit ? '文件' : '未分类' }}
+            </span>
+            <button
+              class="icon-btn uncategorized-action"
+              title="把此文件加入分类"
+              aria-label="把此文件加入分类"
+              @click.stop="emit('add-to-category', entry.filePath, entry.fileName)"
+            >
+              <AppIcon name="tag" :size="12" />
+            </button>
           </div>
-        </section>
-      </template>
+        </div>
+      </section>
     </div>
 
     <div v-if="visibleRows.length === 0 && uncategorizedEntries.length === 0" class="category-empty">
@@ -798,23 +1329,50 @@ function ctxRemove(): void {
         </template>
       </span>
       <span v-else>当前文件尚未归入分类</span>
-      <button class="hint-action" @click="requestAddCurrent">添加到分类</button>
+      <button class="hint-action" title="打开可搜索的分类选择器" @click="requestAddCurrent">加入分类</button>
     </div>
 
     <!-- 分类右键菜单 -->
     <Teleport to="body">
       <div
         v-if="catCtxVisible && catCtxNode"
+        ref="catCtxMenuRef"
         class="ctx-menu"
         :style="{ left: catCtxX + 'px', top: catCtxY + 'px' }"
       >
         <div class="ctx-item" @click="ctxAddCurrent">
-          <AppIcon name="plus" :size="13" /><span>添加当前文件</span>
+          <AppIcon name="plus" :size="13" /><span>把当前文件加入此分类</span>
         </div>
         <div class="ctx-item" @click="ctxAddChild">
           <AppIcon name="folder-plus" :size="13" /><span>新建子分类</span>
         </div>
+        <div class="ctx-item" @click="ctxCreateProject">
+          <AppIcon name="spark" :size="13" /><span>从分类创建项目…</span>
+        </div>
         <div class="ctx-divider"></div>
+        <div
+          class="ctx-item"
+          :class="{ disabled: !!searchText || !catCtxCanMoveUp }"
+          @click="ctxMoveCategory(-1)"
+        >
+          <AppIcon name="chevron-up" :size="13" /><span>上移一位</span>
+        </div>
+        <div
+          class="ctx-item"
+          :class="{ disabled: !!searchText || !catCtxCanMoveDown }"
+          @click="ctxMoveCategory(1)"
+        >
+          <AppIcon name="chevron-down" :size="13" /><span>下移一位</span>
+        </div>
+        <div class="ctx-divider"></div>
+        <div
+          v-if="!catCtxIsRoot"
+          class="ctx-item"
+          :class="{ disabled: !!searchText }"
+          @click="ctxMoveToRoot"
+        >
+          <AppIcon name="folder" :size="13" /><span>移到根目录</span>
+        </div>
         <div class="ctx-item" @click="ctxRename">
           <AppIcon name="pencil" :size="13" /><span>重命名</span>
         </div>
@@ -827,7 +1385,8 @@ function ctxRemove(): void {
     <!-- 文件右键菜单 -->
     <Teleport to="body">
       <div
-        v-if="ctxVisible && ctxNode && ctxFile"
+        v-if="ctxVisible && ctxFile"
+        ref="ctxMenuRef"
         class="ctx-menu"
         :style="{ left: ctxX + 'px', top: ctxY + 'px' }"
       >
@@ -837,13 +1396,39 @@ function ctxRemove(): void {
         <div class="ctx-item" @click="showInFolder(ctxFile); closeContextMenu()">
           <AppIcon name="external" :size="13" /><span>在资源管理器中显示</span>
         </div>
+        <div class="ctx-item" @click="ctxRenameFile()">
+          <AppIcon name="pencil" :size="13" /><span>重命名文件…</span>
+        </div>
         <div class="ctx-item" @click="copyPath(ctxFile); closeContextMenu()">
           <AppIcon name="copy" :size="13" /><span>复制文件路径</span>
         </div>
-        <div class="ctx-divider"></div>
-        <div class="ctx-item danger" @click="removeFile(ctxNode, ctxFile); closeContextMenu()">
-          <AppIcon name="trash" :size="13" /><span>从此分类移除</span>
-        </div>
+        <template v-if="ctxNode">
+          <div class="ctx-divider"></div>
+          <div
+            class="ctx-item"
+            :class="{ disabled: !!searchText || !ctxFileCanMoveUp }"
+            @click="ctxMoveFile(-1)"
+          >
+            <AppIcon name="chevron-up" :size="13" /><span>上移一位</span>
+          </div>
+          <div
+            class="ctx-item"
+            :class="{ disabled: !!searchText || !ctxFileCanMoveDown }"
+            @click="ctxMoveFile(1)"
+          >
+            <AppIcon name="chevron-down" :size="13" /><span>下移一位</span>
+          </div>
+          <div class="ctx-divider"></div>
+          <div class="ctx-item danger" @click="removeFile(ctxNode, ctxFile); closeContextMenu()">
+            <AppIcon name="trash" :size="13" /><span>从此分类移除</span>
+          </div>
+        </template>
+        <template v-else>
+          <div class="ctx-divider"></div>
+          <div class="ctx-item" @click="ctxAddFileToCategory()">
+            <AppIcon name="tag" :size="13" /><span>加入分类…</span>
+          </div>
+        </template>
       </div>
     </Teleport>
   </div>
@@ -859,22 +1444,22 @@ function ctxRemove(): void {
 
 .category-toolbar {
   display: flex;
-  align-items: center;
-  gap: 4px;
+  flex-direction: column;
+  gap: 6px;
   padding: 8px 10px;
-  border-bottom: 1px solid var(--el-border-color-extra-light);
+  background: var(--md-sidebar-bg);
+  border-bottom: 0;
 }
 
 .search-box {
-  flex: 1;
   display: flex;
   align-items: center;
   gap: 5px;
   min-width: 0;
-  height: 26px;
-  padding: 0 7px;
+  height: 28px;
+  padding: 0 8px;
   border: 1px solid var(--el-border-color-lighter);
-  border-radius: 4px;
+  border-radius: 5px;
   background: var(--el-fill-color-blank);
   transition: border-color 0.15s;
 }
@@ -906,7 +1491,7 @@ function ctxRemove(): void {
   flex: 1;
   min-width: 0;
   height: 100%;
-  font-size: 12px;
+  font-size: 12.5px;
   border: none;
   background: transparent;
   color: var(--el-text-color-primary);
@@ -917,19 +1502,29 @@ function ctxRemove(): void {
   color: var(--el-text-color-placeholder);
 }
 
+.toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
 .toolbar-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
+  gap: 4px;
+  width: auto;
+  height: 24px;
+  padding: 0 5px;
   border: none;
   background: transparent;
   border-radius: 4px;
   cursor: pointer;
   color: var(--el-text-color-secondary);
   flex-shrink: 0;
-  padding: 0;
+  font-size: 11.5px;
+  line-height: 1;
+  white-space: nowrap;
 }
 
 .toolbar-btn:hover {
@@ -949,39 +1544,47 @@ function ctxRemove(): void {
 
 .new-category-btn,
 .add-current-btn {
-  width: auto;
-  gap: 4px;
-  padding: 0 6px;
-  font-size: 11px;
+  gap: 3px;
 }
 
-.category-workspace {
-  display: flex;
+.category-collapse-btn {
+  margin-left: auto;
+  gap: 3px;
+  color: var(--el-text-color-secondary);
+}
+
+.section-collapse-btn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  border: 0;
+  background: transparent;
+  padding: 3px 5px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  cursor: pointer;
+  transition: color 0.15s, background 0.15s;
+}
+
+.section-collapse-btn:hover {
+  color: var(--el-color-primary);
+  background: color-mix(in srgb, var(--md-hover) 76%, transparent);
+}
+
+.category-collapse-btn:hover {
+  color: var(--el-text-color-secondary);
+}
+
+.nav-scroll {
   flex: 1;
-  flex-direction: column;
   min-height: 0;
-  padding: 8px;
-  overflow: hidden;
+  overflow-y: auto;
+  padding: 4px 0 8px;
+  scrollbar-gutter: stable;
 }
 
-.category-panel {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  overflow: hidden;
-  border: 1px solid var(--md-border);
-  border-radius: 7px;
-  background: var(--md-sidebar-bg);
-}
-
-.categorized-panel {
-  flex: 1;
-  min-height: 120px;
-}
-
-.uncategorized-panel {
-  flex: 0 0 auto;
-  max-height: 70%;
+.nav-section {
+  padding-bottom: 4px;
 }
 
 .section-heading {
@@ -989,86 +1592,249 @@ function ctxRemove(): void {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  min-height: 36px;
+  min-height: 34px;
   padding: 0 10px;
   border-bottom: 1px solid var(--md-border);
   background: var(--md-soft-bg);
   color: var(--el-text-color-secondary);
 }
 
+.uncategorized-section {
+  margin-top: 0;
+  padding-bottom: 4px;
+}
+
+.uncategorized-section .section-heading.uncategorized-head {
+  min-height: 34px;
+  padding: 0 10px;
+  border: 0;
+  border-top: 1px solid var(--md-border);
+  border-bottom: 1px solid var(--md-border);
+  border-left: 2px solid color-mix(in srgb, var(--el-color-primary) 56%, transparent);
+  border-radius: 0;
+  background: var(--md-soft-bg);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, #ffffff 34%, transparent);
+}
+
+.uncategorized-section .section-heading.uncategorized-head:hover {
+  background: color-mix(in srgb, var(--el-color-primary) 5%, var(--md-soft-bg));
+}
+
+.categorized-section .section-heading {
+  border-radius: 0;
+}
+
+/* 分类模块标题固定为 34px 分区带：与折叠态、历史记录共用同一套平面语言 */
+.category-tree > .section-heading.categorized-head {
+  position: relative;
+  z-index: 2;
+  flex: 0 0 34px;
+  height: 34px;
+  min-height: 34px;
+  margin: 0;
+  padding: 0 8px 0 10px;
+  border: 0;
+  border-left: 2px solid color-mix(in srgb, var(--el-color-primary) 56%, transparent);
+  border-bottom: 1px solid var(--md-border);
+  border-radius: 0;
+  background: var(--md-soft-bg);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, #ffffff 34%, transparent);
+}
+
+.category-tree > .section-heading.categorized-head.root-drop-active {
+  background: color-mix(in srgb, var(--el-color-primary) 14%, var(--md-soft-bg));
+  box-shadow:
+    inset 0 0 0 1px var(--el-color-primary-light-5),
+    inset 0 1px 0 color-mix(in srgb, #ffffff 34%, transparent);
+}
+
+.root-drop-hint {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--el-color-primary);
+  font-size: 10px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.uncategorized-section .section-title {
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.025em;
+  color: var(--el-text-color-regular);
+}
+
+.uncategorized-section .section-state {
+  color: var(--el-text-color-secondary);
+  font-size: 10.5px;
+}
+
 .section-title {
   display: inline-flex;
+  flex: none;
   align-items: center;
-  gap: 6px;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.025em;
+  color: var(--el-text-color-regular);
+  white-space: nowrap;
+}
+
+.section-title-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  color: var(--el-text-color-secondary);
 }
 
 .section-count {
+  flex: none;
   min-width: 20px;
-  padding: 1px 6px;
-  border-radius: 10px;
-  background: var(--md-hover);
+  padding: 0 5px;
+  border: 1px solid color-mix(in srgb, var(--md-border) 70%, transparent);
+  border-radius: 9px;
+  background: transparent;
   color: var(--el-text-color-secondary);
   font-size: 10px;
   line-height: 16px;
   text-align: center;
 }
 
-.category-scroll {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 5px 0 8px;
+.section-current {
+  display: flex;
+  flex: 0 1 112px;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 44px;
+  max-width: 112px;
+  color: var(--el-text-color-secondary);
+  font-size: 10.5px;
+  font-weight: 400;
+  letter-spacing: 0;
+  overflow: hidden;
+  white-space: nowrap;
 }
 
-.category-resizer {
-  position: relative;
+.section-current-divider {
+  flex: none;
+  opacity: 0.45;
+}
+
+.section-current-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.section-spacer {
+  flex: 1;
+}
+
+.section-state {
+  flex-shrink: 0;
+  color: var(--el-text-color-secondary);
+  font-size: 10.5px;
+}
+
+.section-list,
+.uncategorized-list {
+  display: block;
+}
+
+/* 搜索结果的类型与出处：分类名 / 文件名只做文本匹配，路径另起一行作为面包屑 */
+.search-summary {
   display: flex;
   align-items: center;
-  justify-content: center;
-  flex: 0 0 16px;
-  cursor: row-resize;
-  outline: none;
+  gap: 8px;
+  margin: 4px 12px 6px;
+  padding: 5px 8px;
+  border: 1px solid var(--md-border);
+  border-radius: 5px;
+  font-size: 10.5px;
+  color: var(--el-text-color-secondary);
+  background: var(--el-fill-color-lighter);
 }
 
-.category-resizer::before {
-  content: '';
-  position: absolute;
-  left: 10px;
-  right: 10px;
-  height: 1px;
-  background: var(--md-border);
-  opacity: 0.72;
-}
-
-.category-resizer span {
-  position: relative;
-  display: block;
-  width: 44px;
-  height: 3px;
+.search-summary-count {
+  padding: 0 5px;
   border-radius: 3px;
-  background: var(--el-text-color-placeholder);
-  opacity: 0.55;
-  transition: background 0.14s, width 0.14s, opacity 0.14s;
+  background: var(--el-fill-color-blank);
+  color: var(--el-text-color-regular);
+  font-variant-numeric: tabular-nums;
 }
 
-.category-resizer:hover span,
-.category-resizer:focus-visible span {
-  width: 56px;
-  background: var(--el-color-primary);
-  opacity: 1;
+.search-summary-state {
+  margin-left: auto;
+  color: var(--el-text-color-placeholder);
+}
+
+.search-kind {
+  flex-shrink: 0;
+  padding: 0 4px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 3px;
+  font-size: 9px;
+  line-height: 15px;
+  color: var(--el-text-color-placeholder);
+  background: var(--el-fill-color-blank);
+}
+
+.search-kind.file {
+  color: var(--el-color-primary);
+  border-color: var(--el-color-primary-light-7);
+  background: var(--el-color-primary-light-9);
+}
+
+.search-kind.context {
+  color: var(--el-text-color-placeholder);
+  border-style: dashed;
+  background: transparent;
+}
+
+.search-trail {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 9.5px;
+  line-height: 1.35;
+  color: var(--el-text-color-placeholder);
+}
+
+.search-excerpt {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 9.5px;
+  line-height: 1.35;
+  color: var(--el-text-color-secondary);
+  font-variant-numeric: tabular-nums;
 }
 
 .section-empty {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 9px;
-  padding: 26px 10px;
+  gap: 8px;
+  padding: 18px 10px;
   color: var(--el-text-color-placeholder);
   font-size: 12px;
+}
+
+.section-empty.compact {
+  flex-direction: row;
+  justify-content: center;
+  padding: 12px 10px;
 }
 
 .section-empty-action {
@@ -1083,6 +1849,37 @@ function ctxRemove(): void {
 
 .section-empty-action:hover { border-color: var(--el-color-primary-light-5); }
 
+/* 层级导轨：每一级在左侧画出竖线 + 短横线，让文件夹和它下面的文件成为一条可读的父子链 */
+.tree-node::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(6px + var(--tree-depth, 0) * 16px);
+  width: 1px;
+  background: var(--md-border);
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.tree-node::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: calc(6px + var(--tree-depth, 0) * 16px);
+  width: 7px;
+  height: 1px;
+  background: var(--md-border);
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.tree-node:hover::before,
+.tree-node.is-active::before {
+  background: var(--el-color-primary-light-5);
+  opacity: 0.8;
+}
+
 .cat-row {
   position: relative;
   display: flex;
@@ -1091,8 +1888,18 @@ function ctxRemove(): void {
   padding-top: 7px;
   padding-right: 8px;
   padding-bottom: 7px;
-  cursor: pointer;
-  transition: background 0.1s;
+  cursor: default;
+  transition: background 0.1s, opacity 0.12s, box-shadow 0.12s;
+}
+
+.cat-row[draggable='true'],
+.cat-file[draggable='true'] {
+  cursor: grab;
+}
+
+.cat-row[draggable='true']:active,
+.cat-file[draggable='true']:active {
+  cursor: grabbing;
 }
 
 .cat-row:hover,
@@ -1103,6 +1910,37 @@ function ctxRemove(): void {
 .cat-row.drop-target {
   background: var(--el-color-primary-light-9);
   box-shadow: inset 0 0 0 1px var(--el-color-primary-light-5);
+}
+
+.drop-mode {
+  flex-shrink: 0;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--el-color-primary) 12%, transparent);
+  color: var(--el-color-primary);
+  font-size: 9.5px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.cat-row.drop-target .row-actions {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.cat-row.dragging,
+.cat-file.dragging {
+  opacity: 0.42;
+}
+
+.cat-row.drop-before,
+.cat-file.drop-before {
+  box-shadow: inset 0 2px 0 var(--el-color-primary);
+}
+
+.cat-row.drop-after,
+.cat-file.drop-after {
+  box-shadow: inset 0 -2px 0 var(--el-color-primary);
 }
 
 .expand-icon {
@@ -1126,25 +1964,33 @@ function ctxRemove(): void {
   flex-shrink: 0;
 }
 
-.cat-name {
+.cat-label {
   flex: 1;
   min-width: 0;
-  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.cat-name {
+  min-width: 0;
+  font-size: 12.5px;
   color: var(--el-text-color-primary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  cursor: text;
+  cursor: default;
 }
 
 .cat-count {
   min-width: 18px;
   padding: 0 5px;
   font-size: 10px;
-  line-height: 16px;
+  line-height: 15px;
   color: var(--el-text-color-secondary);
   text-align: center;
-  background: var(--md-soft-bg);
+  background: transparent;
+  border: 1px solid color-mix(in srgb, var(--md-border) 64%, transparent);
   border-radius: 8px;
   flex-shrink: 0;
 }
@@ -1203,7 +2049,7 @@ function ctxRemove(): void {
   padding-right: 8px;
   padding-bottom: 5px;
   cursor: pointer;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--el-text-color-regular);
   transition: background 0.1s;
 }
@@ -1216,6 +2062,17 @@ function ctxRemove(): void {
   opacity: 0.6;
 }
 
+/* 当前打开的文件：分类内与未分类内使用同一套选中态，避免只有一处有反馈 */
+.cat-file.is-active {
+  background: var(--md-hover);
+  box-shadow: inset 2px 0 0 var(--el-color-primary);
+  color: var(--el-text-color-primary);
+}
+
+.cat-file.is-active .file-name {
+  font-weight: 600;
+}
+
 .file-bullet {
   display: inline-flex;
   align-items: center;
@@ -1226,8 +2083,15 @@ function ctxRemove(): void {
   color: var(--el-color-danger);
 }
 
-.file-name {
+.file-label {
   flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.file-name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1245,16 +2109,12 @@ function ctxRemove(): void {
   user-select: none;
 }
 
-.uncategorized-head:hover { color: var(--el-color-primary); }
-
-.uncategorized-scroll {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 5px 0 8px;
+.uncategorized-head.static {
+  cursor: default;
 }
 
-.uncategorized-scroll .cat-file { padding-left: 14px; }
+
+.uncategorized-list .cat-file { padding-left: 24px; }
 
 .uncategorized-action {
   position: absolute;

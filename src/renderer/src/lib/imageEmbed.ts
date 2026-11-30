@@ -3,13 +3,15 @@
  *
  * 设计目标：让 .md 单文件即可携带图片（等价于 docx 的内嵌附件）。
  * 做法是把图片编码为 Base64 Data URI 直接写进 Markdown 文本：
- *   ![截图](data:image/png;base64,iVBORw0...)
+ *   ![截图](data:image/webp;base64,...)
  * 这样复制 / 发送这一个文件，对方用任何支持 data: 协议的渲染器都能看到图。
  *
  * 代价与对策：Base64 会使体积膨胀约 33%，一张 4K 截图原文可达数 MB，
  * 直接内嵌会拖垮编辑器和文件读写。因此粘贴 / 插入前统一做等比降采样重编码，
- * 上限由设置项 imageMaxWidth 控制（默认 1600px，对截图与文档配图足够清晰）。
+ * 上限由设置项 imageMaxWidth 控制（默认 1600px，对截图与文档配图足够清晰），
+ * 默认编码支持 WebP 以显著减小单文件体积。
  */
+import type { ImageEmbedFormat } from '../../../shared/types'
 
 /** 允许作为图片内嵌的扩展名（拖放分流时使用） */
 export const IMAGE_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp']
@@ -75,13 +77,14 @@ export function dataUriMime(dataUri: string): string {
 
 /**
  * 将图片文件 / 剪贴板图片编码为内嵌 Data URI。
- * 超过 maxWidth 时等比降采样；JPEG 源重编码为 JPEG(q=0.9)，其余统一 PNG
- * （PNG 保证截图文字边缘清晰且保留透明通道；GIF 只取首帧）。
+ * 超过 maxWidth 时等比降采样；JPEG 源重编码为 JPEG(q=0.9)，
+ * 其余按 format 参数编码为 WebP(q=0.92，不支持时回落 PNG) 或 PNG（GIF 只取首帧）。
  */
 export async function embedImageFile(
   file: File | Blob,
   maxWidth: number,
-  altHint?: string
+  altHint?: string,
+  format: ImageEmbedFormat = 'webp'
 ): Promise<EmbeddedImage> {
   const bitmap = await createImageBitmap(file)
   try {
@@ -96,11 +99,18 @@ export async function embedImageFile(
     if (!ctx) throw new Error('无法创建画布')
     ctx.drawImage(bitmap, 0, 0, width, height)
 
-    const mime = file.type === 'image/jpeg' ? 'image/jpeg' : 'image/png'
-    const dataUri = canvas.toDataURL(mime, 0.9)
+    let dataUri: string
+    if (file.type === 'image/jpeg') {
+      dataUri = canvas.toDataURL('image/jpeg', 0.9)
+    } else if (format === 'webp') {
+      const webpUri = canvas.toDataURL('image/webp', 0.92)
+      dataUri = webpUri.startsWith('data:image/webp;') ? webpUri : canvas.toDataURL('image/png')
+    } else {
+      dataUri = canvas.toDataURL('image/png')
+    }
     return {
       dataUri,
-      mime,
+      mime: dataUriMime(dataUri),
       width,
       height,
       bytes: dataUriBytes(dataUri),

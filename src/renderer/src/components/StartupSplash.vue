@@ -475,7 +475,7 @@ onUnmounted(() => {
   letter-spacing: -0.08em;
   animation: mark-emerge 0.9s 0.08s cubic-bezier(0.2, 0.75, 0.25, 1) both;
 }
-.brand-mark span { color: #72c2aa; }
+.brand-mark span { color: #b7bdc6; }
 
 .brand-title {
   font-size: clamp(42px, 6vw, 68px);

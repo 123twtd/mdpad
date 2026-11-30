@@ -1,8 +1,37 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import type { AppSettings, SessionTabState, ViewMode } from '../shared/types'
-import { DEFAULT_SETTINGS, clampSidebarWidth } from '../shared/defaults'
+import type { AppIconVariant, AppSettings, DarkPalette, FloatingPanelState, SessionTabState, ViewMode } from '../shared/types'
+import {
+  DEFAULT_SETTINGS,
+  FLOATING_PANEL_MAX_HEIGHT,
+  FLOATING_PANEL_MAX_WIDTH,
+  FLOATING_PANEL_MIN_HEIGHT,
+  FLOATING_PANEL_MIN_WIDTH,
+  clampSidebarWidth
+} from '../shared/defaults'
 import { readJsonFile, writeJsonFile } from './jsonStore'
+
+/** 与 src/shared/types.ts 的 DarkPalette 联合类型保持一致；旧版本字段名保留，实际承载完整主题预设 id。 */
+const DARK_PALETTES: DarkPalette[] = [
+  'mist',
+  'graphite',
+  'midnight',
+  'warm',
+  'void',
+  'starship',
+  'gothic',
+  'synth',
+  'cyber',
+  'terminal',
+  'minimal-void',
+  'cream-soft',
+  'editorial',
+  'newsprint',
+  'blueprint',
+  'ink-wash'
+]
+
+const APP_ICON_VARIANTS: AppIconVariant[] = ['a', 'b', 'c', 'd', 'e', 'f']
 
 /**
  * 应用设置管理：JSON 持久化到 %APPDATA%/MdPad/settings.json
@@ -69,7 +98,14 @@ function normalizeSessionTabs(value: unknown): SessionTabState[] {
         : 1,
       scrollTop: Number.isFinite(Number(tab.scrollTop))
         ? Math.max(0, Number(tab.scrollTop))
-        : 0
+        : 0,
+      fileIdentity:
+        typeof tab.fileIdentity === 'string' && tab.fileIdentity.trim()
+          ? tab.fileIdentity
+          : undefined,
+      fileSize: Number.isFinite(Number(tab.fileSize))
+        ? Math.max(0, Number(tab.fileSize))
+        : undefined
     })
   }
   return tabs
@@ -77,6 +113,55 @@ function normalizeSessionTabs(value: unknown): SessionTabState[] {
 
 function booleanOr(value: unknown, fallback: boolean): boolean {
   return typeof value === 'boolean' ? value : fallback
+}
+
+function numberInRange(value: unknown, fallback: number, min: number, max: number): number {
+  const numeric = Number(value)
+  if (!Number.isFinite(numeric)) return fallback
+  return Math.min(max, Math.max(min, Math.round(numeric)))
+}
+
+function normalizeFloatingPanels(value: unknown): FloatingPanelState[] {
+  if (!Array.isArray(value)) {
+    return DEFAULT_SETTINGS.floatingPanels.map((panel) => ({ ...panel }))
+  }
+
+  const panels: FloatingPanelState[] = []
+  const seen = new Set<string>()
+  for (const item of value) {
+    if (!item || typeof item !== 'object') continue
+    const panel = item as Partial<FloatingPanelState>
+    if (typeof panel.id !== 'string' || !panel.id.trim() || seen.has(panel.id)) continue
+
+    seen.add(panel.id)
+    const dock =
+      panel.dock === 'left' ||
+      panel.dock === 'right' ||
+      panel.dock === 'top' ||
+      panel.dock === 'bottom'
+        ? panel.dock
+        : 'none'
+    const docked = dock !== 'none' && booleanOr(panel.docked, false)
+    panels.push({
+      id: panel.id,
+      open: booleanOr(panel.open, false),
+      x: numberInRange(panel.x, 0, 0, 5000),
+      y: numberInRange(panel.y, 98, 98, 5000),
+      width: numberInRange(panel.width, 440, FLOATING_PANEL_MIN_WIDTH, FLOATING_PANEL_MAX_WIDTH),
+      height: numberInRange(panel.height, 560, FLOATING_PANEL_MIN_HEIGHT, FLOATING_PANEL_MAX_HEIGHT),
+      dock,
+      docked,
+      // 停靠态使用整条容器；折叠只属于悬浮态，避免出现一条空占位的窄栏
+      collapsed: docked ? false : booleanOr(panel.collapsed, false)
+    })
+
+    // 现阶段只保留一个默认容器；上限留出后续多实例的空间。
+    if (panels.length >= 4) break
+  }
+
+  return panels.length > 0
+    ? panels
+    : DEFAULT_SETTINGS.floatingPanels.map((panel) => ({ ...panel }))
 }
 
 export function normalizeSettings(input: Partial<AppSettings>): AppSettings {
@@ -90,6 +175,7 @@ export function normalizeSettings(input: Partial<AppSettings>): AppSettings {
   const splitRatio = Number(merged.splitRatio)
   const categoryUncategorizedHeight = Number(merged.categoryUncategorizedHeight)
   const sidebarHistoryHeight = Number(merged.sidebarHistoryHeight)
+  const sidebarAiHeight = Number(merged.sidebarAiHeight)
   const bounds = merged.windowBounds ?? DEFAULT_SETTINGS.windowBounds
   const sessionTabs = normalizeSessionTabs(merged.lastSessionTabs)
   const activeTabIndex = Number(merged.lastActiveTabIndex)
@@ -100,6 +186,12 @@ export function normalizeSettings(input: Partial<AppSettings>): AppSettings {
     theme: merged.theme === 'light' || merged.theme === 'dark' || merged.theme === 'system'
       ? merged.theme
       : DEFAULT_SETTINGS.theme,
+    appIcon: APP_ICON_VARIANTS.includes(merged.appIcon as AppIconVariant)
+      ? (merged.appIcon as AppIconVariant)
+      : DEFAULT_SETTINGS.appIcon,
+    darkPalette: DARK_PALETTES.includes(merged.darkPalette as DarkPalette)
+      ? (merged.darkPalette as DarkPalette)
+      : DEFAULT_SETTINGS.darkPalette,
     defaultViewMode: isViewMode(merged.defaultViewMode)
       ? merged.defaultViewMode
       : DEFAULT_SETTINGS.defaultViewMode,
@@ -118,7 +210,13 @@ export function normalizeSettings(input: Partial<AppSettings>): AppSettings {
     sidebarHistoryHeight: Number.isFinite(sidebarHistoryHeight)
       ? Math.min(420, Math.max(120, Math.round(sidebarHistoryHeight)))
       : DEFAULT_SETTINGS.sidebarHistoryHeight,
+    sidebarAiHeight: Number.isFinite(sidebarAiHeight)
+      ? Math.min(520, Math.max(160, Math.round(sidebarAiHeight)))
+      : DEFAULT_SETTINGS.sidebarAiHeight,
     sidebarHistoryOpen: booleanOr(merged.sidebarHistoryOpen, DEFAULT_SETTINGS.sidebarHistoryOpen),
+    sidebarCategoryOpen: booleanOr(merged.sidebarCategoryOpen, DEFAULT_SETTINGS.sidebarCategoryOpen),
+    sidebarAiOpen: booleanOr(merged.sidebarAiOpen, DEFAULT_SETTINGS.sidebarAiOpen),
+    sidebarModuleOrder: merged.sidebarModuleOrder === 'history-category' ? 'history-category' : 'category-history',
     windowBounds: {
       x: Number.isFinite(bounds.x) ? bounds.x : undefined,
       y: Number.isFinite(bounds.y) ? bounds.y : undefined,
@@ -137,6 +235,9 @@ export function normalizeSettings(input: Partial<AppSettings>): AppSettings {
     restoreLastSession: booleanOr(merged.restoreLastSession, DEFAULT_SETTINGS.restoreLastSession),
     startupAnimationEnabled: booleanOr(merged.startupAnimationEnabled, DEFAULT_SETTINGS.startupAnimationEnabled),
     startupAnimationVariant: merged.startupAnimationVariant === 'focus' ? 'focus' : 'signature',
+    onboardingSeenVersion: typeof merged.onboardingSeenVersion === 'string'
+      ? merged.onboardingSeenVersion
+      : DEFAULT_SETTINGS.onboardingSeenVersion,
     lastSessionFiles: stringArray(merged.lastSessionFiles, []),
     lastSessionTabs: sessionTabs,
     lastActiveTabIndex: Number.isFinite(activeTabIndex)
@@ -145,18 +246,34 @@ export function normalizeSettings(input: Partial<AppSettings>): AppSettings {
     imageMaxWidth: Number.isFinite(imageMaxWidth)
       ? Math.min(3000, Math.max(0, Math.round(imageMaxWidth)))
       : DEFAULT_SETTINGS.imageMaxWidth,
+    imageStorageMode: merged.imageStorageMode === 'assets' ? 'assets' : 'embed',
+    imageEmbedFormat: merged.imageEmbedFormat === 'png' ? 'png' : 'webp',
     categoryExpandedIds: stringArray(merged.categoryExpandedIds, []),
     categoryExpandInitialized: booleanOr(
       merged.categoryExpandInitialized,
       DEFAULT_SETTINGS.categoryExpandInitialized
     ),
     historyCollapsedGroups: stringArray(merged.historyCollapsedGroups, []),
+    searchResultMode: merged.searchResultMode === 'category' || merged.searchResultMode === 'mixed'
+      ? merged.searchResultMode
+      : 'split',
     categoryUncategorizedHeight: Number.isFinite(categoryUncategorizedHeight)
       ? Math.min(420, Math.max(120, Math.round(categoryUncategorizedHeight)))
       : DEFAULT_SETTINGS.categoryUncategorizedHeight,
+    showUncategorizedFiles: booleanOr(
+      merged.showUncategorizedFiles,
+      DEFAULT_SETTINGS.showUncategorizedFiles
+    ),
+    aiActivityDefaultExpanded: booleanOr(
+      merged.aiActivityDefaultExpanded,
+      DEFAULT_SETTINGS.aiActivityDefaultExpanded
+    ),
     splitRatio: Number.isFinite(splitRatio)
       ? Math.min(80, Math.max(20, Math.round(splitRatio)))
-      : DEFAULT_SETTINGS.splitRatio
+      : DEFAULT_SETTINGS.splitRatio,
+    splitDirection: merged.splitDirection === 'vertical' ? 'vertical' : 'horizontal',
+    splitOrder: merged.splitOrder === 'preview-first' ? 'preview-first' : 'editor-first',
+    floatingPanels: normalizeFloatingPanels(merged.floatingPanels)
   }
 }
 

@@ -15,7 +15,3 @@ export const STARTUP_TIMELINE = {
   /** 退场动画时长 */
   exit: 1000
 } as const
-
-/** 从启动页挂载到完全退场的总时长 */
-export const STARTUP_TOTAL_MS =
-  STARTUP_TIMELINE.holdUntil + STARTUP_TIMELINE.exit

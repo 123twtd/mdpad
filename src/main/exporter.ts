@@ -3,10 +3,9 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import { app, dialog } from 'electron'
 import AdmZip from 'adm-zip'
-import MarkdownIt from 'markdown-it'
-import markdownItKatex from '@vscode/markdown-it-katex'
-import hljs from 'highlight.js'
 import type { ExportRequest, ExportResult } from '../shared/types'
+import { normalizeLeadingTabs, normalizeTabSize } from '../shared/markdownCompat'
+import { createMarkdown } from './markdownRenderer'
 
 /**
  * 文档导出：
@@ -30,50 +29,6 @@ const MIME_BY_EXT: Record<string, string> = {
   '.woff2': 'font/woff2',
   '.woff': 'font/woff',
   '.ttf': 'font/ttf'
-}
-
-/** 与渲染层 PreviewPane 一致：只把 ``` / ~~~ 当代码围栏，缩进正文保留左边距 */
-function createMarkdown() {
-  const md = new MarkdownIt({
-    html: false,
-    linkify: true,
-    typographer: true,
-    highlight(str: string, lang: string): string {
-      if (lang && hljs.getLanguage(lang)) {
-        try {
-          return `<pre class="hljs"><code>${hljs.highlight(str, { language: lang }).value}</code></pre>`
-        } catch {
-          /* 回退到转义 */
-        }
-      }
-      return `<pre class="hljs"><code>${md.utils.escapeHtml(str)}</code></pre>`
-    }
-  })
-  md.use(markdownItKatex, { throwOnError: false, enableFencedBlocks: true })
-  md.block.ruler.at('code', () => false)
-
-  // 导出的 HTML 需要离线显示内嵌图片，放行 data:image/；其余链接仍走默认安全校验
-  const defaultValidateLink = md.validateLink.bind(md)
-  md.validateLink = (url: string): boolean =>
-    /^data:image\//i.test(url.trim()) ? true : defaultValidateLink(url)
-
-  const defaultParagraphOpen = md.renderer.rules.paragraph_open
-  md.renderer.rules.paragraph_open = (tokens, idx, options, env, self) => {
-    const token = tokens[idx]
-    const lines = (env as { sourceLines?: string[] } | undefined)?.sourceLines
-    const start = token.map?.[0]
-    if (lines && start !== undefined) {
-      const spaces = (lines[start] ?? '').replace(/\t/g, '    ').match(/^ {2,}/)?.[0].length ?? 0
-      if (spaces >= 4) {
-        token.attrJoin('class', 'md-indented')
-        token.attrSet('style', `padding-left:${Math.min(spaces / 2, 6)}em`)
-      }
-    }
-    return defaultParagraphOpen
-      ? defaultParagraphOpen(tokens, idx, options, env, self)
-      : self.renderToken(tokens, idx, options)
-  }
-  return md
 }
 
 function hashOf(buffer: Buffer): string {
@@ -482,11 +437,149 @@ pre code { background: transparent; padding: 0; font-size: .86em; line-height: 1
 .hljs-variable, .hljs-template-variable { color: #953800; }
 .hljs-meta { color: #57606a; }
 hr { border: 0; border-top: 1px solid #e5e7eb; margin: 2em 0; }
+.task-list-item { list-style: none; }
+.task-checkbox { margin-right: .4em; vertical-align: middle; cursor: pointer; accent-color: #3e63dd; }
+.mdpad-progress {
+  position: relative; display: flex; align-items: center; gap: 10px;
+  margin: 14px 0; padding: 8px 14px; min-height: 34px; overflow: hidden;
+  white-space: nowrap; border: 1px solid #e5e7eb; border-left: 3px solid #3e63dd;
+  border-radius: 8px; background: #f7f8fa; color: #1f2328;
+}
+.mdpad-progress::before {
+  content: ""; position: absolute; inset: 0 auto 0 0; width: var(--progress, 0%);
+  background: #eef2ff; opacity: .9; pointer-events: none;
+}
+.mdpad-progress-mark { position: relative; flex: 0 0 auto; width: 6px; height: 6px; border-radius: 50%; background: #3e63dd; }
+.mdpad-progress-text { position: relative; flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 13px; line-height: 1.5; }
+.mdpad-progress-check { position: relative; display: inline-flex; align-items: center; flex: 0 0 auto; cursor: pointer; }
+.progress-period-check { width: 15px; height: 15px; margin: 0; cursor: pointer; accent-color: #3e63dd; }
+.mdpad-progress-action {
+  position: relative; flex: 0 0 auto; min-height: 23px; padding: 2px 9px;
+  border: 1px solid #d0d7de; border-radius: 999px; background: #eef2ff; color: #3e63dd;
+  font: inherit; font-size: 11px; line-height: 1.4; cursor: pointer; white-space: nowrap;
+}
+.mdpad-progress-action:hover { border-color: #3e63dd; background: #e0e7ff; }
+.mdpad-progress-percent { border-left-color: #16a34a; }
+.mdpad-progress-percent .mdpad-progress-mark { background: #16a34a; }
+.mdpad-progress-stage-table { margin: -6px 0 14px; overflow-x: auto; border: 1px solid #e5e7eb; border-radius: 8px; background: #fff; }
+.mdpad-progress-stage-table table { width: 100%; margin: 0; border-collapse: collapse; font-size: 12px; }
+.mdpad-progress-stage-table th, .mdpad-progress-stage-table td { padding: 7px 10px; border: 0; border-bottom: 1px solid #e5e7eb; text-align: left; vertical-align: top; white-space: nowrap; }
+.mdpad-progress-stage-table th { color: #57606a; font-weight: 500; background: #f7f8fa; }
+.mdpad-progress-stage-table tr:last-child td { border-bottom: 0; }
+.mdpad-progress-stage-current td { color: #1f2328; background: #eef2ff; font-weight: 600; }
+.mdpad-progress-stage-done td { color: #57606a; }
+.mdpad-progress-stage-note { max-width: 260px; white-space: normal; color: #374151; }
+.mdpad-progress-stage-notes { margin: -8px 0 14px; padding: 0 2px; color: #57606a; font-size: 12px; line-height: 1.5; }
+.mdpad-export-note { margin: 48px 0 0; padding-top: 14px; border-top: 1px solid #e5e7eb; color: #8b949e; font-size: 12px; }
 @media print {
   .mdpad-export { max-width: none; padding: 0; }
   pre, table, img { break-inside: avoid; }
 }
 `
+
+/** 导出页的本地交互：任务勾选、周期打卡、+1、阶段切换在静态 HTML 中也能用。 */
+const HTML_INTERACTION_SCRIPT = `
+<script>
+(function () {
+  var prefix = 'mdpad-export:' + location.pathname + ':';
+  function read(key, fallback) {
+    try { var raw = localStorage.getItem(prefix + key); return raw === null ? fallback : JSON.parse(raw); }
+    catch (_) { return fallback; }
+  }
+  function write(key, value) {
+    try { localStorage.setItem(prefix + key, JSON.stringify(value)); } catch (_) {}
+  }
+  function patch(key, value) {
+    write(key, Object.assign({}, read(key, {}), value));
+  }
+  function clamp(value) { return Math.max(0, Math.min(100, Math.round(value))); }
+  function stageName(spec) { return spec.currentStage || spec.stage || ''; }
+  function periodKey(period, now) {
+    if (period === 'month') return now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0');
+    if (period === 'week') {
+      var monday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
+      return monday.getFullYear() + '-' + String(monday.getMonth() + 1).padStart(2, '0') + '-' + String(monday.getDate()).padStart(2, '0');
+    }
+    return now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-' + String(now.getDate()).padStart(2, '0');
+  }
+  function level(spec) {
+    if (spec.total > 0 && typeof spec.done === 'number') return clamp(spec.done / spec.total * 100);
+    if (spec.stages && spec.stages.length > 1) {
+      var index = Math.max(0, spec.stages.findIndex(function (s) { return s.name === stageName(spec); }));
+      return clamp(index / (spec.stages.length - 1) * 100);
+    }
+    return 0;
+  }
+  function refresh(card, spec) {
+    var percent = level(spec);
+    card.style.setProperty('--progress', percent + '%');
+    var text = card.querySelector('.mdpad-progress-text');
+    if (text) {
+      if (spec.mode === 'stages') {
+        var index = Math.max(0, spec.stages.findIndex(function (s) { return s.name === stageName(spec); }));
+        text.textContent = '到达「' + (spec.stages[index] ? spec.stages[index].name : '当前阶段') + '」，完成 ' + percent + '%';
+      } else if (spec.mode === 'streak' && typeof spec.done === 'number') {
+        text.textContent = text.textContent.replace(/已经坚持\\s*\\d+/, '已经坚持 ' + spec.done);
+      }
+      card.setAttribute('aria-label', text.textContent || '');
+    }
+    var table = card.nextElementSibling;
+    if (table && table.classList.contains('mdpad-progress-stage-table')) {
+      var rows = table.querySelectorAll('tbody tr');
+      var current = Math.max(0, spec.stages.findIndex(function (s) { return s.name === stageName(spec); }));
+      for (var i = 0; i < rows.length; i++) {
+        rows[i].className = 'mdpad-progress-stage-row mdpad-progress-stage-' + (i < current ? 'done' : i === current ? 'current' : 'next');
+        var status = rows[i].querySelector('.mdpad-progress-stage-status');
+        if (status) status.textContent = i < current ? '已完成' : i === current ? '进行中' : '待开始';
+      }
+    }
+  }
+  document.querySelectorAll('.task-checkbox').forEach(function (box) {
+    var key = 'task:' + box.dataset.taskLine;
+    var saved = read(key, undefined);
+    if (saved !== undefined) box.checked = !!saved;
+    box.addEventListener('change', function () { write(key, box.checked); });
+  });
+  document.querySelectorAll('.mdpad-progress').forEach(function (card, index) {
+    var line = card.dataset.progressLine || String(index);
+    var spec;
+    try { spec = JSON.parse(card.dataset.progressSpec || '{}'); } catch (_) { spec = {}; }
+    var saved = read('progress:' + line, {});
+    if (saved.done !== undefined) spec.done = saved.done;
+    if (saved.last !== undefined) spec.last = saved.last;
+    if (saved.currentStage !== undefined) spec.currentStage = saved.currentStage;
+    refresh(card, spec);
+
+    var period = card.querySelector('[data-progress-action="period"]');
+    if (period) {
+      var expected = periodKey(spec.period, new Date());
+      period.checked = spec.last === expected;
+      period.addEventListener('change', function () {
+        spec.last = period.checked ? expected : '';
+        patch('progress:' + line, { last: spec.last });
+      });
+    }
+    var increment = card.querySelector('[data-progress-action="increment"]');
+    if (increment) increment.addEventListener('click', function () {
+      spec.done = (typeof spec.done === 'number' ? spec.done : 0) + 1;
+      patch('progress:' + line, { done: spec.done });
+      refresh(card, spec);
+    });
+    var next = card.querySelector('[data-progress-action="next-stage"]');
+    if (next) next.addEventListener('click', function () {
+      if (!spec.stages || !spec.stages.length) return;
+      var current = Math.max(0, spec.stages.findIndex(function (s) { return s.name === stageName(spec); }));
+      var target = Math.min(spec.stages.length - 1, current + 1);
+      spec.currentStage = spec.stages[target].name;
+      patch('progress:' + line, { currentStage: spec.currentStage });
+      refresh(card, spec);
+    });
+  });
+})();
+</script>
+`
+
 
 /** 3. 单文件 HTML：Markdown → HTML，CSS / 公式字体 / 图片全部内嵌 */
 export async function exportHtml(request: ExportRequest): Promise<ExportResult | null> {
@@ -505,7 +598,9 @@ export async function exportHtml(request: ExportRequest): Promise<ExportResult |
 
   const md = createMarkdown()
   const title = defaultBaseName(request)
-  const htmlBody = md.render(inlined.content, { sourceLines: inlined.content.split('\n') })
+  const tabSize = normalizeTabSize(request.tabSize)
+  const normalized = normalizeLeadingTabs(inlined.content, tabSize)
+  const htmlBody = md.render(normalized, { sourceLines: normalized.split('\n'), tabSize })
   const katexCss = readKatexCss()
   const html = `<!doctype html>
 <html lang="zh-CN">
@@ -519,7 +614,9 @@ ${katexCss ? `<style>${katexCss}</style>` : ''}
 <body>
 <main class="mdpad-export">
 ${htmlBody}
+<p class="mdpad-export-note">本页的勾选、打卡和进度按钮只保存在当前浏览器，不会回写源 Markdown。</p>
 </main>
+${HTML_INTERACTION_SCRIPT}
 </body>
 </html>
 `

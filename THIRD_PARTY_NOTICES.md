@@ -6,17 +6,27 @@ MdPad 本身以 **MIT License** 发布，完整文本见根目录 [`LICENSE`](LI
 
 ## 运行时依赖
 
-MdPad 的生产依赖闭包共 **88 个包**，许可证分布如下：
+MdPad 的生产依赖闭包共 **93 个包**（`npm ls --omit=dev --all` 实测，1.0.49 时点），许可证分布如下：
 
 | 许可证 | 数量 |
 |---|---:|
-| MIT | 82 |
+| MIT | 85 |
 | BSD-3-Clause | 3 |
-| BSD-2-Clause | 1 |
+| BSD-2-Clause | 2 |
 | ISC | 1 |
 | Python-2.0 | 1 |
+| Apache-2.0 | 1 |
 
-审查结果：**未发现 GPL、AGPL、LGPL、SSPL、CC-BY-NC 或未知许可证**。`argparse` 使用 Python-2.0（宽松许可证），`highlight.js` 与部分构建链依赖使用 BSD-3-Clause / BSD-2-Clause，其余为 MIT 或 ISC。
+审查结果：**未发现 GPL、AGPL、LGPL、SSPL、CC-BY-NC 或未知许可证**。`argparse` 使用 Python-2.0（宽松许可证），`highlight.js` / `normalize-wheel-es` / `source-map-js` 使用 BSD-3-Clause，`entities` 使用 BSD-2-Clause，均为宽松许可证；唯一的 Apache-2.0 是构建期 `typescript`，不随安装包分发。
+
+## 随包运行时
+
+| 组件 | 版本 | 许可证 | 位置 |
+|---|---|---|---|
+| Python embeddable | 3.11.9 | PSF-2.0 | `resources/python/`，完整文本见该目录 `LICENSE.txt` |
+| agent-kernel | 0.1.0 | MIT | `resources/agent-kernel/`；随 MdPad 一起分发的自有内核源码 |
+
+内置 Python 只用于启动 `agent-kernel`，不带 pip、site-packages 或第三方 Python 包；用户显式配置自己的 Python 路径时不会使用它。
 
 ### 直接依赖
 
@@ -69,7 +79,9 @@ http://scripts.sil.org/OFL
 
 完整许可证文本见 [`licenses/OFL-1.1.txt`](licenses/OFL-1.1.txt)。
 
-KaTeX 软件本身（`katex` npm 包）使用 MIT License；其字体二进制使用上述 OFL 1.1。两者不可混为一谈。
+KaTeX 软件本身使用 MIT License；其字体二进制使用上述 OFL 1.1。两者不可混为一谈。
+
+依赖树中存在两个 KaTeX 副本：直接依赖 `katex@0.18.11`，以及 `@vscode/markdown-it-katex` 依赖的 `katex@0.16.47`。两者都是 MIT，随包字体同样适用上述 OFL 1.1 声明。
 
 ### 系统字体
 
@@ -77,8 +89,13 @@ KaTeX 软件本身（`katex` npm 包）使用 MIT License；其字体二进制�
 
 ## 图标与动画素材
 
-- `resources/icon.ico` 为 MdPad 项目自有图标。
+- `resources/icon.ico` 由本项目的 `scripts/generate-icon.ps1` 程序化绘制，图形为「M + 下箭头」的 Markdown 符号与圆角方底，不包含任何第三方 logo、商标或图库素材。旧版图标已废弃，不再随安装包分发。
+- 界面图标（`AppIcon.vue`）为项目自绘的 24×24 描边 SVG。已与 Feather Icons 与 Lucide 逐条比对：46 个图标中仅 `plus`、`minimize`、`pin`、`columns`、`folder` 等基础几何形状与上述图库完全重合，这些形状属于无独创性的通用图形；其余图标均无匹配，不构成对任何图标库的复制。
 - 开屏动画使用项目自写的 CSS / SVG，不使用参考视频中的品牌标志、视频帧或第三方素材。
+
+## 名称与商标
+
+`MdPad` 目前**未注册商标**。公开检索可见已有 `mdpad.com` 站点与 crates.io 上的同名 Rust 包（领域不同）。若后续商业化或上架应用商店，建议先在中国商标网（第 9 类：计算机软件）做同名检索，必要时更名或加品牌前缀；当前作为个人开源项目使用，无商标侵权指向。
 
 ## 许可证文本位置
 

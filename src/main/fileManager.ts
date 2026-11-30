@@ -1,7 +1,13 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import iconv from 'iconv-lite'
-import type { FileReadResult, FileSaveParams, TextEncoding } from '../shared/types'
+import type {
+  FileReadResult,
+  FileRelocateParams,
+  FileRelocateResult,
+  FileSaveParams,
+  TextEncoding
+} from '../shared/types'
 
 /**
  * 文件管理器：处理文件读写、编码检测
@@ -75,10 +81,29 @@ function detectLineEnding(content: string): 'CRLF' | 'LF' {
   return crlfCount >= lfCount ? 'CRLF' : 'LF'
 }
 
+/**
+ * 文件系统身份：dev + inode + birthtime。
+ * Windows 的 inode 数值会超过 Number 的安全整数范围，所以统一用 BigInt stat，
+ * 避免把身份序列化成浮点数后丢失精度。
+ */
+export function fileIdentity(stat: fs.BigIntStats): string {
+  return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`
+}
+
+/** 异步判断路径是否存在；用于重命名前的目标冲突检查 */
+async function pathExists(targetPath: string): Promise<boolean> {
+  try {
+    await fs.promises.access(targetPath)
+    return true
+  } catch {
+    return false
+  }
+}
+
 /** 读取文件 */
 export function readFile(filePath: string): FileReadResult {
   const buffer = fs.readFileSync(filePath)
-  const stat = fs.statSync(filePath)
+  const stat = fs.statSync(filePath, { bigint: true })
   const encoding = detectEncoding(buffer)
   const size = buffer.length
 
@@ -99,7 +124,195 @@ export function readFile(filePath: string): FileReadResult {
   }
 
   const lineEnding = detectLineEnding(content)
-  return { content, encoding, lineEnding, size, mtimeMs: stat.mtimeMs }
+  return {
+    content,
+    encoding,
+    lineEnding,
+    size,
+    mtimeMs: Number(stat.mtimeMs),
+    identity: fileIdentity(stat)
+  }
+}
+
+/** 重命名同一目录下的文件；返回新路径。异步执行，避免云盘占位文件卡住主进程。 */
+export async function renameFile(filePath: string, nextName: string): Promise<string> {
+  if (!(await pathExists(filePath))) throw new Error(`文件不存在: ${filePath}`)
+  const next = nextName.trim()
+  if (!next) throw new Error('文件名不能为空')
+  if (next === '.' || next === '..' || /[\\/]/.test(next)) {
+    throw new Error('文件名不能包含路径分隔符')
+  }
+
+  const dir = path.dirname(filePath)
+  const oldName = path.basename(filePath)
+  const oldExt = path.extname(oldName)
+  // 只输入主文件名时沿用原扩展名；显式输入扩展名则尊重输入
+  const finalName = path.extname(next) || !oldExt ? next : `${next}${oldExt}`
+  const target = path.join(dir, finalName)
+  if (path.resolve(target) === path.resolve(filePath)) return filePath
+  if (await pathExists(target)) throw new Error(`目标文件已存在: ${finalName}`)
+
+  await fs.promises.rename(filePath, target)
+  return target
+}
+
+/** 外部移动后可能落在这些目录；跳过明显的依赖 / 构建 / 系统目录，避免全盘扫描 */
+const RELOCATE_SKIP_DIRS = new Set([
+  '.git',
+  'node_modules',
+  'out',
+  'release',
+  'dist',
+  'build',
+  'coverage',
+  '.screenshots',
+  'appdata',
+  'windows',
+  'program files',
+  'program files (x86)',
+  '$recycle.bin',
+  'system volume information'
+])
+const RELOCATE_MAX_ENTRIES = 8000
+const RELOCATE_MAX_DIRS = 700
+const RELOCATE_MAX_DEPTH = 5
+const RELOCATE_MAX_MS = 2600
+
+function pathKey(filePath: string): string {
+  const resolved = path.resolve(filePath)
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+
+function pruneRoots(roots: string[]): string[] {
+  const unique = [...new Set(roots.filter(Boolean).map((root) => path.resolve(root)))]
+  // 第一个根目录是旧文件所在目录，必须保留；其余目录去重后限制数量，
+  // 避免历史记录很多时一次移动触发过多目录扫描。
+  return unique.slice(0, 16)
+}
+
+/**
+ * 文件被外部移动后，按文件身份（dev + inode + birthtime）找回新路径。
+ * 同一卷内的移动身份不变；跨卷移动（复制 + 删除）会换身份，此时只在
+ * 名称、大小、修改时间全部吻合且候选唯一时兜底，避免误认同名文件。
+ *
+ * 只在旧路径已经消失时调用；扫描有目录数、条目数、深度和耗时上限。
+ */
+export async function relocateFile(
+  params: FileRelocateParams,
+  searchRoots: string[]
+): Promise<FileRelocateResult | null> {
+  const oldPath = path.resolve(params.oldPath)
+  try {
+    const stat = await fs.promises.stat(oldPath, { bigint: true })
+    if (stat.isFile()) {
+      return {
+        path: oldPath,
+        size: Number(stat.size),
+        mtimeMs: Number(stat.mtimeMs),
+        identity: fileIdentity(stat),
+        matchedBy: 'identity'
+      }
+    }
+  } catch {
+    // 旧路径不存在，继续找新位置
+  }
+
+  const roots = pruneRoots([
+    path.dirname(oldPath),
+    path.dirname(path.dirname(oldPath)),
+    ...searchRoots
+  ])
+  const nameKey = params.fileName.toLowerCase()
+  const candidates: Array<{
+    path: string
+    size: number
+    mtimeMs: number
+    identity: string
+  }> = []
+  const queue: Array<{ dir: string; depth: number }> = roots.map((dir) => ({ dir, depth: 0 }))
+  const seenDirs = new Set<string>()
+  const candidatePaths = new Set<string>()
+  const startedAt = Date.now()
+  let visited = 0
+  let directories = 0
+
+  while (queue.length > 0) {
+    if (Date.now() - startedAt > RELOCATE_MAX_MS) break
+    const current = queue.shift()
+    if (!current) break
+    if (current.depth > RELOCATE_MAX_DEPTH) continue
+    const currentKey = pathKey(current.dir)
+    if (seenDirs.has(currentKey)) continue
+    seenDirs.add(currentKey)
+    if (directories++ > RELOCATE_MAX_DIRS) break
+
+    let entries: fs.Dirent[]
+    try {
+      entries = await fs.promises.readdir(current.dir, { withFileTypes: true })
+    } catch {
+      continue
+    }
+
+    for (const entry of entries) {
+      if (Date.now() - startedAt > RELOCATE_MAX_MS) break
+      if (++visited > RELOCATE_MAX_ENTRIES) break
+      if (entry.isSymbolicLink()) continue
+
+      const fullPath = path.join(current.dir, entry.name)
+      if (entry.isDirectory()) {
+        if (RELOCATE_SKIP_DIRS.has(entry.name.toLowerCase())) continue
+        if (entry.name.startsWith('.')) continue
+        queue.push({ dir: fullPath, depth: current.depth + 1 })
+        continue
+      }
+      if (!entry.isFile()) continue
+
+      let stat: fs.BigIntStats
+      try {
+        stat = await fs.promises.stat(fullPath, { bigint: true })
+      } catch {
+        continue
+      }
+      if (!stat.isFile()) continue
+
+      const identity = fileIdentity(stat)
+      if (params.identity && identity === params.identity) {
+        return {
+          path: fullPath,
+          size: Number(stat.size),
+          mtimeMs: Number(stat.mtimeMs),
+          identity,
+          matchedBy: 'identity'
+        }
+      }
+
+      // 跨卷移动会换 inode，用名称 + 大小 + 修改时间兜底；
+      // 只有候选唯一时才自动采用，多个同名文件一律不猜。
+      if (!nameKey || entry.name.toLowerCase() !== nameKey) continue
+      if (params.size !== undefined && Number(stat.size) !== params.size) continue
+      if (
+        params.mtimeMs !== undefined &&
+        Math.abs(Number(stat.mtimeMs) - params.mtimeMs) > 5000
+      ) {
+        continue
+      }
+      const candidateKey = pathKey(fullPath)
+      if (candidatePaths.has(candidateKey)) continue
+      candidatePaths.add(candidateKey)
+      candidates.push({
+        path: fullPath,
+        size: Number(stat.size),
+        mtimeMs: Number(stat.mtimeMs),
+        identity
+      })
+    }
+    if (visited > RELOCATE_MAX_ENTRIES) break
+  }
+
+  if (candidates.length !== 1) return null
+  const candidate = candidates[0]
+  if (!candidate) return null
+  return { ...candidate, matchedBy: 'name' }
 }
 
 /** 保存文件 */

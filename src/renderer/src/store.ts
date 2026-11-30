@@ -1,5 +1,5 @@
 import { ref, computed } from 'vue'
-import type { TabInfo, ViewMode, AppSettings, HistoryEntry, CategoryData, CategoryNode, FileCategory, SessionTabState, FileReadResult } from '../../shared/types'
+import type { TabInfo, ViewMode, AppSettings, FloatingPanelState, HistoryEntry, CategoryData, CategoryNode, FileCategory, SessionTabState, FileReadResult, SidebarModuleOrder } from '../../shared/types'
 import { detectFileCategory } from './utils/fileCategory'
 import { DEFAULT_SETTINGS, clampSidebarWidth } from '../../shared/defaults'
 import { normalizePathKey } from '../../shared/pathUtils'
@@ -42,6 +42,24 @@ export function createNewTab(): TabInfo {
 export function addTab(tab: TabInfo): void {
   tabs.value.push(tab)
   activeTabId.value = tab.id
+}
+
+/** 把标签移动到最终下标；顺序变化由 App.vue 的会话监听自动持久化 */
+export function moveTab(tabId: string, targetIndex: number): boolean {
+  const from = tabs.value.findIndex((tab) => tab.id === tabId)
+  if (from === -1 || !Number.isFinite(targetIndex)) return false
+  const to = Math.min(Math.max(0, Math.trunc(targetIndex)), tabs.value.length - 1)
+  if (to === from) return false
+  const [tab] = tabs.value.splice(from, 1)
+  tabs.value.splice(to, 0, tab)
+  return true
+}
+
+/** 相对移动一个位置，供右键菜单和键盘使用 */
+export function moveTabByOffset(tabId: string, offset: number): boolean {
+  const from = tabs.value.findIndex((tab) => tab.id === tabId)
+  if (from === -1) return false
+  return moveTab(tabId, from + offset)
 }
 
 export function closeTab(tabId: string): void {
@@ -158,15 +176,17 @@ export async function loadSettings(): Promise<void> {
   settings.value = s
   applyTheme(s.theme)
   syncSidebarState()
+  syncFloatingPanels()
 }
 
 export async function updateSettings(patch: Partial<AppSettings>): Promise<void> {
   const updated = await window.mdpad.settings.set(patch)
   settings.value = updated
-  if (patch.theme) applyTheme(patch.theme)
+  if (patch.theme || patch.darkPalette) applyTheme(updated.theme)
   // 侧边栏三项在 settings 之外另有独立 ref，任何来源的修改（设置面板、恢复默认）
   // 都要同步回来，否则界面不会跟随变化
   syncSidebarState(patch)
+  if ('floatingPanels' in patch) syncFloatingPanels()
 }
 
 function applyTheme(theme: 'light' | 'dark' | 'system'): void {
@@ -177,9 +197,25 @@ function applyTheme(theme: 'light' | 'dark' | 'system'): void {
   } else {
     dark = theme === 'dark'
   }
+
+  const preset = settings.value.darkPalette || 'graphite'
+  // 浅色主题只在浅色模式下挂载；系统模式跟随系统时自动落到同模式的主题，
+  // 避免出现“浅色主题 id + 深色底色”的半套状态。
+  const effectivePreset = dark
+    ? LIGHT_THEME_PRESETS.has(preset)
+      ? 'graphite'
+      : preset
+    : LIGHT_THEME_PRESETS.has(preset)
+      ? preset
+      : 'minimal-void'
+
   html.classList.toggle('dark', dark)
+  html.dataset.darkPalette = effectivePreset
   isDarkTheme.value = dark
 }
+
+/** 与设置面板共用：这些 id 属于浅色主题。 */
+const LIGHT_THEME_PRESETS = new Set(['minimal-void', 'cream-soft', 'editorial', 'newsprint', 'blueprint', 'ink-wash'])
 
 /** 当前是否为深色主题（跟随系统时会自动更新） */
 export const isDarkTheme = ref(false)
@@ -200,8 +236,33 @@ export async function loadHistory(): Promise<void> {
 // 虚拟分类
 export const categoryData = ref<CategoryData>({ roots: [] })
 
+/** 旧数据里同一文件可能被重复挂到多个分类；加载时按“树上第一个归属”收敛，只保留一处 */
+function normalizeCategoryOwnership(nodes: CategoryNode[]): boolean {
+  const seen = new Set<string>()
+  let changed = false
+  const visit = (items: CategoryNode[]): void => {
+    for (const item of items) {
+      const kept: string[] = []
+      for (const filePath of item.filePaths) {
+        const key = normalizePathKey(filePath)
+        if (seen.has(key)) {
+          changed = true
+          continue
+        }
+        seen.add(key)
+        kept.push(filePath)
+      }
+      if (kept.length !== item.filePaths.length) item.filePaths = kept
+      visit(item.children)
+    }
+  }
+  visit(nodes)
+  return changed
+}
+
 export async function loadCategories(): Promise<void> {
   categoryData.value = await window.mdpad.category.load()
+  if (normalizeCategoryOwnership(categoryData.value.roots)) await saveCategories()
 }
 
 export async function saveCategories(): Promise<void> {
@@ -217,7 +278,103 @@ export const sidebarVisible = ref(true)
 export const sidebarTab = ref<'history' | 'category'>('history')
 export const sidebarWidth = ref(280)
 export const sidebarHistoryHeight = ref(230)
+export const sidebarAiHeight = ref(270)
 export const sidebarHistoryOpen = ref(true)
+export const sidebarCategoryOpen = ref(true)
+export const sidebarAiOpen = ref(true)
+export const sidebarModuleOrder = ref<SidebarModuleOrder>('category-history')
+
+// 设置入口：AI 面板不再自带一层配置弹层，统一跳到主设置
+export type SettingsGroup = 'appearance' | 'layout' | 'startup' | 'editor' | 'behavior' | 'ai' | 'history' | 'about'
+export const settingsVisible = ref(false)
+export const settingsGroup = ref<SettingsGroup>('appearance')
+/** AgentSettings 保存后 +1，AI 面板据此重新读取配置 */
+export const aiConfigVersion = ref(0)
+
+export function openSettings(group: SettingsGroup = 'appearance'): void {
+  settingsGroup.value = group
+  settingsVisible.value = true
+}
+
+export function bumpAiConfig(): void {
+  aiConfigVersion.value += 1
+}
+
+
+// 窗口内悬浮组件（默认关闭，避免启动时遮挡工作区）
+export const floatingPanels = ref<FloatingPanelState[]>(
+  DEFAULT_SETTINGS.floatingPanels.map((panel) => ({ ...panel }))
+)
+
+function syncFloatingPanels(): void {
+  floatingPanels.value = settings.value.floatingPanels.map((panel) => ({ ...panel }))
+}
+
+/** 更新单个悬浮组件的位置、尺寸或折叠状态；几何值由组件和设置归一化共同约束 */
+export async function updateFloatingPanel(
+  id: string,
+  patch: Partial<Omit<FloatingPanelState, 'id'>>
+): Promise<void> {
+  const next = settings.value.floatingPanels.map((panel) =>
+    panel.id === id ? { ...panel, ...patch } : { ...panel }
+  )
+  // 拖动/缩放期间必须即时反映到本地状态；只把 IPC 落盘放到后面，
+  // 否则松手后要等主进程回包，容器会先弹回旧位置，看起来“不跟手”。
+  settings.value = { ...settings.value, floatingPanels: next }
+  floatingPanels.value = next
+  await updateSettings({ floatingPanels: next })
+}
+
+export async function setFloatingPanelOpen(id: string, open: boolean): Promise<void> {
+  await updateFloatingPanel(id, { open })
+}
+
+export async function openFloatingPanel(id = 'component-1'): Promise<void> {
+  await setFloatingPanelOpen(id, true)
+}
+
+export async function closeFloatingPanel(id = 'component-1'): Promise<void> {
+  await setFloatingPanelOpen(id, false)
+}
+
+export async function toggleFloatingPanel(id = 'component-1'): Promise<void> {
+  const panel = settings.value.floatingPanels.find((item) => item.id === id)
+  if (!panel) return
+  await setFloatingPanelOpen(id, !panel.open)
+}
+
+/** 多实例时把被操作的容器提到最上层；数组末尾对应更高的 z-index */
+export async function focusFloatingPanel(id: string): Promise<void> {
+  const panels = settings.value.floatingPanels
+  const index = panels.findIndex((panel) => panel.id === id)
+  if (index < 0 || index === panels.length - 1) return
+  const next = [
+    ...panels.slice(0, index),
+    ...panels.slice(index + 1),
+    panels[index]
+  ].map((panel) => ({ ...panel }))
+  settings.value = { ...settings.value, floatingPanels: next }
+  floatingPanels.value = next
+  await updateSettings({ floatingPanels: next })
+}
+
+/** 供后续多实例使用：复制当前容器位置，创建一个新的空组件 */
+export async function createFloatingPanel(): Promise<void> {
+  const source = settings.value.floatingPanels[0]
+  const next = [
+    ...settings.value.floatingPanels,
+    {
+      ...(source ?? DEFAULT_SETTINGS.floatingPanels[0]),
+      id: `component-${Date.now().toString(36)}`,
+      open: true,
+      x: 24,
+      y: 110,
+      dock: 'none' as const,
+      docked: false
+    }
+  ]
+  await updateSettings({ floatingPanels: next })
+}
 
 /** 把设置中的侧边栏状态同步到独立 ref（UI 直接绑定 ref 才能即时响应）。
  *  传入 patch 时只同步本次被修改的字段，避免“设置页签”之类的操作顺带覆盖可见性。 */
@@ -226,7 +383,11 @@ function syncSidebarState(patch?: Partial<AppSettings>): void {
   if (!patch || 'sidebarTab' in patch) sidebarTab.value = settings.value.sidebarTab
   if (!patch || 'sidebarWidth' in patch) sidebarWidth.value = clampSidebarWidth(settings.value.sidebarWidth)
   if (!patch || 'sidebarHistoryHeight' in patch) sidebarHistoryHeight.value = settings.value.sidebarHistoryHeight
+  if (!patch || 'sidebarAiHeight' in patch) sidebarAiHeight.value = settings.value.sidebarAiHeight
   if (!patch || 'sidebarHistoryOpen' in patch) sidebarHistoryOpen.value = settings.value.sidebarHistoryOpen
+  if (!patch || 'sidebarCategoryOpen' in patch) sidebarCategoryOpen.value = settings.value.sidebarCategoryOpen
+  if (!patch || 'sidebarAiOpen' in patch) sidebarAiOpen.value = settings.value.sidebarAiOpen
+  if (!patch || 'sidebarModuleOrder' in patch) sidebarModuleOrder.value = settings.value.sidebarModuleOrder
 }
 
 /** 折叠 / 展开侧边栏并持久化。所有入口（标题栏、侧栏按钮、快捷键）共用。 */
@@ -237,6 +398,18 @@ export async function setSidebarVisible(visible: boolean): Promise<void> {
 
 export async function toggleSidebar(): Promise<void> {
   await setSidebarVisible(!sidebarVisible.value)
+}
+
+/** 分栏方向快捷切换：左右并排 ↔ 上下分栏 */
+export async function toggleSplitDirection(): Promise<void> {
+  const next = settings.value.splitDirection === 'vertical' ? 'horizontal' : 'vertical'
+  await updateSettings({ splitDirection: next })
+}
+
+/** 交换分栏顺序：编辑区在前 ↔ 预览区在前，左右/上下都适用 */
+export async function toggleSplitOrder(): Promise<void> {
+  const next = settings.value.splitOrder === 'preview-first' ? 'editor-first' : 'preview-first'
+  await updateSettings({ splitOrder: next })
 }
 
 /** 拖拽或滑块调整宽度；统一做范围收敛并持久化 */
@@ -251,6 +424,7 @@ export async function resetAppSettings(): Promise<void> {
   const d = DEFAULT_SETTINGS
   await updateSettings({
     theme: d.theme,
+    darkPalette: d.darkPalette,
     defaultViewMode: d.defaultViewMode,
     fontSize: d.fontSize,
     fontFamily: d.fontFamily,
@@ -268,13 +442,22 @@ export async function resetAppSettings(): Promise<void> {
     startupAnimationVariant: d.startupAnimationVariant,
     maxHistoryItems: d.maxHistoryItems,
     imageMaxWidth: d.imageMaxWidth,
+    imageStorageMode: d.imageStorageMode,
+    imageEmbedFormat: d.imageEmbedFormat,
     splitRatio: d.splitRatio,
+    splitDirection: d.splitDirection,
+    splitOrder: d.splitOrder,
     categoryUncategorizedHeight: d.categoryUncategorizedHeight,
     sidebarHistoryHeight: d.sidebarHistoryHeight,
+    sidebarAiHeight: d.sidebarAiHeight,
     sidebarHistoryOpen: d.sidebarHistoryOpen,
+    sidebarCategoryOpen: d.sidebarCategoryOpen,
+    sidebarAiOpen: d.sidebarAiOpen,
+    sidebarModuleOrder: d.sidebarModuleOrder,
     categoryExpandedIds: d.categoryExpandedIds,
     categoryExpandInitialized: d.categoryExpandInitialized,
-    historyCollapsedGroups: d.historyCollapsedGroups
+    historyCollapsedGroups: d.historyCollapsedGroups,
+    floatingPanels: d.floatingPanels.map((panel) => ({ ...panel }))
   })
 }
 
@@ -300,7 +483,9 @@ export async function persistSession(): Promise<void> {
     viewMode: t.viewMode,
     cursorLine: t.cursorLine,
     cursorCol: t.cursorCol,
-    scrollTop: t.scrollTop
+    scrollTop: t.scrollTop,
+    fileIdentity: t.fileIdentity,
+    fileSize: t.fileSize
   }))
 
   const activeIndex = tabs.value.length
@@ -344,6 +529,7 @@ export async function restoreSession(): Promise<number> {
   if (session.length === 0) return 0
 
   let restored = 0
+  let relocatedAny = false
   for (const s of session) {
     const tab = createNewTab()
     tab.fileName = s.fileName || '无标题.md'
@@ -356,20 +542,42 @@ export async function restoreSession(): Promise<number> {
     tab.scrollTop = s.scrollTop
 
     if (s.filePath) {
-      tab.filePath = s.filePath
+      let effectivePath = s.filePath
+      tab.filePath = effectivePath
       let disk: FileReadResult | null = null
       try {
-        disk = await window.mdpad.file.openPath(s.filePath)
+        disk = await window.mdpad.file.openPath(effectivePath)
       } catch {
-        // 文件已删除/移动：只要会话里有未保存正文，仍然恢复标签供用户另存
+        // 文件已删除/移动：先尝试按会话里保存的文件身份找回新路径
+      }
+
+      if (!disk && s.fileIdentity) {
+        try {
+          const relocated = await window.mdpad.file.relocate({
+            oldPath: effectivePath,
+            fileName: s.fileName,
+            identity: s.fileIdentity,
+            size: s.fileSize
+          })
+          if (relocated) {
+            effectivePath = relocated.path
+            tab.filePath = effectivePath
+            disk = await window.mdpad.file.openPath(effectivePath)
+            relocatedAny = true
+          }
+        } catch {
+          // 重新定位失败时继续走“保留未保存正文”的恢复路径
+        }
       }
 
       if (disk) {
         tab.encoding = disk.encoding
         tab.lineEnding = disk.lineEnding
         tab.fileMtimeMs = disk.mtimeMs
+        tab.fileIdentity = disk.identity
+        tab.fileSize = disk.size
         tab.originalContent = disk.content
-        tab.fileCategory = detectFileCategory(s.filePath)
+        tab.fileCategory = detectFileCategory(effectivePath)
         if (s.isModified && s.content !== undefined) {
           tab.content = s.content
           tab.isModified = s.content !== disk.content
@@ -382,6 +590,8 @@ export async function restoreSession(): Promise<number> {
         tab.originalContent = ''
         tab.content = s.content
         tab.isModified = true
+        tab.fileIdentity = s.fileIdentity
+        tab.fileSize = s.fileSize
       } else {
         continue
       }
@@ -403,12 +613,16 @@ export async function restoreSession(): Promise<number> {
     )
     activeTabId.value = tabs.value[index].id
   }
+  if (relocatedAny) {
+    await loadCategories()
+    await loadHistory()
+  }
   return restored
 }
 
 /* ---------- 打开文件（历史 / 分类 / 命令行共用） ---------- */
 
-export async function openFileInTab(filePath: string): Promise<TabInfo | null> {
+export async function openFileInTab(filePath: string, allowRelocate = true): Promise<TabInfo | null> {
   // 已打开则直接切换标签（Windows 下大小写 / 斜杠变体视为同一文件）
   const existing = findTabByPath(filePath)
   if (existing) {
@@ -428,6 +642,8 @@ export async function openFileInTab(filePath: string): Promise<TabInfo | null> {
     tab.lineEnding = result.lineEnding
     tab.fileCategory = category
     tab.fileMtimeMs = result.mtimeMs
+    tab.fileIdentity = result.identity
+    tab.fileSize = result.size
     tab.reloadToken = 0
     addTab(tab)
     // 记录历史（主进程会累计打开次数）。历史写失败不应让已经成功打开的标签变成“打开失败”
@@ -445,6 +661,24 @@ export async function openFileInTab(filePath: string): Promise<TabInfo | null> {
     return tab
   } catch (e) {
     console.error('打开文件失败:', e)
+    if (allowRelocate) {
+      const known = historyList.value.find(
+        (entry) => normalizePathKey(entry.filePath) === normalizePathKey(filePath)
+      )
+      const fileName = filePath.split(/[\\/]/).pop() || filePath
+      try {
+        const relocated = await window.mdpad.file.relocate({
+          oldPath: filePath,
+          fileName,
+          size: known?.fileSize
+        })
+        if (relocated && normalizePathKey(relocated.path) !== normalizePathKey(filePath)) {
+          return openFileInTab(relocated.path, false)
+        }
+      } catch (relocateError) {
+        console.error('重新定位文件失败:', relocateError)
+      }
+    }
     return null
   }
 }
@@ -453,8 +687,10 @@ export async function openFileInTab(filePath: string): Promise<TabInfo | null> {
 
 export interface FlatCategory {
   id: string
-  /** 含父级路径的显示名，如 "文档 / 笔记" */
+  /** 含父级路径的完整显示名，如 "文档 / 笔记" */
   label: string
+  /** 仅父级路径，如 "文档"；根分类为空 */
+  parentLabel: string
   node: CategoryNode
 }
 
@@ -463,7 +699,7 @@ export function flattenCategories(nodes: CategoryNode[], parentLabel = ''): Flat
   const out: FlatCategory[] = []
   for (const n of nodes) {
     const label = parentLabel ? `${parentLabel} / ${n.name}` : n.name
-    out.push({ id: n.id, label, node: n })
+    out.push({ id: n.id, label, parentLabel, node: n })
     out.push(...flattenCategories(n.children, label))
   }
   return out
@@ -478,18 +714,181 @@ function findCategoryNode(nodes: CategoryNode[], id: string): CategoryNode | und
   return undefined
 }
 
-/** 将文件路径加入指定分类（按 Windows 路径语义去重） */
+interface CategoryLocation {
+  node: CategoryNode
+  parent: CategoryNode | null
+  siblings: CategoryNode[]
+  index: number
+}
+
+function findCategoryLocation(
+  nodes: CategoryNode[],
+  id: string,
+  parent: CategoryNode | null = null
+): CategoryLocation | undefined {
+  for (let index = 0; index < nodes.length; index += 1) {
+    const node = nodes[index]
+    if (node.id === id) return { node, parent, siblings: nodes, index }
+    const found = findCategoryLocation(node.children, id, node)
+    if (found) return found
+  }
+  return undefined
+}
+
+function categoryContains(node: CategoryNode, id: string): boolean {
+  if (node.id === id) return true
+  return node.children.some((child) => categoryContains(child, id))
+}
+
+export type CategoryMoveResult = 'ok' | 'not-found' | 'self' | 'cycle' | 'duplicate'
+
+/**
+ * 移动分类子树：可以放到某个分类的前/后，也可以直接放进某个分类内部。
+ * targetNodeId 为 null 表示移到根目录末尾。
+ * 不允许把分类放进自己的子树；目标层级已有同名分类时拒绝，避免出现两个同名分类。
+ */
+export async function moveCategoryNode(
+  nodeId: string,
+  targetNodeId: string | null,
+  position: 'before' | 'after' | 'inside'
+): Promise<CategoryMoveResult> {
+  if (!nodeId) return 'not-found'
+  const source = findCategoryLocation(categoryData.value.roots, nodeId)
+  if (!source) return 'not-found'
+
+  let siblings: CategoryNode[]
+  let insertion: number
+
+  if (targetNodeId === null) {
+    siblings = categoryData.value.roots
+    insertion = siblings.length
+  } else {
+    if (targetNodeId === nodeId) return 'self'
+    const target = findCategoryLocation(categoryData.value.roots, targetNodeId)
+    if (!target) return 'not-found'
+    // 不能把父分类放进自己的后代，否则整棵子树会从根上断开
+    if (categoryContains(source.node, targetNodeId)) return 'cycle'
+
+    if (position === 'inside') {
+      siblings = target.node.children
+      insertion = siblings.length
+    } else {
+      siblings = target.siblings
+      insertion = target.index + (position === 'after' ? 1 : 0)
+    }
+  }
+
+  // 目标层级不允许出现同名分类；源节点自己不算冲突
+  if (siblings.some((item) => item.id !== nodeId && item.name === source.node.name)) {
+    return 'duplicate'
+  }
+
+  const previousRoots = JSON.parse(JSON.stringify(categoryData.value.roots)) as CategoryNode[]
+  source.siblings.splice(source.index, 1)
+  if (siblings === source.siblings && source.index < insertion) insertion -= 1
+  insertion = Math.min(Math.max(0, insertion), siblings.length)
+  siblings.splice(insertion, 0, source.node)
+
+  try {
+    await saveCategories()
+  } catch (error) {
+    categoryData.value.roots = previousRoots
+    throw error
+  }
+  return 'ok'
+}
+
+/** 兼容右键上移 / 下移：只关心是否成功 */
+export async function reorderCategoryNode(
+  nodeId: string,
+  targetNodeId: string,
+  position: 'before' | 'after'
+): Promise<boolean> {
+  return (await moveCategoryNode(nodeId, targetNodeId, position)) === 'ok'
+}
+
+/** 分类内文件拖动：把文件放到目标文件的前面或后面；文件在树中仍只保留一个归属 */
+export async function reorderFileInCategory(
+  nodeId: string,
+  filePath: string,
+  targetFilePath: string,
+  position: 'before' | 'after'
+): Promise<boolean> {
+  const targetNode = findCategoryNode(categoryData.value.roots, nodeId)
+  if (!targetNode) return false
+  const key = normalizePathKey(filePath)
+  const targetKey = normalizePathKey(targetFilePath)
+  if (key === targetKey) return false
+  const targetIndex = targetNode.filePaths.findIndex((path) => normalizePathKey(path) === targetKey)
+  if (targetIndex === -1) return false
+
+  const previous = new Map<CategoryNode, string[]>()
+  const remember = (item: CategoryNode): void => {
+    if (!previous.has(item)) previous.set(item, [...item.filePaths])
+  }
+  const sourceIndexInTarget = targetNode.filePaths.findIndex((path) => normalizePathKey(path) === key)
+  remember(targetNode)
+
+  const visit = (nodes: CategoryNode[]): void => {
+    for (const item of nodes) {
+      if (item !== targetNode && item.filePaths.some((path) => normalizePathKey(path) === key)) {
+        remember(item)
+        item.filePaths = item.filePaths.filter((path) => normalizePathKey(path) !== key)
+      }
+      visit(item.children)
+    }
+  }
+  visit(categoryData.value.roots)
+  if (sourceIndexInTarget !== -1) {
+    targetNode.filePaths = targetNode.filePaths.filter((path) => normalizePathKey(path) !== key)
+  }
+
+  let insertion = targetIndex
+  if (sourceIndexInTarget !== -1 && sourceIndexInTarget < targetIndex) insertion -= 1
+  if (position === 'after') insertion += 1
+  insertion = Math.min(Math.max(0, insertion), targetNode.filePaths.length)
+  targetNode.filePaths.splice(insertion, 0, filePath)
+
+  try {
+    await saveCategories()
+  } catch (error) {
+    for (const [item, paths] of previous) item.filePaths = paths
+    throw error
+  }
+  return true
+}
+
+/**
+ * 将文件路径加入指定分类。
+ * 文件在分类树里只能有一个归属：加入新分类时会先从旧分类移除，
+ * 避免同一文件同时挂在两个分类下、两行都显示为选中。
+ */
 export async function addFileToCategoryById(nodeId: string, filePath: string): Promise<boolean> {
   const node = findCategoryNode(categoryData.value.roots, nodeId)
   if (!node) return false
   const key = normalizePathKey(filePath)
   if (node.filePaths.some((p) => normalizePathKey(p) === key)) return false
-  const previous = [...node.filePaths]
+
+  const previous = new Map<CategoryNode, string[]>()
+  const remember = (item: CategoryNode): void => {
+    if (!previous.has(item)) previous.set(item, [...item.filePaths])
+  }
+  const visit = (nodes: CategoryNode[]): void => {
+    for (const item of nodes) {
+      if (item !== node && item.filePaths.some((p) => normalizePathKey(p) === key)) {
+        remember(item)
+        item.filePaths = item.filePaths.filter((p) => normalizePathKey(p) !== key)
+      }
+      visit(item.children)
+    }
+  }
+  remember(node)
   node.filePaths.push(filePath)
+  visit(categoryData.value.roots)
   try {
     await saveCategories()
   } catch (error) {
-    node.filePaths = previous
+    for (const [item, paths] of previous) item.filePaths = paths
     throw error
   }
   return true
@@ -510,7 +909,7 @@ export async function removeFileFromCategoryById(nodeId: string, filePath: strin
   }
 }
 
-/** 某文件所属的全部分类名（同一文件允许同时出现在多个分类） */
+/** 某文件所属的分类名；文件在分类树中只有一个归属，因此通常只有一项 */
 export function getFileCategoryLabels(filePath: string): string[] {
   const key = normalizePathKey(filePath)
   const labels: string[] = []

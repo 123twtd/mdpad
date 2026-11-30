@@ -6,7 +6,10 @@ import {
   updateTabContent, markTabSaved, setTabFilePath, setTabViewMode, switchToNextTab,
   switchToPrevTab, closeAllTabs, closeOtherTabs, loadHistory, sidebarVisible, updateSettings,
   openFileInTab, categoryData, flattenCategories, addFileToCategoryById, saveCategories,
-  persistSession, restoreSession, isDarkTheme, historyList, toggleSidebar
+  loadCategories, persistSession, restoreSession, isDarkTheme, historyList, toggleSidebar,
+  floatingPanels, toggleFloatingPanel, closeFloatingPanel, updateFloatingPanel, focusFloatingPanel,
+  openFloatingPanel,
+  moveTabByOffset, settingsVisible
 } from './store'
 import type { StartupAnimationVariant, TabInfo } from '../../shared/types'
 import TitleBar from './components/TitleBar.vue'
@@ -19,14 +22,20 @@ import StatusBar from './components/StatusBar.vue'
 import SettingsDialog from './components/SettingsDialog.vue'
 import ShortcutsDialog from './components/ShortcutsDialog.vue'
 import MarkdownGuideDialog from './components/MarkdownGuideDialog.vue'
+import FeatureGuideDialog from './components/FeatureGuideDialog.vue'
+import OnboardingDialog from './components/OnboardingDialog.vue'
 import StartupSplash, { type StartupStage } from './components/StartupSplash.vue'
 import StartupPreview from './components/StartupPreview.vue'
+import FloatingPanel from './components/FloatingPanel.vue'
 import { STARTUP_TIMELINE } from './lib/startupTimeline'
 import AppIcon from './components/AppIcon.vue'
 import TypeBadge from './components/TypeBadge.vue'
 import { detectFileCategory } from './utils/fileCategory'
+import { DEFAULT_SETTINGS } from '../../shared/defaults'
+import { normalizePathKey } from '../../shared/pathUtils'
 import { isImageFile, isImageMime } from './lib/imageEmbed'
 import { requestImageInsert } from './store'
+import { createAiProjectFromCategory } from './aiWorkspace'
 
 /* ---------- 生命周期 ---------- */
 
@@ -37,6 +46,23 @@ let cleanupRequestClose: (() => void) | null = null
 const appInitialized = ref(false)
 const startupVisible = ref(false)
 const startupStage = ref<StartupStage>('initialize')
+const floatingPanelOpen = computed(() => floatingPanels.value.some((panel) => panel.open))
+/** 悬浮层只显示未停靠的面板；停靠面板进入编辑区栅格，真实让位 */
+const floatingPanelsOpen = computed(() =>
+  floatingPanels.value.filter((panel) => panel.open && !panel.docked)
+)
+const dockedLeftPanels = computed(() =>
+  floatingPanels.value.filter((panel) => panel.open && panel.docked && panel.dock === 'left')
+)
+const dockedRightPanels = computed(() =>
+  floatingPanels.value.filter((panel) => panel.open && panel.docked && panel.dock === 'right')
+)
+const dockedTopPanels = computed(() =>
+  floatingPanels.value.filter((panel) => panel.open && panel.docked && panel.dock === 'top')
+)
+const dockedBottomPanels = computed(() =>
+  floatingPanels.value.filter((panel) => panel.open && panel.docked && panel.dock === 'bottom')
+)
 let startupHideTimer: number | null = null
 let startupShownAt = 0
 
@@ -46,6 +72,7 @@ function skipStartup(): void {
     window.clearTimeout(startupHideTimer)
     startupHideTimer = null
   }
+  void maybeShowOnboarding()
 }
 
 /** initApp 完成前到达的打开请求先排队，避免设置未加载就打开文件 */
@@ -68,6 +95,7 @@ cleanupRequestClose = window.mdpad.window.onRequestClose(() => {
 onMounted(async () => {
   try {
     await initApp()
+    onboardingVersion.value = await window.mdpad.app.getVersion()
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
     startupVisible.value = settings.value.startupAnimationEnabled && !reducedMotion
     if (startupVisible.value) startupShownAt = Date.now()
@@ -90,6 +118,7 @@ onMounted(async () => {
 
     appInitialized.value = true
     startupStage.value = 'ready'
+    if (!startupVisible.value) void maybeShowOnboarding()
   } catch (error) {
     console.error('[MdPad] 工作区初始化失败', error)
     appReady = true
@@ -103,6 +132,7 @@ onMounted(async () => {
       startupHideTimer = window.setTimeout(() => {
         startupVisible.value = false
         startupHideTimer = null
+        void maybeShowOnboarding()
       }, Math.max(0, minDuration - (startupShownAt ? Date.now() - startupShownAt : 0)))
     }
   }
@@ -160,12 +190,19 @@ function handleNewFile(): void {
 /** 正在写盘的标签：轮询到 mtime 变化时不能把它误判成“外部修改” */
 const savingTabIds = new Set<string>()
 
+/** 正在重命名的旧路径：文件系统操作可能很慢，轮询期间必须跳过，避免误报“已删除/已移动” */
+const renamingPaths = new Set<string>()
+
 /** 保存后刷新 mtime 基线，避免下一次轮询把本次写入当成外部修改 */
 async function refreshTabStat(tab: TabInfo): Promise<void> {
   if (!tab.filePath) return
   try {
     const stat = await window.mdpad.file.stat(tab.filePath)
-    if (stat.exists) tab.fileMtimeMs = stat.mtimeMs
+    if (stat.exists) {
+      tab.fileMtimeMs = stat.mtimeMs
+      tab.fileSize = stat.size
+      if (stat.identity) tab.fileIdentity = stat.identity
+    }
   } catch {
     // 统计失败不影响保存结果；下一次轮询会重新尝试
   }
@@ -270,8 +307,46 @@ async function handleSaveAs(): Promise<void> {
   }
 }
 
-async function handleCloseTab(tabId: string): Promise<void> {
-  const tab = tabs.value.find((t) => t.id === tabId)
+/** 从分类树或标签右键发起文件重命名；磁盘、标签、历史、分类中的路径一起更新 */
+async function handleRenameFile(filePath: string): Promise<void> {
+  const oldName = filePath.split(/[\\/]/).pop() || filePath
+  let nextName = ''
+  try {
+    const result = await ElMessageBox.prompt('输入新的文件名（可只改主文件名，扩展名会自动保留）', '重命名文件', {
+      confirmButtonText: '重命名',
+      cancelButtonText: '取消',
+      inputValue: oldName,
+      inputPlaceholder: oldName,
+      type: 'info'
+    })
+    nextName = String(result.value ?? '').trim()
+  } catch {
+    return
+  }
+  if (!nextName || nextName === oldName) return
+
+  const renameKey = normalizePathKey(filePath)
+  renamingPaths.add(renameKey)
+  try {
+    const savedPath = await window.mdpad.file.rename(filePath, nextName)
+    if (!savedPath || normalizePathKey(savedPath) === normalizePathKey(filePath)) return
+    const fileName = savedPath.split(/[\\/]/).pop() || savedPath
+    const category = detectFileCategory(savedPath)
+    for (const tab of tabs.value) {
+      if (tab.filePath && normalizePathKey(tab.filePath) === normalizePathKey(filePath)) {
+        setTabFilePath(tab.id, savedPath, fileName, category)
+      }
+    }
+    await Promise.all([loadCategories(), loadHistory(), persistSession()])
+    ElMessage.success(`已重命名为 ${fileName}`)
+  } catch (e) {
+    ElMessage.error(`重命名失败：${e instanceof Error ? e.message : String(e)}`)
+  } finally {
+    renamingPaths.delete(renameKey)
+  }
+}
+
+async function handleCloseTab(tabId: string): Promise<void> {  const tab = tabs.value.find((t) => t.id === tabId)
   if (tab && tab.isModified) {
     try {
       await ElMessageBox.confirm(
@@ -350,6 +425,8 @@ async function reloadTabFromDisk(tab: TabInfo, announce = true): Promise<boolean
     tab.fileCategory = detectFileCategory(tab.filePath)
     tab.isModified = false
     tab.fileMtimeMs = result.mtimeMs
+    tab.fileIdentity = result.identity
+    tab.fileSize = result.size
     tab.cursorLine = 1
     tab.cursorCol = 1
     tab.scrollTop = 0
@@ -363,8 +440,71 @@ async function reloadTabFromDisk(tab: TabInfo, announce = true): Promise<boolean
 }
 
 const handlingExternalChange = new Set<string>()
+const relocationAttempts = new Map<string, number>()
+const missingWarned = new Set<string>()
 let filePollTimer: number | null = null
 let pollingFiles = false
+
+function missingKey(tab: TabInfo): string {
+  return `${tab.id}\u0000${tab.filePath ? normalizePathKey(tab.filePath) : ''}`
+}
+
+/**
+ * 外部移动后尝试找回文件。
+ * 同一份文件在 2 秒轮询里最多尝试 3 次，跨卷复制可能还没完成；
+ * 3 次都找不到才提示“已删除或移动”，避免每 2 秒重复弹窗。
+ */
+async function tryRelocateTab(tab: TabInfo): Promise<boolean> {
+  if (!tab.filePath) return false
+  const key = missingKey(tab)
+  const oldPath = tab.filePath
+  const attempts = relocationAttempts.get(key) ?? 0
+  if (attempts >= 3) return false
+  relocationAttempts.set(key, attempts + 1)
+
+  try {
+    const relocated = await window.mdpad.file.relocate({
+      oldPath,
+      fileName: tab.fileName,
+      identity: tab.fileIdentity,
+      size: tab.fileSize,
+      mtimeMs: tab.fileMtimeMs !== undefined && tab.fileMtimeMs >= 0 ? tab.fileMtimeMs : undefined
+    })
+    if (!relocated) return false
+
+    const fileName = relocated.path.split(/[\\/]/).pop() || tab.fileName
+    setTabFilePath(tab.id, relocated.path, fileName, detectFileCategory(relocated.path))
+    tab.fileMtimeMs = relocated.mtimeMs
+    tab.fileIdentity = relocated.identity
+    tab.fileSize = relocated.size
+
+    // 文件只是换了位置，内容通常没变；未修改的标签从新路径重读一次，
+    // 确认拿到的确实是原文件，而不是同名兜底匹配到的另一个文件。
+    if (!tab.isModified) {
+      try {
+        const disk = await window.mdpad.file.openPath(relocated.path)
+        tab.content = disk.content
+        tab.originalContent = disk.content
+        tab.encoding = disk.encoding
+        tab.lineEnding = disk.lineEnding
+        tab.fileMtimeMs = disk.mtimeMs
+        tab.fileIdentity = disk.identity
+        tab.fileSize = disk.size
+      } catch {
+        // 新路径刚刚不可读时保留当前正文，下一次轮询继续处理
+      }
+    }
+
+    relocationAttempts.delete(key)
+    missingWarned.delete(key)
+    await Promise.all([loadCategories(), loadHistory(), persistSession()])
+    ElMessage.success(`已跟随文件移动：${fileName}`)
+    return true
+  } catch (error) {
+    console.error('重新定位文件失败:', error)
+    return false
+  }
+}
 
 /**
  * 轮询打开文件的 mtime：
@@ -378,6 +518,7 @@ async function pollOpenFiles(): Promise<void> {
   try {
     for (const tab of tabs.value) {
       if (!tab.filePath || savingTabIds.has(tab.id) || handlingExternalChange.has(tab.id)) continue
+      if (renamingPaths.has(normalizePathKey(tab.filePath))) continue
 
       // 首次遇到没有基线的标签（例如旧版本恢复的会话）：先记录，不提示
       if (tab.fileMtimeMs === undefined) {
@@ -387,13 +528,31 @@ async function pollOpenFiles(): Promise<void> {
 
       const stat = await window.mdpad.file.stat(tab.filePath)
       if (!stat.exists) {
+        const key = missingKey(tab)
+        const attempts = relocationAttempts.get(key) ?? 0
+        if (attempts < 3) {
+          const relocated = await tryRelocateTab(tab)
+          if (relocated) continue
+          if (attempts + 1 < 3) continue
+        }
         if (tab.fileMtimeMs !== -1) {
           tab.fileMtimeMs = -1
-          ElMessage.warning(`"${tab.fileName}" 已被删除或移动；当前内容仍保留在标签中。`)
+          if (!missingWarned.has(key)) {
+            missingWarned.add(key)
+            ElMessage.warning(`"${tab.fileName}" 已被删除或移动；当前内容仍保留在标签中。`)
+          }
         }
         continue
       }
-      if (stat.mtimeMs === tab.fileMtimeMs) continue
+
+      // 旧路径重新出现时清掉“缺失”状态，下一次移动仍可重新定位
+      const key = missingKey(tab)
+      relocationAttempts.delete(key)
+      missingWarned.delete(key)
+
+      const identityChanged =
+        !!tab.fileIdentity && !!stat.identity && tab.fileIdentity !== stat.identity
+      if (!identityChanged && stat.mtimeMs === tab.fileMtimeMs) continue
 
       handlingExternalChange.add(tab.id)
       try {
@@ -418,6 +577,8 @@ async function pollOpenFiles(): Promise<void> {
           // cancel = 保留当前编辑；close（X/ESC）也按暂时保留处理，
           // 统一更新基线，避免每 2 秒重复弹窗
           tab.fileMtimeMs = stat.mtimeMs
+          tab.fileIdentity = stat.identity
+          tab.fileSize = stat.size
           if (action === 'cancel') {
             ElMessage.warning('已保留当前编辑；保存时会覆盖磁盘上的版本。')
           }
@@ -479,7 +640,7 @@ watch(
   () => [
     activeTabId.value,
     tabs.value.length,
-    tabs.value.map((t) => `${t.filePath ?? ''}:${t.viewMode}`).join('|')
+    tabs.value.map((t) => `${t.id}:${t.filePath ?? ''}:${t.viewMode}`).join('|')
   ],
   () => {
     if (sessionTimer) window.clearTimeout(sessionTimer)
@@ -542,7 +703,8 @@ async function handleExport(kind: 'markdown' | 'bundle' | 'html'): Promise<void>
   const request = {
     content: tab.content,
     defaultName: tab.fileName,
-    sourcePath: tab.filePath
+    sourcePath: tab.filePath,
+    tabSize: settings.value.tabSize
   }
   try {
     const result =
@@ -625,12 +787,35 @@ function onDrop(e: DragEvent): void {
 const addCategoryDialogVisible = ref(false)
 const addCategoryTarget = ref<{ filePath: string; fileName: string } | null>(null)
 const addCategorySelectedId = ref<string | null>(null)
+const addCategorySearch = ref('')
 
 const flatCategories = computed(() => flattenCategories(categoryData.value.roots))
+const filteredAddCategories = computed(() => {
+  const keyword = addCategorySearch.value.trim().toLowerCase()
+  if (!keyword) return flatCategories.value
+  return flatCategories.value.filter((cat) =>
+    cat.label.toLowerCase().includes(keyword)
+  )
+})
+
+async function handleCreateProjectFromCategory(payload: {
+  name: string
+  categoryId: string
+  files: string[]
+}): Promise<void> {
+  try {
+    const project = await createAiProjectFromCategory(payload)
+    await updateFloatingPanel('component-1', { open: true, collapsed: false })
+    ElMessage.success(
+      `已从分类创建项目「${project.name}」，索引 ${project.fileIndex?.length ?? 0} 个文件`
+    )
+  } catch (error) {
+    ElMessage.error(`创建项目失败：${(error as Error).message}`)
+  }
+}
 
 /** 由标签右键触发 */
-function openAddCategoryDialog(tabId: string): void {
-  const tab = tabs.value.find((t) => t.id === tabId)
+function openAddCategoryDialog(tabId: string): void {  const tab = tabs.value.find((t) => t.id === tabId)
   if (!tab?.filePath) return
   openAddCategoryForPath(tab.filePath, tab.fileName)
 }
@@ -642,6 +827,7 @@ function openAddCategoryForPath(filePath: string, fileName?: string): void {
     fileName: fileName || filePath.split(/[\\/]/).pop() || filePath
   }
   addCategorySelectedId.value = flatCategories.value[0]?.id ?? null
+  addCategorySearch.value = ''
   addCategoryDialogVisible.value = true
 }
 
@@ -699,6 +885,7 @@ async function createCategoryInDialog(): Promise<void> {
       return
     }
     addCategorySelectedId.value = node.id
+    addCategorySearch.value = ''
   } catch {
     /* 用户取消 */
   }
@@ -706,7 +893,6 @@ async function createCategoryInDialog(): Promise<void> {
 
 /* ---------- 设置 / 快捷键面板 ---------- */
 
-const settingsVisible = ref(false)
 const startupPreviewVariant = ref<StartupAnimationVariant | null>(null)
 
 function openStartupPreview(variant: StartupAnimationVariant): void {
@@ -718,14 +904,48 @@ function closeStartupPreview(): void {
 }
 const shortcutsVisible = ref(false)
 const guideVisible = ref(false)
+const onboardingVisible = ref(false)
+const featureGuideVisible = ref(false)
+const onboardingVersion = ref('')
+
+function openFeatureGuideFromSettings(): void {
+  settingsVisible.value = false
+  featureGuideVisible.value = true
+}
+
+function openSyntaxGuideFromSettings(): void {
+  settingsVisible.value = false
+  guideVisible.value = true
+}
+
+function openOnboardingFromSettings(): void {
+  settingsVisible.value = false
+  onboardingVisible.value = true
+}
+
+async function maybeShowOnboarding(): Promise<void> {
+  if (!appInitialized.value) return
+  if (!onboardingVersion.value) {
+    onboardingVersion.value = await window.mdpad.app.getVersion()
+  }
+  if (settings.value.onboardingSeenVersion !== onboardingVersion.value) {
+    onboardingVisible.value = true
+  }
+}
+
+watch(onboardingVisible, (visible) => {
+  if (visible || !onboardingVersion.value) return
+  if (settings.value.onboardingSeenVersion === onboardingVersion.value) return
+  void updateSettings({ onboardingSeenVersion: onboardingVersion.value })
+})
 
 async function handleClearHistory(): Promise<void> {
   try {
-    await ElMessageBox.confirm('确定清空全部历史记录吗？固定项也会一并清除。', '清空历史记录', {
-      confirmButtonText: '清空',
-      cancelButtonText: '取消',
-      type: 'warning'
-    })
+    await ElMessageBox.confirm(
+      '确定清空全部历史记录吗？固定项也会一并清除。\n只清除打开记录，不删除磁盘文件，也不会改变分类归属。',
+      '清空历史记录',
+      { confirmButtonText: '清空', cancelButtonText: '取消', type: 'warning' }
+    )
   } catch {
     return
   }
@@ -736,12 +956,68 @@ async function handleClearHistory(): Promise<void> {
 
 /* ---------- 全局快捷键 ---------- */
 
+/** 窗口标题跟随当前文件与未保存状态，任务栏 / Alt+Tab 里也能分辨 */
+watch(
+  () => [activeTab.value?.fileName, activeTab.value?.isModified] as const,
+  ([name, dirty]) => {
+    document.title = name ? `${dirty ? '● ' : ''}${name} — MdPad` : 'MdPad'
+  },
+  { immediate: true }
+)
+
+/** 短暂的即时反馈（字号缩放等），1.8s 后自动清除，不常驻状态栏 */
+const flashHint = ref('')
+let flashHintTimer: ReturnType<typeof setTimeout> | null = null
+
+function flashHintText(text: string): void {
+  flashHint.value = text
+  if (flashHintTimer) clearTimeout(flashHintTimer)
+  flashHintTimer = setTimeout(() => {
+    flashHint.value = ''
+    flashHintTimer = null
+  }, 1800)
+}
+
+/** Ctrl+= / Ctrl+- / Ctrl+0：字号缩放，范围与设置面板滑杆一致 */
+function adjustFontSize(delta: number): void {
+  const next = Math.min(28, Math.max(10, settings.value.fontSize + delta))
+  if (next === settings.value.fontSize) return
+  void updateSettings({ fontSize: next })
+  flashHintText(`字号 ${next} px`)
+}
+
+function resetFontSize(): void {
+  void updateSettings({ fontSize: DEFAULT_SETTINGS.fontSize })
+  flashHintText(`字号已重置为 ${DEFAULT_SETTINGS.fontSize} px`)
+}
+
 function jumpToTab(index: number): void {
   const tab = tabs.value[index]
   if (tab) activeTabId.value = tab.id
 }
 
+/** 弹窗 / 确认框 / 开屏动画打开时，文档级快捷键必须让位，
+ *  否则在设置里按 Ctrl+S 会保存背后的文档、Alt+数字会切走标签。 */
+function isOverlayBlockingShortcuts(): boolean {
+  if (
+    startupVisible.value ||
+    settingsVisible.value ||
+    shortcutsVisible.value ||
+    guideVisible.value ||
+    onboardingVisible.value ||
+    featureGuideVisible.value ||
+    addCategoryDialogVisible.value
+  ) {
+    return true
+  }
+  // ElMessageBox 与组件内部弹窗不在上面的 ref 里：检测仍然可见的遮罩层
+  return Array.from(document.querySelectorAll<HTMLElement>('.el-overlay')).some(
+    (el) => el.style.display !== 'none' && el.getClientRects().length > 0
+  )
+}
+
 function handleGlobalKeydown(e: KeyboardEvent): void {
+  if (isOverlayBlockingShortcuts()) return
   const ctrl = e.ctrlKey || e.metaKey
 
   // F1：快捷键列表
@@ -762,6 +1038,13 @@ function handleGlobalKeydown(e: KeyboardEvent): void {
     jumpToTab(Number(e.key) - 1)
     return
   }
+  // Alt + ←/→：移动当前标签。焦点在标签上时由 TabBar 处理并阻止冒泡，
+  // 这里兜底编辑器 / 预览聚焦的场景，与快捷键表承诺一致。
+  if (e.altKey && !ctrl && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+    e.preventDefault()
+    if (activeTab.value) moveTabByOffset(activeTab.value.id, e.key === 'ArrowLeft' ? -1 : 1)
+    return
+  }
   if (!ctrl) return
 
   if (e.key === 'n') { e.preventDefault(); handleNewFile() }
@@ -776,6 +1059,9 @@ function handleGlobalKeydown(e: KeyboardEvent): void {
   else if (e.key === '3') { e.preventDefault(); if (activeTab.value) setTabViewMode(activeTab.value.id, 'split') }
   else if (e.key === '\\') { e.preventDefault(); void toggleSidebar() }
   else if (e.key === ',') { e.preventDefault(); settingsVisible.value = true }
+  else if (e.key === '=' || e.key === '+') { e.preventDefault(); adjustFontSize(1) }
+  else if (e.key === '-') { e.preventDefault(); adjustFontSize(-1) }
+  else if (e.key === '0') { e.preventDefault(); resetFontSize() }
 }
 
 /** 关闭所有标签前确认未保存内容 */
@@ -855,7 +1141,9 @@ function dirOf(filePath: string): string {
     </Transition>
     <TitleBar
       :sidebar-visible="sidebarVisible"
+      :floating-panel-open="floatingPanelOpen"
       @toggle-sidebar="toggleSidebar()"
+      @toggle-floating-panel="toggleFloatingPanel()"
       @new-file="handleNewFile"
       @open-file="handleOpenFile"
       @save-as="handleSaveAs"
@@ -866,6 +1154,8 @@ function dirOf(filePath: string): string {
       @open-settings="settingsVisible = true"
       @open-shortcuts="shortcutsVisible = true"
       @open-guide="guideVisible = true"
+      @open-feature-guide="featureGuideVisible = true"
+      @open-onboarding="onboardingVisible = true"
     />
     <TabBar
       @close-tab="handleCloseTab"
@@ -873,13 +1163,39 @@ function dirOf(filePath: string): string {
       @close-all="handleTabBarCloseAll"
       @new-tab="handleNewFile"
       @add-to-category="openAddCategoryDialog"
+      @rename-file="handleRenameFile"
       @save="handleSave"
     />
     <div v-if="appInitialized" class="app-body">
       <Transition name="sidebar-slide">
-        <Sidebar v-if="sidebarVisible" @add-to-category="openAddCategoryForPath" />
+        <Sidebar
+          v-if="sidebarVisible"
+          @add-to-category="openAddCategoryForPath"
+          @rename-file="handleRenameFile"
+          @create-project="handleCreateProjectFromCategory"
+        />
       </Transition>
-      <div class="editor-area">
+      <div class="workspace-shell">
+        <FloatingPanel
+          v-for="(panel, index) in dockedTopPanels"
+          :key="panel.id"
+          :panel="panel"
+          :stack-index="index"
+          @update="(patch) => updateFloatingPanel(panel.id, patch)"
+          @close="closeFloatingPanel(panel.id)"
+          @focus="focusFloatingPanel(panel.id)"
+        />
+        <div class="workspace-row">
+          <FloatingPanel
+            v-for="(panel, index) in dockedLeftPanels"
+            :key="panel.id"
+            :panel="panel"
+            :stack-index="index"
+            @update="(patch) => updateFloatingPanel(panel.id, patch)"
+            @close="closeFloatingPanel(panel.id)"
+            @focus="focusFloatingPanel(panel.id)"
+          />
+          <div class="editor-area">
         <template v-if="activeTab">
           <EditorPane
             v-if="activeTab.viewMode === 'edit'"
@@ -891,6 +1207,7 @@ function dirOf(filePath: string): string {
             :content="activeTab.content"
             :file-category="activeTab.fileCategory"
             :file-path="activeTab.filePath"
+            @update-content="(content: string) => updateTabContent(activeTab!.id, content)"
           />
           <SplitView
             v-else-if="activeTab.viewMode === 'split'"
@@ -920,7 +1237,12 @@ function dirOf(filePath: string): string {
               :key="entry.filePath"
               class="empty-recent-item"
               :title="entry.filePath"
+              role="button"
+              tabindex="0"
+              :aria-label="`打开 ${entry.fileName}`"
               @click="openFileInTab(entry.filePath)"
+              @keydown.enter.prevent="openFileInTab(entry.filePath)"
+              @keydown.space.prevent="openFileInTab(entry.filePath)"
             >
               <TypeBadge :category="entry.fileCategory" :size="12" />
               <span class="r-name">{{ entry.fileName }}</span>
@@ -933,13 +1255,33 @@ function dirOf(filePath: string): string {
             <span>F1 查看全部快捷键 · 拖放文件打开 · Markdown 中粘贴截图自动内嵌（Base64，单文件可携带）</span>
           </p>
         </div>
+          </div>
+          <FloatingPanel
+            v-for="(panel, index) in dockedRightPanels"
+            :key="panel.id"
+            :panel="panel"
+            :stack-index="index"
+            @update="(patch) => updateFloatingPanel(panel.id, patch)"
+            @close="closeFloatingPanel(panel.id)"
+            @focus="focusFloatingPanel(panel.id)"
+          />
+        </div>
+        <FloatingPanel
+          v-for="(panel, index) in dockedBottomPanels"
+          :key="panel.id"
+          :panel="panel"
+          :stack-index="index"
+          @update="(patch) => updateFloatingPanel(panel.id, patch)"
+          @close="closeFloatingPanel(panel.id)"
+          @focus="focusFloatingPanel(panel.id)"
+        />
       </div>
     </div>
     <div v-else class="app-loading">
       <AppIcon name="markdown" :size="28" :stroke-width="1.3" />
       <span>正在恢复工作区…</span>
     </div>
-    <StatusBar :save-hint="saveHint" />
+    <StatusBar :save-hint="saveHint" :flash-hint="flashHint" />
 
     <!-- 拖放提示 -->
     <div v-if="isDragging" class="drop-overlay">
@@ -952,19 +1294,52 @@ function dirOf(filePath: string): string {
     <!-- 添加到分类 -->
     <el-dialog
       v-model="addCategoryDialogVisible"
-      title="添加到分类"
-      width="400px"
+      title="加入分类"
+      width="440px"
       :close-on-click-modal="false"
     >
       <p class="dialog-file-name" v-if="addCategoryTarget">{{ addCategoryTarget.fileName }}</p>
       <p class="dialog-file-path" v-if="addCategoryTarget">{{ addCategoryTarget.filePath }}</p>
-      <el-select v-model="addCategorySelectedId" placeholder="选择目标分类" style="width: 100%">
-        <el-option v-for="cat in flatCategories" :key="cat.id" :label="cat.label" :value="cat.id" />
-      </el-select>
-      <p v-if="flatCategories.length === 0" class="dialog-empty">
-        还没有分类，请先在侧边栏「分类管理」中创建。
+
+      <template v-if="flatCategories.length > 0">
+        <el-input
+          v-model="addCategorySearch"
+          class="add-category-search"
+          placeholder="搜索分类名称或上级分类"
+          clearable
+        />
+        <div v-if="filteredAddCategories.length > 0" class="add-category-list" role="listbox">
+          <button
+            v-for="cat in filteredAddCategories"
+            :key="cat.id"
+            type="button"
+            class="add-category-item"
+            :class="{ selected: addCategorySelectedId === cat.id }"
+            @click="addCategorySelectedId = cat.id"
+          >
+            <span class="add-category-icon">
+              <AppIcon name="folder" :size="14" />
+            </span>
+            <span class="add-category-copy">
+              <span class="add-category-name">{{ cat.node.name }}</span>
+              <span v-if="cat.parentLabel" class="add-category-parent">{{ cat.parentLabel }}</span>
+            </span>
+            <AppIcon
+              v-if="addCategorySelectedId === cat.id"
+              name="check"
+              :size="14"
+              class="add-category-check"
+            />
+          </button>
+        </div>
+        <p v-else class="dialog-empty">没有匹配的分类，换个关键词试试。</p>
+        <p class="dialog-empty">分类只保存路径引用，不会移动或修改文件本身。</p>
+      </template>
+
+      <p v-else class="dialog-empty">
+        还没有分类。先创建一个顶级分类，再把它加入分类。
       </p>
-      <p v-else class="dialog-empty">分类只保存路径引用，不会移动或修改文件本身。</p>
+
       <template #footer>
         <el-button
           v-if="flatCategories.length === 0"
@@ -974,7 +1349,7 @@ function dirOf(filePath: string): string {
         </el-button>
         <el-button @click="addCategoryDialogVisible = false">取消</el-button>
         <el-button type="primary" :disabled="!addCategorySelectedId" @click="confirmAddToCategory">
-          添加
+          加入
         </el-button>
       </template>
     </el-dialog>
@@ -984,9 +1359,26 @@ function dirOf(filePath: string): string {
       v-model="settingsVisible"
       @clear-history="handleClearHistory"
       @preview-startup="openStartupPreview"
+      @open-onboarding="openOnboardingFromSettings"
+      @open-guide="openFeatureGuideFromSettings"
+      @open-syntax="openSyntaxGuideFromSettings"
     />
     <ShortcutsDialog v-model="shortcutsVisible" />
     <MarkdownGuideDialog v-model="guideVisible" />
+    <FeatureGuideDialog v-model="featureGuideVisible" />
+    <OnboardingDialog v-model="onboardingVisible" :version="onboardingVersion" />
+
+    <!-- 窗口内悬浮组件：始终是 MdPad 窗口内的一层，不创建独立窗口 -->
+    <FloatingPanel
+      v-for="(panel, index) in floatingPanelsOpen"
+      :key="panel.id"
+      :panel="panel"
+      :stack-index="index"
+      @update="(patch) => updateFloatingPanel(panel.id, patch)"
+      @close="closeFloatingPanel(panel.id)"
+      @focus="focusFloatingPanel(panel.id)"
+    />
+
     <StartupPreview
       v-if="startupPreviewVariant"
       :variant="startupPreviewVariant"
@@ -998,7 +1390,15 @@ function dirOf(filePath: string): string {
 <style>
 /* 全局样式重置 */
 * { margin: 0; padding: 0; box-sizing: border-box; }
-html, body, #app { height: 100%; width: 100%; overflow: hidden; font-family: 'Segoe UI', 'Microsoft YaHei', sans-serif; }
+html, body, #app {
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
+  font-family: 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
 </style>
 
 <style scoped>
@@ -1021,6 +1421,83 @@ html, body, #app { height: 100%; width: 100%; overflow: hidden; font-family: 'Se
   font-size: 12px;
   color: var(--el-text-color-placeholder);
   line-height: 1.5;
+}
+
+.add-category-search {
+  margin-bottom: 8px;
+}
+
+.add-category-list {
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 2px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 6px;
+  background: var(--el-fill-color-blank);
+}
+
+.add-category-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 42px;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--el-text-color-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.add-category-item:hover {
+  background: var(--el-fill-color-light);
+}
+
+.add-category-item.selected {
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
+}
+
+.add-category-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  color: var(--el-text-color-secondary);
+}
+
+.add-category-copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  gap: 1px;
+}
+
+.add-category-name {
+  font-size: 13px;
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.add-category-parent {
+  font-size: 10.5px;
+  color: var(--el-text-color-placeholder);
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.add-category-check {
+  flex-shrink: 0;
+  color: var(--el-color-primary);
 }
 
 .empty-hint-line {

@@ -5,7 +5,58 @@
 ; 直接写 Function .onInit 或裸 Section 会导致 NSIS 编译失败或时序错误
 ; （裸 Section 会在文件解包之前执行，$INSTDIR\MdPad.exe 尚不存在）。
 
+; 升级前先备份桌面快捷方式。
+; 旧版安装器的卸载器会在升级时删除 $DESKTOP\MdPad.lnk；新版安装器如果只判断
+; “已有应用数据”就跳过创建，用户的快捷方式就会被永久删掉。这里在 .onInit
+; 阶段先复制一份到临时目录，customInstall 里再恢复，避免升级丢快捷方式。
+!macro customInit
+  Delete "$TEMP\MdPad-desktop-shortcut.lnk.backup"
+  IfFileExists "$DESKTOP\MdPad.lnk" mdpad_backup_desktop_shortcut mdpad_no_desktop_shortcut
+  mdpad_backup_desktop_shortcut:
+    CopyFiles /SILENT "$DESKTOP\MdPad.lnk" "$TEMP\MdPad-desktop-shortcut.lnk.backup"
+  mdpad_no_desktop_shortcut:
+!macroend
+
+; 完成页“运行 MdPad”：用隐藏的 nsExec 调用 cmd /c start，
+; 既不让 cmd 控制台窗口闪出，也不等待 Electron 首帧或 Defender 扫描。
+; 默认勾选状态保持不变；用户取消勾选时不会启动。
+!macro customFinishPage
+  Function StartApp
+    ${if} ${isUpdated}
+      StrCpy $1 "--updated"
+    ${else}
+      StrCpy $1 ""
+    ${endif}
+    nsExec::Exec '"$SYSDIR\cmd.exe" /c start "" /b "$launchLink" $1'
+    Pop $0
+  FunctionEnd
+
+  !define MUI_FINISHPAGE_RUN
+  !define MUI_FINISHPAGE_RUN_FUNCTION "StartApp"
+  !insertmacro MUI_PAGE_FINISH
+!macroend
+
 !macro customInstall
+  ; ---------- 0. 桌面快捷方式：保留用户现状，仅首次安装创建 ----------
+  ; 先把升级前备份的桌面快捷方式放回去；旧卸载器已经删掉的，在这里恢复。
+  IfFileExists "$TEMP\MdPad-desktop-shortcut.lnk.backup" 0 mdpad_no_desktop_restore
+    CopyFiles /SILENT "$TEMP\MdPad-desktop-shortcut.lnk.backup" "$DESKTOP\MdPad.lnk"
+    Delete "$TEMP\MdPad-desktop-shortcut.lnk.backup"
+  mdpad_no_desktop_restore:
+
+  ; 桌面已有同名快捷方式、settings.json、应用数据目录或标记文件存在，
+  ; 都视为已有安装/已创建过，只保留现状，不再重建。
+  IfFileExists "$DESKTOP\MdPad.lnk" mdpad_skip_desktop_shortcut
+  IfFileExists "$APPDATA\MdPad\*.*" mdpad_skip_desktop_shortcut
+  IfFileExists "$APPDATA\MdPad\settings.json" mdpad_skip_desktop_shortcut
+  IfFileExists "$APPDATA\MdPad\.desktop-shortcut-created" mdpad_skip_desktop_shortcut
+    CreateShortCut "$DESKTOP\MdPad.lnk" "$INSTDIR\MdPad.exe" "" "$INSTDIR\MdPad.exe" 0
+    CreateDirectory "$APPDATA\MdPad"
+    FileOpen $0 "$APPDATA\MdPad\.desktop-shortcut-created" w
+    FileWrite $0 "created"
+    FileClose $0
+  mdpad_skip_desktop_shortcut:
+
   ; ---------- 1. 注册 ProgId 与 Applications，进入所有文件的"打开方式" ----------
   WriteRegStr HKCR "MdPad.md" "" "Markdown 文件"
   WriteRegStr HKCR "MdPad.md\DefaultIcon" "" "$INSTDIR\MdPad.exe,0"

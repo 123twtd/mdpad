@@ -4,14 +4,19 @@ import { registerIpc } from './ipc'
 import { initHistoryStore } from './historyStore'
 import { initCategoryStore } from './categoryStore'
 import { initSettingsStore, getSettings, setSettings } from './settingsStore'
+import { initAgentBridge } from './agentBridge'
+import { initAgentStore } from './agentProjects'
+import { resolveIconPath } from './appIcon'
 import fs from 'node:fs'
 
 /**
  * MdPad 应用入口
  * 数据目录: %APPDATA%/MdPad
+ * 自动化测试 / 便携使用可用 MDPAD_USER_DATA 覆盖数据目录（不影响单实例锁的隔离）。
  */
-
-const userDataDir = path.join(app.getPath('appData'), 'MdPad')
+const userDataDir = process.env.MDPAD_USER_DATA
+  ? path.resolve(process.env.MDPAD_USER_DATA)
+  : path.join(app.getPath('appData'), 'MdPad')
 app.setPath('userData', userDataDir)
 
 // 确保数据目录存在
@@ -23,6 +28,9 @@ if (!fs.existsSync(userDataDir)) {
 initSettingsStore(userDataDir)
 initHistoryStore(userDataDir)
 initCategoryStore(userDataDir)
+initAgentBridge(userDataDir)
+// 项目、对话与默认工作区落在应用数据目录，跟内核数据目录/工作区设置解耦
+initAgentStore(path.join(userDataDir, 'agent-workspace'))
 
 let mainWindow: BrowserWindow | null = null
 
@@ -137,9 +145,27 @@ function setupContentSecurityPolicy(): void {
 function createWindow(): void {
   const settings = getSettings()
   const { windowBounds, maximized } = settings
+  const darkBackgrounds = {
+    mist: '#0e1416',
+    graphite: '#0c0c0d',
+    midnight: '#0a1020',
+    warm: '#12100e',
+    void: '#08090a',
+    starship: '#050a18',
+    gothic: '#0a0908',
+    synth: '#0b0813',
+    cyber: '#04110f',
+    terminal: '#061006',
+    'minimal-void': '#f7f7f8',
+    'cream-soft': '#ece7e0',
+    editorial: '#fdfdfb',
+    newsprint: '#f2eee2',
+    blueprint: '#eef4f8',
+    'ink-wash': '#f6f2ea'
+  }
   const initialBackground =
     settings.theme === 'dark' || (settings.theme === 'system' && nativeTheme.shouldUseDarkColors)
-      ? '#111719'
+      ? darkBackgrounds[settings.darkPalette] ?? darkBackgrounds.mist
       : '#f5f7fa'
 
   mainWindow = new BrowserWindow({
@@ -157,7 +183,7 @@ function createWindow(): void {
     ...(process.platform === 'darwin' ? { titleBarStyle: 'hidden' as const } : {}),
     autoHideMenuBar: true,
     backgroundColor: initialBackground,
-    icon: path.join(__dirname, '../../resources/icon.ico'),
+    icon: resolveIconPath(settings.appIcon) ?? path.join(__dirname, '../../resources/icon.ico'),
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
       contextIsolation: true,

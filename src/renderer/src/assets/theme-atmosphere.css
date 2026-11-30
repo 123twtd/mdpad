@@ -1,0 +1,569 @@
+/* ============================================================
+   主题材质层
+   这里不是换色：每套主题都带自己的背景纹路、边缘雕琢与悬停反馈。
+   纹路统一控制在低透明度，只负责“看得出是另一套界面”，不抢正文。
+   ============================================================ */
+
+/* ---------- 极简黑白：点阵纸 + 单一发丝线 ---------- */
+html.dark[data-dark-palette='void'] .editor-pane,
+html.dark[data-dark-palette='void'] .preview-pane,
+html.dark[data-dark-palette='void'] .sidebar,
+html.dark[data-dark-palette='void'] .empty-state {
+  background-image:
+    radial-gradient(circle, rgba(230, 232, 235, 0.10) 0 0.9px, transparent 1px),
+    linear-gradient(90deg, transparent 0 calc(100% - 1px), rgba(230, 232, 235, 0.05) calc(100% - 1px));
+  background-size: 22px 22px, 100% 100%;
+}
+html.dark[data-dark-palette='void'] .title-bar {
+  border-bottom: 2px solid var(--md-border);
+}
+html.dark[data-dark-palette='void'] .empty-logo {
+  border-radius: 50%;
+  border-width: 2px;
+}
+html.dark[data-dark-palette='void'] .cat-file:hover,
+html.dark[data-dark-palette='void'] .history-item:hover {
+  background: rgba(230, 232, 235, 0.07);
+  box-shadow: inset 2px 0 0 var(--el-color-primary);
+}
+
+/* ---------- 星舰指挥舱：HUD 网格 + 扫描线 + 四角括号 ---------- */
+html.dark[data-dark-palette='starship'] .editor-pane,
+html.dark[data-dark-palette='starship'] .preview-pane,
+html.dark[data-dark-palette='starship'] .sidebar,
+html.dark[data-dark-palette='starship'] .empty-state {
+  background-image:
+    linear-gradient(rgba(126, 200, 255, 0.075) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(126, 200, 255, 0.075) 1px, transparent 1px),
+    linear-gradient(rgba(126, 200, 255, 0.025) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(126, 200, 255, 0.025) 1px, transparent 1px),
+    repeating-linear-gradient(0deg, rgba(5, 10, 24, 0.22) 0 1px, transparent 1px 4px),
+    radial-gradient(ellipse at 50% -10%, rgba(126, 200, 255, 0.16), transparent 55%);
+  background-size: 128px 128px, 128px 128px, 32px 32px, 32px 32px, 100% 4px, 100% 100%;
+}
+html.dark[data-dark-palette='starship'] .sidebar {
+  box-shadow: inset -1px 0 0 rgba(126, 200, 255, 0.22), inset 0 0 40px rgba(126, 200, 255, 0.04);
+}
+html.dark[data-dark-palette='starship'] .title-bar {
+  border-bottom-color: rgba(126, 200, 255, 0.32);
+  box-shadow: inset 0 -2px 0 rgba(126, 200, 255, 0.10);
+}
+html.dark[data-dark-palette='starship'] .empty-logo {
+  border-radius: 50%;
+  box-shadow: 0 0 0 6px rgba(126, 200, 255, 0.05), 0 0 28px rgba(126, 200, 255, 0.22);
+  animation: md-hud-pulse 4.6s ease-in-out infinite;
+}
+html.dark[data-dark-palette='starship'] .cat-file:hover,
+html.dark[data-dark-palette='starship'] .history-item:hover {
+  background: rgba(126, 200, 255, 0.08);
+  box-shadow: inset 0 0 0 1px rgba(126, 200, 255, 0.22), 0 0 18px rgba(126, 200, 255, 0.08);
+}
+html.dark[data-dark-palette='starship'] .el-button--primary {
+  box-shadow: 0 0 18px rgba(126, 200, 255, 0.18);
+}
+
+/* ---------- 哥特黑金：羊皮书页 + 金色双线 + 书脊 ---------- */
+html.dark[data-dark-palette='gothic'] .editor-pane,
+html.dark[data-dark-palette='gothic'] .preview-pane,
+html.dark[data-dark-palette='gothic'] .sidebar,
+html.dark[data-dark-palette='gothic'] .empty-state {
+  background-image:
+    repeating-linear-gradient(92deg, rgba(176, 141, 79, 0.035) 0 1px, transparent 1px 5px),
+    repeating-linear-gradient(2deg, rgba(255, 255, 255, 0.018) 0 1px, transparent 1px 7px),
+    radial-gradient(ellipse at 50% 0%, rgba(176, 141, 79, 0.10), transparent 58%),
+    radial-gradient(ellipse at 50% 120%, rgba(0, 0, 0, 0.55), transparent 65%);
+  background-size: auto, auto, 100% 100%, 100% 100%;
+}
+html.dark[data-dark-palette='gothic'] .title-bar {
+  border-bottom: 3px double rgba(176, 141, 79, 0.48);
+}
+html.dark[data-dark-palette='gothic'] .sidebar {
+  box-shadow: inset -6px 0 0 rgba(176, 141, 79, 0.05), inset -7px 0 0 rgba(0, 0, 0, 0.5);
+}
+html.dark[data-dark-palette='gothic'] .empty-logo {
+  border-radius: 50%;
+  border: 1px solid rgba(176, 141, 79, 0.55);
+  box-shadow: 0 0 0 4px rgba(176, 141, 79, 0.08), inset 0 0 18px rgba(168, 50, 50, 0.18);
+}
+html.dark[data-dark-palette='gothic'] .cat-file:hover,
+html.dark[data-dark-palette='gothic'] .history-item:hover {
+  background: rgba(176, 141, 79, 0.07);
+  box-shadow: inset 3px 0 0 rgba(176, 141, 79, 0.7);
+}
+
+/* ---------- 霓虹午夜：透视霓虹网格 + 双色辉光 ---------- */
+html.dark[data-dark-palette='synth'] .editor-pane,
+html.dark[data-dark-palette='synth'] .preview-pane,
+html.dark[data-dark-palette='synth'] .sidebar,
+html.dark[data-dark-palette='synth'] .empty-state {
+  background-image:
+    linear-gradient(rgba(200, 107, 255, 0.10) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(90, 255, 208, 0.075) 1px, transparent 1px),
+    radial-gradient(circle at 12% 0%, rgba(200, 107, 255, 0.24), transparent 34%),
+    radial-gradient(circle at 96% 8%, rgba(90, 255, 208, 0.13), transparent 30%),
+    linear-gradient(180deg, rgba(13, 7, 22, 0.7), rgba(13, 7, 22, 0.2));
+  background-size: 48px 48px, 48px 48px, 100% 100%, 100% 100%, 100% 100%;
+}
+html.dark[data-dark-palette='synth'] .title-bar {
+  border-bottom-color: rgba(200, 107, 255, 0.36);
+  box-shadow: inset 0 -1px 0 rgba(90, 255, 208, 0.24);
+}
+html.dark[data-dark-palette='synth'] .sidebar {
+  box-shadow: inset -1px 0 0 rgba(200, 107, 255, 0.26);
+}
+html.dark[data-dark-palette='synth'] .empty-logo {
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(200, 107, 255, 0.22), rgba(90, 255, 208, 0.05));
+  box-shadow: 0 0 0 1px rgba(200, 107, 255, 0.5), 0 0 34px rgba(200, 107, 255, 0.25);
+}
+html.dark[data-dark-palette='synth'] .cat-file:hover,
+html.dark[data-dark-palette='synth'] .history-item:hover {
+  background: linear-gradient(90deg, rgba(200, 107, 255, 0.14), rgba(90, 255, 208, 0.05));
+  box-shadow: inset 2px 0 0 #c86bff, 0 0 20px rgba(200, 107, 255, 0.12);
+}
+
+/* ---------- 赛博冲刺：斜向警示纹 + 电路点阵 + 切角 ---------- */
+html.dark[data-dark-palette='cyber'] .editor-pane,
+html.dark[data-dark-palette='cyber'] .preview-pane,
+html.dark[data-dark-palette='cyber'] .sidebar,
+html.dark[data-dark-palette='cyber'] .empty-state {
+  background-image:
+    repeating-linear-gradient(135deg, rgba(0, 229, 255, 0.055) 0 1px, transparent 1px 12px),
+    radial-gradient(circle, rgba(255, 230, 0, 0.13) 0 1px, transparent 1.4px),
+    radial-gradient(ellipse at 88% 12%, rgba(0, 229, 255, 0.14), transparent 38%);
+  background-size: auto, 26px 26px, 100% 100%;
+}
+html.dark[data-dark-palette='cyber'] .title-bar {
+  border-bottom: 1px solid rgba(0, 229, 255, 0.4);
+  box-shadow: inset 0 -3px 0 rgba(255, 230, 0, 0.15);
+}
+html.dark[data-dark-palette='cyber'] .sidebar {
+  clip-path: polygon(0 0, 100% 0, 100% calc(100% - 22px), calc(100% - 22px) 100%, 0 100%);
+  box-shadow: inset -2px 0 0 rgba(0, 229, 255, 0.22);
+}
+html.dark[data-dark-palette='cyber'] .empty-logo {
+  border-radius: 2px;
+  clip-path: polygon(0 0, calc(100% - 12px) 0, 100% 12px, 100% 100%, 12px 100%, 0 calc(100% - 12px));
+  box-shadow: 4px 4px 0 rgba(255, 230, 0, 0.16), 0 0 20px rgba(0, 229, 255, 0.18);
+}
+html.dark[data-dark-palette='cyber'] .cat-file:hover,
+html.dark[data-dark-palette='cyber'] .history-item:hover {
+  background: rgba(0, 229, 255, 0.07);
+  box-shadow: inset 3px 0 0 #ffe600, 0 0 16px rgba(0, 229, 255, 0.12);
+}
+
+/* ---------- 复古终端：CRT 扫描线 + 磷光 + 闪烁光标 ---------- */
+html.dark[data-dark-palette='terminal'] .editor-pane,
+html.dark[data-dark-palette='terminal'] .preview-pane,
+html.dark[data-dark-palette='terminal'] .sidebar,
+html.dark[data-dark-palette='terminal'] .empty-state {
+  background-image:
+    repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.32) 0 1px, transparent 1px 3px),
+    radial-gradient(ellipse at 50% 50%, transparent 46%, rgba(0, 0, 0, 0.48) 100%),
+    radial-gradient(ellipse at 50% 0%, rgba(51, 255, 102, 0.08), transparent 42%);
+  background-size: 100% 3px, 100% 100%, 100% 100%;
+}
+html.dark[data-dark-palette='terminal'] .title-bar {
+  border-bottom: 1px dashed rgba(51, 255, 102, 0.36);
+  box-shadow: inset 0 -1px 0 rgba(51, 255, 102, 0.12);
+}
+html.dark[data-dark-palette='terminal'] .sidebar {
+  box-shadow: inset -1px 0 0 rgba(51, 255, 102, 0.18);
+}
+html.dark[data-dark-palette='terminal'] .empty-logo {
+  border-radius: 0;
+  border: 1px dashed rgba(51, 255, 102, 0.5);
+  color: #33ff66;
+  text-shadow: 0 0 12px rgba(51, 255, 102, 0.35);
+}
+html.dark[data-dark-palette='terminal'] .empty-logo::after {
+  content: '_';
+  position: absolute;
+  right: 8px;
+  bottom: 3px;
+  font-size: 12px;
+  animation: md-terminal-caret 1.1s steps(2) infinite;
+}
+html.dark[data-dark-palette='terminal'] .cat-file:hover,
+html.dark[data-dark-palette='terminal'] .history-item:hover {
+  background: rgba(51, 255, 102, 0.07);
+  box-shadow: inset 3px 0 0 rgba(51, 255, 102, 0.7), 0 0 14px rgba(51, 255, 102, 0.06);
+}
+
+/* ---------- 雾青玻璃：雾面渐变 + 柔光 + 浮起 ---------- */
+html.dark[data-dark-palette='mist'] .editor-pane,
+html.dark[data-dark-palette='mist'] .preview-pane,
+html.dark[data-dark-palette='mist'] .sidebar,
+html.dark[data-dark-palette='mist'] .empty-state {
+  background-image:
+    radial-gradient(ellipse at 12% 6%, rgba(96, 190, 176, 0.16), transparent 44%),
+    radial-gradient(ellipse at 88% 18%, rgba(90, 150, 210, 0.10), transparent 38%),
+    radial-gradient(ellipse at 55% 110%, rgba(96, 190, 176, 0.08), transparent 50%),
+    repeating-linear-gradient(115deg, rgba(255, 255, 255, 0.018) 0 1px, transparent 1px 6px);
+  background-size: 100% 100%, 100% 100%, 100% 100%, auto;
+}
+html.dark[data-dark-palette='mist'] .title-bar {
+  border-bottom-color: rgba(96, 190, 176, 0.20);
+  backdrop-filter: blur(10px);
+}
+html.dark[data-dark-palette='mist'] .sidebar {
+  box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.06);
+}
+html.dark[data-dark-palette='mist'] .empty-logo {
+  border-radius: 18px;
+  background: linear-gradient(145deg, rgba(96, 190, 176, 0.18), rgba(255, 255, 255, 0.03));
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+html.dark[data-dark-palette='mist'] .cat-file:hover,
+html.dark[data-dark-palette='mist'] .history-item:hover {
+  background: rgba(96, 190, 176, 0.09);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+}
+
+/* ---------- 石墨制图：工程网格 + 标尺刻度 ---------- */
+html.dark[data-dark-palette='graphite'] .editor-pane,
+html.dark[data-dark-palette='graphite'] .preview-pane,
+html.dark[data-dark-palette='graphite'] .sidebar,
+html.dark[data-dark-palette='graphite'] .empty-state {
+  background-image:
+    linear-gradient(rgba(122, 162, 200, 0.14) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(122, 162, 200, 0.14) 1px, transparent 1px),
+    linear-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+  background-size: 96px 96px, 96px 96px, 16px 16px, 16px 16px;
+}
+html.dark[data-dark-palette='graphite'] .title-bar {
+  border-bottom: 1px solid rgba(122, 162, 200, 0.28);
+  box-shadow: inset 0 -3px 0 rgba(255, 255, 255, 0.03);
+}
+html.dark[data-dark-palette='graphite'] .sidebar {
+  box-shadow: inset -1px 0 0 rgba(122, 162, 200, 0.28);
+}
+html.dark[data-dark-palette='graphite'] .empty-logo {
+  border-radius: 2px;
+  border: 1px solid rgba(122, 162, 200, 0.38);
+  box-shadow: 4px 4px 0 rgba(122, 162, 200, 0.08);
+}
+html.dark[data-dark-palette='graphite'] .cat-file:hover,
+html.dark[data-dark-palette='graphite'] .history-item:hover {
+  background: rgba(122, 162, 200, 0.08);
+  box-shadow: inset 2px 0 0 rgba(122, 162, 200, 0.6);
+}
+
+/* ---------- 午夜航图：星图 + 轨道环 + 星座点 ---------- */
+html.dark[data-dark-palette='midnight'] .editor-pane,
+html.dark[data-dark-palette='midnight'] .preview-pane,
+html.dark[data-dark-palette='midnight'] .sidebar,
+html.dark[data-dark-palette='midnight'] .empty-state {
+  background-image:
+    radial-gradient(circle at 18% 22%, rgba(234, 240, 255, 0.55) 0 0.8px, transparent 1.2px),
+    radial-gradient(circle at 72% 68%, rgba(140, 180, 255, 0.42) 0 1px, transparent 1.5px),
+    radial-gradient(circle at 42% 84%, rgba(255, 255, 255, 0.3) 0 0.7px, transparent 1.2px),
+    linear-gradient(rgba(92, 141, 246, 0.055) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(92, 141, 246, 0.04) 1px, transparent 1px),
+    radial-gradient(ellipse at 50% 0%, rgba(92, 141, 246, 0.16), transparent 55%);
+  background-size: 190px 190px, 290px 290px, 120px 120px, 64px 64px, 64px 64px, 100% 100%;
+}
+html.dark[data-dark-palette='midnight'] .title-bar {
+  border-bottom-color: rgba(92, 141, 246, 0.32);
+}
+html.dark[data-dark-palette='midnight'] .sidebar {
+  box-shadow: inset -1px 0 0 rgba(92, 141, 246, 0.22);
+}
+html.dark[data-dark-palette='midnight'] .empty-logo {
+  border-radius: 50%;
+  border: 1px solid rgba(92, 141, 246, 0.5);
+  box-shadow: 0 0 0 7px rgba(92, 141, 246, 0.05), 0 0 0 14px rgba(92, 141, 246, 0.025), 0 0 28px rgba(92, 141, 246, 0.22);
+}
+html.dark[data-dark-palette='midnight'] .cat-file:hover,
+html.dark[data-dark-palette='midnight'] .history-item:hover {
+  background: rgba(92, 141, 246, 0.08);
+  box-shadow: inset 2px 0 0 rgba(92, 141, 246, 0.65);
+}
+
+/* ---------- 暖砂手账：纸纤维 + 咖啡渍 + 手绘边 ---------- */
+html.dark[data-dark-palette='warm'] .editor-pane,
+html.dark[data-dark-palette='warm'] .preview-pane,
+html.dark[data-dark-palette='warm'] .sidebar,
+html.dark[data-dark-palette='warm'] .empty-state {
+  background-image:
+    repeating-linear-gradient(4deg, rgba(193, 138, 94, 0.035) 0 1px, transparent 1px 4px),
+    radial-gradient(ellipse at 12% 8%, rgba(193, 138, 94, 0.10), transparent 36%),
+    radial-gradient(circle at 86% 24%, rgba(193, 138, 94, 0.07) 0 18px, transparent 22px),
+    radial-gradient(ellipse at 50% 110%, rgba(0, 0, 0, 0.35), transparent 58%);
+  background-size: auto, 100% 100%, 100% 100%, 100% 100%;
+}
+html.dark[data-dark-palette='warm'] .title-bar {
+  border-bottom: 2px solid rgba(193, 138, 94, 0.26);
+}
+html.dark[data-dark-palette='warm'] .sidebar {
+  box-shadow: inset -1px 0 0 rgba(193, 138, 94, 0.18);
+}
+html.dark[data-dark-palette='warm'] .empty-logo {
+  border-radius: 16px;
+  border-color: rgba(193, 138, 94, 0.38);
+  box-shadow: 3px 3px 0 rgba(193, 138, 94, 0.10);
+}
+html.dark[data-dark-palette='warm'] .cat-file:hover,
+html.dark[data-dark-palette='warm'] .history-item:hover {
+  background: rgba(193, 138, 94, 0.08);
+  box-shadow: inset 2px 0 0 rgba(193, 138, 94, 0.62);
+}
+
+/* ---------- 交互：主题各自的悬停节奏 ---------- */
+html.dark .cat-file,
+html.dark .history-item {
+  transition: background 0.16s, box-shadow 0.16s, transform 0.16s;
+}
+html.dark[data-dark-palette='starship'] .cat-file:hover,
+html.dark[data-dark-palette='starship'] .history-item:hover {
+  transform: translateX(2px);
+}
+html.dark[data-dark-palette='cyber'] .cat-file:hover,
+html.dark[data-dark-palette='cyber'] .history-item:hover {
+  transform: translateX(3px) skewX(-1.2deg);
+}
+html.dark[data-dark-palette='terminal'] .cat-file:hover,
+html.dark[data-dark-palette='terminal'] .history-item:hover {
+  transform: translateX(2px);
+}
+html.dark[data-dark-palette='gothic'] .cat-file:hover,
+html.dark[data-dark-palette='gothic'] .history-item:hover {
+  transform: translateX(2px);
+}
+
+/* ---------- 设置页缩略卡：把材质也带进画廊 ---------- */
+.pv-line,
+.pv-editorial,
+.pv-soft,
+.pv-paper,
+.pv-news,
+.pv-blueprint,
+.pv-ink,
+.pv-hud,
+.pv-book,
+.pv-tiles,
+.pv-cut,
+.pv-console,
+.pv-glass,
+.pv-orbit {
+  background-repeat: repeat, no-repeat;
+}
+.pv-line {
+  background-image:
+    radial-gradient(circle, color-mix(in srgb, var(--tt-text) 14%, transparent) 0 0.6px, transparent 1px) !important;
+  background-size: 12px 12px !important;
+}
+.pv-paper {
+  background-image:
+    repeating-linear-gradient(0deg, rgba(193, 138, 94, 0.12) 0 1px, transparent 1px 6px),
+    radial-gradient(ellipse at 12% 10%, rgba(232, 180, 184, 0.28), transparent 52%) !important;
+  background-size: auto, 100% 100% !important;
+}
+.pv-news {
+  background-image:
+    repeating-linear-gradient(0deg, rgba(23, 20, 14, 0.10) 0 1px, transparent 1px 3px),
+    linear-gradient(90deg, transparent 49.7%, rgba(23, 20, 14, 0.18) 50%, transparent 50.3%) !important;
+  background-size: auto, 100% 100% !important;
+}
+.pv-blueprint {
+  background-image:
+    linear-gradient(rgba(31, 111, 178, 0.16) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(31, 111, 178, 0.16) 1px, transparent 1px) !important;
+  background-size: 12px 12px, 12px 12px !important;
+}
+.pv-ink {
+  background-image:
+    radial-gradient(ellipse at 18% 12%, rgba(43, 36, 24, 0.10), transparent 48%),
+    repeating-linear-gradient(3deg, rgba(43, 36, 24, 0.04) 0 1px, transparent 1px 5px) !important;
+  background-size: 100% 100%, auto !important;
+}
+.pv-hud {
+  background-image:
+    linear-gradient(rgba(126, 200, 255, 0.16) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(126, 200, 255, 0.16) 1px, transparent 1px),
+    repeating-linear-gradient(0deg, rgba(5, 10, 24, 0.22) 0 1px, transparent 1px 4px) !important;
+  background-size: 18px 18px, 18px 18px, 100% 4px !important;
+}
+.pv-book {
+  background-image:
+    repeating-linear-gradient(92deg, rgba(176, 141, 79, 0.08) 0 1px, transparent 1px 5px),
+    linear-gradient(90deg, transparent 0 5%, rgba(176, 141, 79, 0.22) 5% 5.5%, transparent 5.5%) !important;
+  background-size: auto, 100% 100% !important;
+}
+.pv-tiles {
+  background-image:
+    linear-gradient(rgba(200, 107, 255, 0.13) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(90, 255, 208, 0.10) 1px, transparent 1px),
+    radial-gradient(circle at 15% 0%, rgba(200, 107, 255, 0.35), transparent 42%) !important;
+  background-size: 15px 15px, 15px 15px, 100% 100% !important;
+}
+.pv-cut {
+  background-image:
+    repeating-linear-gradient(135deg, rgba(0, 229, 255, 0.12) 0 1px, transparent 1px 10px),
+    radial-gradient(circle at 90% 10%, rgba(0, 229, 255, 0.32), transparent 38%) !important;
+  background-size: auto, 100% 100% !important;
+}
+.pv-console {
+  background-image:
+    repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.30) 0 1px, transparent 1px 3px),
+    radial-gradient(ellipse at 50% 0%, rgba(51, 255, 102, 0.25), transparent 55%) !important;
+  background-size: 100% 3px, 100% 100% !important;
+}
+.pv-glass {
+  background-image:
+    radial-gradient(ellipse at 15% 0%, rgba(96, 190, 176, 0.28), transparent 45%),
+    radial-gradient(ellipse at 90% 30%, rgba(90, 150, 210, 0.22), transparent 40%) !important;
+  background-size: 100% 100% !important;
+}
+.pv-orbit {
+  background-image:
+    radial-gradient(circle at 20% 30%, rgba(234, 240, 255, 0.65) 0 0.8px, transparent 1.2px),
+    radial-gradient(circle at 76% 68%, rgba(140, 180, 255, 0.60) 0 1px, transparent 1.5px),
+    radial-gradient(ellipse at 50% 15%, rgba(92, 141, 246, 0.30), transparent 50%) !important;
+  background-size: 34px 34px, 52px 52px, 100% 100% !important;
+}
+.pv-soft {
+  background-image:
+    repeating-linear-gradient(4deg, rgba(193, 138, 94, 0.08) 0 1px, transparent 1px 5px),
+    radial-gradient(ellipse at 12% 8%, rgba(232, 180, 184, 0.30), transparent 50%) !important;
+  background-size: auto, 100% 100% !important;
+}
+
+/* ---------- 浅色：不是白底换色，纸/网格/报刊/宣纸各自有底纹 ---------- */
+html:not(.dark)[data-dark-palette='minimal-void'] .editor-pane,
+html:not(.dark)[data-dark-palette='minimal-void'] .preview-pane,
+html:not(.dark)[data-dark-palette='minimal-void'] .sidebar,
+html:not(.dark)[data-dark-palette='minimal-void'] .empty-state {
+  background-image:
+    radial-gradient(circle, rgba(28, 28, 34, 0.055) 0 0.7px, transparent 1px),
+    linear-gradient(90deg, transparent 0 calc(100% - 1px), rgba(28, 28, 34, 0.035) calc(100% - 1px));
+  background-size: 28px 28px, 100% 100%;
+}
+html:not(.dark)[data-dark-palette='minimal-void'] .title-bar {
+  border-bottom: 1px solid rgba(28, 28, 34, 0.16);
+}
+html:not(.dark)[data-dark-palette='minimal-void'] .cat-file:hover,
+html:not(.dark)[data-dark-palette='minimal-void'] .history-item:hover {
+  background: rgba(28, 28, 34, 0.045);
+  box-shadow: inset 2px 0 0 #111118;
+}
+
+html:not(.dark)[data-dark-palette='cream-soft'] .editor-pane,
+html:not(.dark)[data-dark-palette='cream-soft'] .preview-pane,
+html:not(.dark)[data-dark-palette='cream-soft'] .sidebar,
+html:not(.dark)[data-dark-palette='cream-soft'] .empty-state {
+  background-image:
+    repeating-linear-gradient(4deg, rgba(166, 152, 138, 0.05) 0 1px, transparent 1px 5px),
+    radial-gradient(ellipse at 12% 8%, rgba(232, 180, 184, 0.18), transparent 46%),
+    radial-gradient(ellipse at 92% 18%, rgba(255, 255, 255, 0.55), transparent 42%);
+  background-size: auto, 100% 100%, 100% 100%;
+}
+html:not(.dark)[data-dark-palette='cream-soft'] .title-bar {
+  border-bottom: 1px solid rgba(166, 152, 138, 0.18);
+}
+html:not(.dark)[data-dark-palette='cream-soft'] .cat-file:hover,
+html:not(.dark)[data-dark-palette='cream-soft'] .history-item:hover {
+  background: rgba(232, 180, 184, 0.14);
+  box-shadow: 0 8px 18px rgba(91, 84, 76, 0.08);
+}
+
+html:not(.dark)[data-dark-palette='editorial'] .editor-pane,
+html:not(.dark)[data-dark-palette='editorial'] .preview-pane,
+html:not(.dark)[data-dark-palette='editorial'] .sidebar,
+html:not(.dark)[data-dark-palette='editorial'] .empty-state {
+  background-image:
+    repeating-linear-gradient(0deg, rgba(17, 17, 17, 0.025) 0 1px, transparent 1px 4px),
+    linear-gradient(90deg, transparent 0 58px, rgba(224, 40, 31, 0.10) 58px 59px, transparent 59px),
+    radial-gradient(ellipse at 50% 0%, rgba(17, 17, 17, 0.025), transparent 62%);
+  background-size: auto, 100% 100%, 100% 100%;
+}
+html:not(.dark)[data-dark-palette='editorial'] .title-bar {
+  border-bottom: 3px double rgba(17, 17, 17, 0.24);
+}
+html:not(.dark)[data-dark-palette='editorial'] .cat-file:hover,
+html:not(.dark)[data-dark-palette='editorial'] .history-item:hover {
+  background: rgba(224, 40, 31, 0.05);
+  box-shadow: inset 2px 0 0 #e0281f;
+}
+
+html:not(.dark)[data-dark-palette='newsprint'] .editor-pane,
+html:not(.dark)[data-dark-palette='newsprint'] .preview-pane,
+html:not(.dark)[data-dark-palette='newsprint'] .sidebar,
+html:not(.dark)[data-dark-palette='newsprint'] .empty-state {
+  background-image:
+    repeating-linear-gradient(0deg, rgba(23, 20, 14, 0.045) 0 1px, transparent 1px 3px),
+    repeating-linear-gradient(2deg, rgba(23, 20, 14, 0.02) 0 1px, transparent 1px 7px),
+    radial-gradient(ellipse at 20% 0%, rgba(163, 51, 39, 0.06), transparent 55%);
+  background-size: auto, auto, 100% 100%;
+}
+html:not(.dark)[data-dark-palette='newsprint'] .title-bar {
+  border-bottom: 3px double rgba(23, 20, 14, 0.32);
+}
+html:not(.dark)[data-dark-palette='newsprint'] .cat-file:hover,
+html:not(.dark)[data-dark-palette='newsprint'] .history-item:hover {
+  background: rgba(23, 20, 14, 0.05);
+  box-shadow: inset 2px 0 0 #a33327;
+}
+
+html:not(.dark)[data-dark-palette='blueprint'] .editor-pane,
+html:not(.dark)[data-dark-palette='blueprint'] .preview-pane,
+html:not(.dark)[data-dark-palette='blueprint'] .sidebar,
+html:not(.dark)[data-dark-palette='blueprint'] .empty-state {
+  background-image:
+    linear-gradient(rgba(31, 111, 178, 0.12) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(31, 111, 178, 0.12) 1px, transparent 1px),
+    linear-gradient(rgba(31, 111, 178, 0.04) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(31, 111, 178, 0.04) 1px, transparent 1px);
+  background-size: 64px 64px, 64px 64px, 16px 16px, 16px 16px;
+}
+html:not(.dark)[data-dark-palette='blueprint'] .title-bar {
+  border-bottom: 1px dashed rgba(31, 111, 178, 0.32);
+}
+html:not(.dark)[data-dark-palette='blueprint'] .cat-file:hover,
+html:not(.dark)[data-dark-palette='blueprint'] .history-item:hover {
+  background: rgba(31, 111, 178, 0.07);
+  box-shadow: inset 2px 0 0 #1f6fb2;
+}
+
+html:not(.dark)[data-dark-palette='ink-wash'] .editor-pane,
+html:not(.dark)[data-dark-palette='ink-wash'] .preview-pane,
+html:not(.dark)[data-dark-palette='ink-wash'] .sidebar,
+html:not(.dark)[data-dark-palette='ink-wash'] .empty-state {
+  background-image:
+    radial-gradient(ellipse at 18% 12%, rgba(43, 36, 24, 0.07), transparent 46%),
+    radial-gradient(ellipse at 84% 76%, rgba(43, 36, 24, 0.045), transparent 40%),
+    repeating-linear-gradient(3deg, rgba(43, 36, 24, 0.025) 0 1px, transparent 1px 5px);
+  background-size: 100% 100%, 100% 100%, auto;
+}
+html:not(.dark)[data-dark-palette='ink-wash'] .title-bar {
+  border-bottom: 1px solid rgba(179, 58, 42, 0.28);
+}
+html:not(.dark)[data-dark-palette='ink-wash'] .cat-file:hover,
+html:not(.dark)[data-dark-palette='ink-wash'] .history-item:hover {
+  background: rgba(179, 58, 42, 0.05);
+  box-shadow: inset 2px 0 0 #b33a2a;
+}
+
+/* 上下分栏时预览高度被压缩，减少首屏空白，让正文尽快出现 */
+.split-view.vertical .preview-scroll {
+  padding-top: 22px;
+}
+.split-view.vertical .preview-content h1 {
+  margin-top: 0.35em;
+}
+
+@keyframes md-hud-pulse {
+  0%, 100% { box-shadow: 0 0 0 6px rgba(126, 200, 255, 0.05), 0 0 24px rgba(126, 200, 255, 0.16); }
+  50% { box-shadow: 0 0 0 6px rgba(126, 200, 255, 0.10), 0 0 34px rgba(126, 200, 255, 0.30); }
+}
+@keyframes md-terminal-caret {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html.dark[data-dark-palette='starship'] .empty-logo,
+  html.dark[data-dark-palette='terminal'] .empty-logo::after {
+    animation: none;
+  }
+}

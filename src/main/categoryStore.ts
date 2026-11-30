@@ -74,3 +74,27 @@ export function loadCategories(): CategoryData {
 export function saveCategories(data: CategoryData): void {
   writeJsonFile(getFilePath(), sanitizeCategoryData(data))
 }
+
+/** 文件在磁盘上重命名后，把分类里所有对旧路径的引用改成新路径 */
+export function renameCategoryFile(oldPath: string, newPath: string): void {
+  const oldKey = normalizePathKey(oldPath)
+  const data = loadCategories()
+  let changed = false
+  const visit = (nodes: CategoryNode[]): void => {
+    for (const node of nodes) {
+      const next: string[] = []
+      for (const filePath of node.filePaths) {
+        if (normalizePathKey(filePath) === oldKey) {
+          next.push(newPath)
+          changed = true
+        } else {
+          next.push(filePath)
+        }
+      }
+      node.filePaths = next
+      visit(node.children)
+    }
+  }
+  visit(data.roots)
+  if (changed) saveCategories(data)
+}

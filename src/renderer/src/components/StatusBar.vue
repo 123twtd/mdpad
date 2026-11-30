@@ -4,22 +4,28 @@ import { activeTab, settings } from '../store'
 import AppIcon from './AppIcon.vue'
 import { getFileCategoryLabel } from '../utils/fileCategory'
 import { countEmbeddedImages, formatBytes } from '../lib/imageEmbed'
+import { analyzeTextStats } from '../utils/textStats'
 
 /** 底部状态栏：只保留对当前编辑有反馈价值的信息，完整路径放在标签 tooltip 与右键菜单。 */
 const props = defineProps<{
   saveHint?: string
+  flashHint?: string
 }>()
 
 const tab = activeTab
 
 const fileTypeInfo = computed(() => {
   if (!tab.value) return null
+  const stats = analyzeTextStats(tab.value.content)
   return {
     label: getFileCategoryLabel(tab.value.fileCategory),
     encoding: tab.value.encoding.toUpperCase(),
     lineEnding: tab.value.lineEnding,
     size: new TextEncoder().encode(tab.value.content).length,
-    chars: tab.value.content.replace(/\s/g, '').length
+    words: stats.words,
+    chars: stats.chars,
+    charsNoSpace: stats.charsNoSpace,
+    lines: stats.lines
   }
 })
 
@@ -50,6 +56,10 @@ const embeddedStats = computed(() => {
       <span v-else class="status-item">MdPad · Markdown 工作区</span>
     </div>
     <div class="status-right">
+      <template v-if="flashHint">
+        <span class="status-item flash">{{ flashHint }}</span>
+        <span class="status-divider">|</span>
+      </template>
       <span v-if="tab" class="status-item" :class="{ modified: tab.isModified }">
         <AppIcon :name="tab.isModified ? 'dot' : 'check'" :size="11" :filled="tab.isModified" />
         <span>{{ modifiedText }}</span>
@@ -60,9 +70,12 @@ const embeddedStats = computed(() => {
         <span class="status-divider">|</span>
         <span class="status-item" title="行尾符">{{ fileTypeInfo.lineEnding }}</span>
         <span class="status-divider">|</span>
-        <span class="status-item" title="文件大小">{{ formatBytes(fileTypeInfo.size) }}</span>
+        <span class="status-item" title="文件字节大小（UTF-8 编码，含内嵌图片）">{{ formatBytes(fileTypeInfo.size) }}</span>
         <span class="status-divider">|</span>
-        <span class="status-item" title="字符数（不含空白）">{{ fileTypeInfo.chars }} 字符</span>
+        <span
+          class="status-item"
+          :title="`字数（汉字 + 英文词）：${fileTypeInfo.words}\n字符数（不含空白、不含内嵌图）：${fileTypeInfo.charsNoSpace}\n总字符数（含空白、不含内嵌图）：${fileTypeInfo.chars}\n总行数：${fileTypeInfo.lines}`"
+        >{{ fileTypeInfo.words }} 字 · {{ fileTypeInfo.charsNoSpace }} 字符</span>
         <template v-if="embeddedStats">
           <span class="status-divider">|</span>
           <span class="status-item embedded" title="Base64 图片已写入文档，复制单文件即可携带">
@@ -115,6 +128,7 @@ const embeddedStats = computed(() => {
 .status-item.modified { color: var(--el-color-warning); }
 .status-item.auto-save,
 .status-item.embedded { color: var(--el-color-primary); }
+.status-item.flash { color: var(--el-color-primary); font-weight: 500; }
 
 .status-divider {
   display: inline-block;
