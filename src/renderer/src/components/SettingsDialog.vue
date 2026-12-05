@@ -1,11 +1,21 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { settings, updateSettings, historyList, loadHistory, resetAppSettings, settingsGroup, bumpAiConfig, isDarkTheme } from '../store'
+import { settings, updateSettings, historyList, loadHistory, resetAppSettings, settingsGroup, isDarkTheme } from '../store'
 import AppIcon from './AppIcon.vue'
-import AgentSettings from './AgentSettings.vue'
-import { aiActiveProjectId } from '../aiWorkspace'
-import type { AgentConfig, AppIconVariant, DarkPalette, StartupAnimationVariant } from '../../../shared/types'
+import UpdateDialog from './UpdateDialog.vue'
+import type {
+  AiCapPanelMode,
+  AppIconVariant,
+  AppUpdateCheckResult,
+  DarkPalette,
+  SidebarModuleKey,
+  SidebarModuleOrder,
+  StartupAnimationVariant,
+  TabLayout,
+  WorkspaceSurface
+} from '../../../shared/types'
+import { compareVersions } from '../../../shared/versionCompare'
 import iconA from '../assets/icon-variants/a.png'
 import iconB from '../assets/icon-variants/b.png'
 import iconC from '../assets/icon-variants/c.png'
@@ -96,6 +106,15 @@ const THEME_PRESETS: Array<{
   { value: 'warm', name: '暖砂手账', note: '圆角卡 · 衬线标题', mode: 'dark', preview: 'paper', swatch: '#181512', accent: '#c18a5e', panel: '#241e18', text: '#efe6db' }
 ]
 
+/** AI 对话里技能 / 工具 / 专家卡片面板的形态：前两种铺满窗口，后三种只在对话区 */
+const AI_CAP_MODES: Array<{ id: AiCapPanelMode; label: string; desc: string }> = [
+  { id: 'app-full', label: '整页（窗口）', desc: '像 AI 工作台一样铺满整个窗口，和对话区大小无关' },
+  { id: 'app-drawer', label: '右侧抽屉（窗口）', desc: '从窗口右边缘滑出，整高、宽度固定，不挤对话' },
+  { id: 'drawer', label: '对话内抽屉', desc: '只在对话区内从右侧滑出，对话区本身不动' },
+  { id: 'full', label: '对话内整页', desc: '只在对话区内铺满，能一边看对话一边选' },
+  { id: 'float', label: '居中浮层', desc: '悬在对话上方的小卡片，遮挡最少' }
+]
+
 const THEME_GROUPS = [
   {
     key: 'light' as const,
@@ -153,38 +172,131 @@ function applyThemeMode(mode: 'light' | 'dark' | 'system'): void {
 
 const dataDir = ref('')
 const appVersion = ref('')
-const aiConfig = ref<AgentConfig | null>(null)
-const aiConfigLoading = ref(false)
+const updateState = ref<AppUpdateCheckResult | null>(null)
+const updateLoading = ref(false)
+const updateDialogVisible = ref(false)
+const updateDialogTab = ref<'update' | 'log'>('update')
+const changelogText = ref('')
+const UPDATE_SKIP_KEY = 'mdpad:skipped-update-version'
+const skippedUpdateVersion = ref(readSkippedUpdateVersion())
+let lastAutoUpdateCheck = 0
+let autoCheckInFlight = false
 
-async function loadAiConfig(): Promise<void> {
-  if (aiConfigLoading.value) return
-  aiConfigLoading.value = true
+function readSkippedUpdateVersion(): string {
   try {
-    aiConfig.value = await window.mdpad.agent.getConfig()
+    return localStorage.getItem(UPDATE_SKIP_KEY) || ''
+  } catch {
+    return ''
+  }
+}
+
+const updateHint = computed(() => {
+  if (updateLoading.value) return '正在连接 GitHub 检查版本…'
+  if (!updateState.value) return '打开关于页时自动检查一次，也可手动重新检查'
+  if (updateState.value.error) return `检查失败：${updateState.value.error}`
+  const latest = updateState.value.latestVersion
+  if (!latest) return 'GitHub 暂无正式发布版本'
+  if (updateState.value.hasUpdate) {
+    return skippedUpdateVersion.value === latest
+      ? `发现 ${latest}，当前版本已跳过`
+      : `发现新版本 ${latest}，当前 ${updateState.value.currentVersion}`
+  }
+  if (compareVersions(updateState.value.currentVersion, latest) > 0) {
+    return `本地 ${updateState.value.currentVersion} 高于 GitHub 最新 ${latest}（尚未发布）`
+  }
+  return `已是最新（GitHub ${latest}）`
+})
+
+async function loadChangelog(): Promise<void> {
+  if (changelogText.value) return
+  try {
+    changelogText.value = await window.mdpad.app.getChangelog()
+  } catch {
+    changelogText.value = '# 更新日志\n\n读取 CHANGELOG.md 失败。'
+  }
+}
+
+async function checkForUpdates(force = false, auto = false): Promise<void> {
+  if (updateLoading.value || autoCheckInFlight) return
+  autoCheckInFlight = true
+  updateLoading.value = true
+  try {
+    const result = await window.mdpad.app.checkUpdate(force)
+    updateState.value = result
+    if (!result.ok) {
+      if (!auto) {
+        updateDialogTab.value = 'update'
+        updateDialogVisible.value = true
+      }
+      return
+    }
+    if (result.hasUpdate && result.latestVersion && !auto) {
+      updateDialogTab.value = 'update'
+      updateDialogVisible.value = true
+    } else if (
+      auto &&
+      result.hasUpdate &&
+      result.latestVersion &&
+      result.latestVersion !== skippedUpdateVersion.value
+    ) {
+      updateDialogTab.value = 'update'
+      updateDialogVisible.value = true
+    } else if (!auto) {
+      updateDialogTab.value = 'update'
+      updateDialogVisible.value = true
+    }
   } catch (error) {
-    aiConfig.value = null
-    ElMessage.error(String((error as Error).message || error))
+    const message = error instanceof Error ? error.message : String(error)
+    updateState.value = {
+      ok: false,
+      currentVersion: appVersion.value,
+      latestVersion: null,
+      hasUpdate: false,
+      checkedAt: new Date().toISOString(),
+      release: null,
+      error: message
+    }
+    if (!auto) {
+      updateDialogTab.value = 'update'
+      updateDialogVisible.value = true
+    }
   } finally {
-    aiConfigLoading.value = false
+    updateLoading.value = false
+    autoCheckInFlight = false
   }
 }
 
-function onAiSaved(next: AgentConfig): void {
-  aiConfig.value = { ...next }
-  bumpAiConfig()
+function openUpdateCenter(tab: 'update' | 'log'): void {
+  updateDialogTab.value = tab
+  void loadChangelog()
+  updateDialogVisible.value = true
 }
 
-watch(visible, async (v) => {
-  if (v) {
-    dataDir.value = await window.mdpad.app.getDataDir()
-    appVersion.value = await window.mdpad.app.getVersion()
-    if (activeGroup.value === 'ai') void loadAiConfig()
+function skipUpdateVersion(version: string): void {
+  skippedUpdateVersion.value = version
+  try {
+    localStorage.setItem(UPDATE_SKIP_KEY, version)
+  } catch {
+    // localStorage 不可用时只在当前会话生效
   }
+  ElMessage.info(`已跳过 ${version}；下次打开关于页不会再弹出这个版本`)
+}
+
+watch([visible, activeGroup], ([isVisible, group]) => {
+  if (!isVisible || group !== 'about') return
+  void loadChangelog()
+  const now = Date.now()
+  if (now - lastAutoUpdateCheck < 60_000) return
+  lastAutoUpdateCheck = now
+  void checkForUpdates(false, true)
 })
 
-watch(activeGroup, (group) => {
-  if (group === 'ai' && visible.value) void loadAiConfig()
+watch(visible, async (isVisible) => {
+  if (!isVisible) return
+  dataDir.value = await window.mdpad.app.getDataDir()
+  appVersion.value = await window.mdpad.app.getVersion()
 })
+
 
 /* ---------- 即时写入 ---------- */
 
@@ -204,6 +316,54 @@ const STARTUP_VARIANTS = [
   { value: 'signature', name: '品牌仪式', description: '深色品牌页，过渡到浅色系统状态' },
   { value: 'focus', name: '深色专注', description: '全程深色，轻量状态与环形动效' }
 ] as const
+
+/** 外观 2×2：标签栏形态 × 工作区表面形态 */
+const WORKSPACE_LAYOUT_OPTIONS: Array<{
+  tab: TabLayout
+  surface: WorkspaceSurface
+  name: string
+  note: string
+}> = [
+  { tab: 'classic', surface: 'flat', name: '经典 · 贴边', note: '默认；长标签栏置顶，侧栏贴边，编辑区与 AI 面板保持卡片' },
+  { tab: 'classic', surface: 'rounded', name: '经典 · 卡片', note: '长标签栏置顶；侧栏、编辑区与 AI 面板都是圆角卡片' },
+  { tab: 'compact', surface: 'flat', name: '紧凑 · 贴边', note: '标签栏收进编辑区；侧栏贴边，编辑区与 AI 面板保持卡片' },
+  { tab: 'compact', surface: 'rounded', name: '紧凑 · 卡片', note: '标签栏收进编辑区；侧栏、编辑区与 AI 面板都是圆角卡片' }
+]
+
+function isWorkspaceLayout(option: (typeof WORKSPACE_LAYOUT_OPTIONS)[number]): boolean {
+  return settings.value.tabLayout === option.tab && settings.value.workspaceSurface === option.surface
+}
+
+function applyWorkspaceLayout(option: (typeof WORKSPACE_LAYOUT_OPTIONS)[number]): void {
+  void updateSettings({ tabLayout: option.tab, workspaceSurface: option.surface })
+}
+
+const SIDEBAR_MODULE_LABELS: Record<SidebarModuleKey, string> = {
+  ai: 'AI 对话',
+  category: '分类',
+  history: '历史记录'
+}
+
+const sidebarOrder = computed<SidebarModuleKey[]>(() => {
+  const parsed = String(settings.value.sidebarModuleOrder || '').split('-') as SidebarModuleKey[]
+  if (
+    parsed.length === 3 &&
+    parsed.every((key) => key === 'ai' || key === 'category' || key === 'history') &&
+    new Set(parsed).size === 3
+  ) {
+    return parsed
+  }
+  return ['ai', 'category', 'history']
+})
+
+function moveSidebarModule(index: number, delta: number): void {
+  const next = [...sidebarOrder.value]
+  const target = index + delta
+  if (target < 0 || target >= next.length) return
+  const [item] = next.splice(index, 1)
+  next.splice(target, 0, item)
+  patch('sidebarModuleOrder', next.join('-') as SidebarModuleOrder)
+}
 
 const missingCount = computed(() => historyList.value.filter((e) => !e.exists && !e.pinned).length)
 const pinnedMissingCount = computed(() => historyList.value.filter((e) => !e.exists && e.pinned).length)
@@ -262,7 +422,7 @@ async function purgeMissing(): Promise<void> {
         <span class="settings-head-mark"><AppIcon name="settings" :size="17" /></span>
         <span class="settings-head-copy">
           <strong>设置</strong>
-          <span>工作台、编辑器与 AI</span>
+          <span>工作台、编辑器与历史</span>
         </span>
       </div>
     </template>
@@ -284,9 +444,6 @@ async function purgeMissing(): Promise<void> {
         <button type="button" class="nav-item" :class="{ active: activeGroup === 'behavior' }" @click="activeGroup = 'behavior'">
           <AppIcon name="settings" :size="15" /><span>行为</span>
         </button>
-        <button type="button" class="nav-item" :class="{ active: activeGroup === 'ai' }" @click="activeGroup = 'ai'">
-          <AppIcon name="message" :size="15" /><span>AI</span>
-        </button>
         <button type="button" class="nav-item" :class="{ active: activeGroup === 'history' }" @click="activeGroup = 'history'">
           <AppIcon name="clock" :size="15" /><span>历史记录</span>
         </button>
@@ -296,7 +453,7 @@ async function purgeMissing(): Promise<void> {
       </div>
 
       <!-- 右侧设置项 -->
-      <div class="settings-panel" :class="{ 'ai-panel': activeGroup === 'ai' }">
+      <div class="settings-panel">
         <!-- 外观 -->
         <template v-if="activeGroup === 'appearance'">
           <div class="panel-heading"><strong>外观</strong><span>工作台主题与程序图标</span></div>
@@ -321,21 +478,42 @@ async function purgeMissing(): Promise<void> {
               </button>
             </div>
           </div>
-          <div class="row theme-mode-row">
-            <div class="row-label"><span>外观模式</span><span class="row-hint">下方只显示当前模式主题；“跟随系统”随 Windows 明暗切换</span></div>
-            <el-radio-group :model-value="settings.theme" size="small" @update:model-value="(v: any) => applyThemeMode(v)">
-              <el-radio-button value="light">浅色</el-radio-button>
-              <el-radio-button value="dark">深色</el-radio-button>
-              <el-radio-button value="system">跟随系统</el-radio-button>
-            </el-radio-group>
-          </div>
-          <div class="theme-section">
-            <div class="theme-section-head">
+          <div class="theme-section theme-block">
+            <div class="theme-section-head theme-mode-head">
               <div>
-                <strong>{{ activeThemeGroup.title }}</strong>
-                <span>{{ activeThemeGroup.hint }}</span>
+                <strong>主题</strong>
+                <span>当前：{{ activeThemeGroup.title }}；先选明暗模式，再选具体配色</span>
               </div>
-              <span class="theme-count">{{ activeThemeGroup.items.length }} 套</span>
+              <div class="appearance-segment" role="radiogroup" aria-label="外观模式">
+                <button
+                  type="button"
+                  :class="{ active: settings.theme === 'light' }"
+                  :aria-checked="settings.theme === 'light'"
+                  role="radio"
+                  @click="applyThemeMode('light')"
+                >
+                  <AppIcon name="sun" :size="13" /><span>浅色</span>
+                </button>
+                <button
+                  type="button"
+                  :class="{ active: settings.theme === 'dark' }"
+                  :aria-checked="settings.theme === 'dark'"
+                  role="radio"
+                  @click="applyThemeMode('dark')"
+                >
+                  <AppIcon name="moon" :size="13" /><span>深色</span>
+                </button>
+                <button
+                  type="button"
+                  :class="{ active: settings.theme === 'system' }"
+                  :aria-checked="settings.theme === 'system'"
+                  role="radio"
+                  title="跟随 Windows 明暗自动切换"
+                  @click="applyThemeMode('system')"
+                >
+                  <AppIcon name="monitor" :size="13" /><span>跟随系统</span>
+                </button>
+              </div>
             </div>
             <div class="theme-gallery">
               <button
@@ -377,9 +555,68 @@ async function purgeMissing(): Promise<void> {
               </button>
             </div>
           </div>
+          <div class="theme-section">
+            <div class="theme-section-head">
+              <div>
+                <strong>工作区形态</strong>
+                <span>标签栏 × 工作区表面。侧栏、编辑区与 AI 对话会一起切换，不用分别调。</span>
+              </div>
+              <span class="theme-count">2 × 2</span>
+            </div>
+            <div class="workspace-layout-grid">
+              <button
+                v-for="option in WORKSPACE_LAYOUT_OPTIONS"
+                :key="`${option.tab}-${option.surface}`"
+                type="button"
+                class="workspace-layout-card"
+                :class="{ active: isWorkspaceLayout(option) }"
+                :aria-pressed="isWorkspaceLayout(option)"
+                @click="applyWorkspaceLayout(option)"
+              >
+                <span class="wl-preview" :data-tab="option.tab" :data-surface="option.surface" aria-hidden="true">
+                  <i class="wl-global-tabs"><b></b><b></b><b></b></i>
+                  <i class="wl-side"></i>
+                  <i class="wl-main">
+                    <i class="wl-tabs"><b></b><b></b><b></b></i>
+                    <i class="wl-editor"></i>
+                  </i>
+                </span>
+                <span class="wl-copy">
+                  <b>{{ option.name }}</b>
+                  <small>{{ option.note }}</small>
+                </span>
+                <span v-if="isWorkspaceLayout(option)" class="wl-check"><AppIcon name="check" :size="11" :stroke-width="2.4" /></span>
+              </button>
+            </div>
+          </div>
+          <div class="theme-section">
+            <div class="theme-section-head">
+              <div>
+                <strong>AI 面板样式</strong>
+                <span>对话里点「技能」「工具」「专家」或输入 /skill /tool /agent 时，卡片面板用哪种形态打开</span>
+              </div>
+              <span class="theme-count">5 种</span>
+            </div>
+            <div class="cap-mode-grid">
+              <button
+                v-for="mode in AI_CAP_MODES"
+                :key="mode.id"
+                type="button"
+                class="cap-mode-item"
+                :class="{ active: settings.aiCapPanelMode === mode.id }"
+                :aria-pressed="settings.aiCapPanelMode === mode.id"
+                @click="patch('aiCapPanelMode', mode.id)"
+              >
+                <span class="cap-mode-shot" :data-mode="mode.id">
+                  <i class="cap-mode-pane"></i>
+                  <i class="cap-mode-card"></i>
+                </span>
+                <b>{{ mode.label }}</b>
+                <small>{{ mode.desc }}</small>
+              </button>
+            </div>
+          </div>
         </template>
-
-        <!-- 布局 -->
         <template v-else-if="activeGroup === 'layout'">
           <div class="panel-heading"><strong>布局</strong><span>侧边栏模块的显示、顺序与宽度</span></div>
           <div class="row">
@@ -397,16 +634,28 @@ async function purgeMissing(): Promise<void> {
             </div>
             <el-switch :model-value="settings.showUncategorizedFiles" @update:model-value="(v: any) => patch('showUncategorizedFiles', !!v)" />
           </div>
-          <div class="row">
-            <div class="row-label"><span>侧栏模块顺序</span><span class="row-hint">分类和历史记录谁在上方，立即生效</span></div>
-            <el-radio-group
-              :model-value="settings.sidebarModuleOrder"
-              size="small"
-              @update:model-value="(v: any) => patch('sidebarModuleOrder', v)"
-            >
-              <el-radio-button value="category-history">分类在上</el-radio-button>
-              <el-radio-button value="history-category">历史在上</el-radio-button>
-            </el-radio-group>
+          <div class="module-order-block">
+            <div class="row-label"><span>侧栏模块顺序</span><span class="row-hint">从上到下排列 AI 对话、分类、历史记录；立即生效，AI 也可以放在中间</span></div>
+            <div class="module-order-editor" aria-label="侧栏模块顺序">
+              <div v-for="(moduleKey, index) in sidebarOrder" :key="moduleKey" class="module-order-item">
+                <span class="module-order-index">{{ index + 1 }}</span>
+                <span class="module-order-name">{{ SIDEBAR_MODULE_LABELS[moduleKey] }}</span>
+                <span class="module-order-actions">
+                  <button
+                    type="button"
+                    :disabled="index === 0"
+                    :title="`${SIDEBAR_MODULE_LABELS[moduleKey]}上移`"
+                    @click="moveSidebarModule(index, -1)"
+                  ><AppIcon name="chevron-up" :size="14" :stroke-width="2.1" /></button>
+                  <button
+                    type="button"
+                    :disabled="index === sidebarOrder.length - 1"
+                    :title="`${SIDEBAR_MODULE_LABELS[moduleKey]}下移`"
+                    @click="moveSidebarModule(index, 1)"
+                  ><AppIcon name="chevron-down" :size="14" :stroke-width="2.1" /></button>
+                </span>
+              </div>
+            </div>
           </div>
           <div class="row">
             <div class="row-label"><span>侧边栏宽度</span><span class="row-hint">当前 {{ settings.sidebarWidth }} px（也可直接拖拽边缘调整）</span></div>
@@ -489,7 +738,7 @@ async function purgeMissing(): Promise<void> {
           </div>
           <div class="row">
             <div class="row-label"><span>缩进宽度</span><span class="row-hint">Tab 键插入与预览缩进的列宽</span></div>
-            <el-radio-group :model-value="settings.tabSize" size="small" @update:model-value="(v: any) => patch('tabSize', Number(v))">
+            <el-radio-group class="settings-segmented" :model-value="settings.tabSize" size="small" @update:model-value="(v: any) => patch('tabSize', Number(v))">
               <el-radio-button :value="2">2</el-radio-button>
               <el-radio-button :value="4">4</el-radio-button>
               <el-radio-button :value="8">8</el-radio-button>
@@ -520,15 +769,16 @@ async function purgeMissing(): Promise<void> {
           <div class="row">
             <div class="row-label">
               <span>粘贴图片存储方式</span>
-              <span class="row-hint">选 assets/ 时文档更轻量；「导出单文件 Markdown / HTML」时仍会自动内嵌图片，无需单独附件（未保存的新文档默认暂存为内嵌）</span>
+              <span class="row-hint">选 assets/ 时附件独立存放；导出单文件时仍自动内嵌图片（未保存文档默认内嵌）</span>
             </div>
             <el-radio-group
+              class="settings-segmented"
               :model-value="settings.imageStorageMode"
               size="small"
               @update:model-value="(v: any) => patch('imageStorageMode', v)"
             >
-              <el-radio-button value="embed">内嵌到文档 (Base64)</el-radio-button>
-              <el-radio-button value="assets">存为同目录 assets/</el-radio-button>
+              <el-radio-button value="embed">内嵌 Base64</el-radio-button>
+              <el-radio-button value="assets">同目录 assets</el-radio-button>
             </el-radio-group>
           </div>
           <div class="row">
@@ -537,17 +787,18 @@ async function purgeMissing(): Promise<void> {
               <span class="row-hint">对截图和 PNG 生效，JPEG 原图保持 JPEG；WebP 通常比 PNG 小 60%~80%</span>
             </div>
             <el-radio-group
+              class="settings-segmented"
               :model-value="settings.imageEmbedFormat"
               size="small"
               @update:model-value="(v: any) => patch('imageEmbedFormat', v)"
             >
-              <el-radio-button value="webp">WebP (体积更小)</el-radio-button>
-              <el-radio-button value="png">PNG (无损)</el-radio-button>
+              <el-radio-button value="webp">WebP 更小</el-radio-button>
+              <el-radio-button value="png">PNG 无损</el-radio-button>
             </el-radio-group>
           </div>
           <div class="row">
             <div class="row-label"><span>默认视图模式</span><span class="row-hint">新建 / 打开文件时的初始视图</span></div>
-            <el-radio-group :model-value="settings.defaultViewMode" size="small" @update:model-value="(v: any) => patch('defaultViewMode', v)">
+            <el-radio-group class="settings-segmented" :model-value="settings.defaultViewMode" size="small" @update:model-value="(v: any) => patch('defaultViewMode', v)">
               <el-radio-button value="edit">编辑</el-radio-button>
               <el-radio-button value="preview">预览</el-radio-button>
               <el-radio-button value="split">分栏</el-radio-button>
@@ -580,19 +831,6 @@ async function purgeMissing(): Promise<void> {
             />
           </div>
         </template>
-        <!-- AI -->
-        <template v-else-if="activeGroup === 'ai'">
-          <div class="panel-heading"><strong>AI</strong><span>模型、提示词、记忆、技能、工具与运行权限</span></div>
-          <div v-if="aiConfig" class="ai-settings-embed">
-            <AgentSettings
-              :config="aiConfig"
-              :project-id="aiActiveProjectId"
-              @save="onAiSaved"
-            />
-          </div>
-          <div v-else class="ai-settings-loading">{{ aiConfigLoading ? '正在读取 AI 配置…' : '读取 AI 配置失败，请关闭后重试' }}</div>
-        </template>
-
         <template v-else-if="activeGroup === 'history'">
           <div class="panel-heading"><strong>历史记录</strong><span>保留数量与失效记录清理</span></div>
           <div class="row">
@@ -610,6 +848,7 @@ async function purgeMissing(): Promise<void> {
           <div class="row search-mode-row">
             <div class="row-label"><span>检索结果展示</span><span class="row-hint">按标题精确、文件名、路径、正文、最近打开排序；仅在搜索时生效</span></div>
             <el-radio-group
+              class="settings-segmented"
               :model-value="settings.searchResultMode"
               size="small"
               @update:model-value="(v: any) => patch('searchResultMode', v)"
@@ -638,6 +877,20 @@ async function purgeMissing(): Promise<void> {
             <div class="about-name">MdPad</div>
             <div class="about-version">版本 {{ appVersion || '—' }}</div>
             <div class="about-desc">Markdown 管理器与多标签文本编辑器</div>
+            <div class="row about-update-row">
+              <div class="row-label"><span>版本更新</span><span class="row-hint">{{ updateHint }}</span></div>
+              <div class="about-update-actions">
+                <el-button size="small" :loading="updateLoading" @click="checkForUpdates(true)">检查更新</el-button>
+                <el-button size="small" @click="openUpdateCenter('log')">更新日志</el-button>
+              </div>
+            </div>
+            <div v-if="updateState?.hasUpdate" class="about-update-banner">
+              <div>
+                <strong>发现新版本 {{ updateState.latestVersion }}</strong>
+                <span>当前 {{ updateState.currentVersion }} · 从 GitHub Releases 获取</span>
+              </div>
+              <el-button size="small" type="primary" @click="openUpdateCenter('update')">查看更新</el-button>
+            </div>
             <div class="row">
               <div class="row-label"><span>功能说明</span><span class="row-hint">总览、文件类型、功能结构与交互细节</span></div>
               <el-button size="small" @click="emit('open-guide')">查看</el-button>
@@ -672,16 +925,26 @@ async function purgeMissing(): Promise<void> {
     </div>
 
     <template #footer>
-      <span class="footer-hint">{{ activeGroup === 'ai' ? 'AI 配置改完点上方“保存并应用”' : '所有修改即时生效并自动保存' }}</span>
+      <span class="footer-hint">所有修改即时生效并自动保存</span>
       <el-button type="primary" @click="visible = false">完成</el-button>
     </template>
   </el-dialog>
+
+  <UpdateDialog
+    v-model="updateDialogVisible"
+    :state="updateState"
+    :loading="updateLoading"
+    :changelog="changelogText"
+    :initial-tab="updateDialogTab"
+    @check="checkForUpdates(true)"
+    @skip="skipUpdateVersion"
+  />
 </template>
 
 <style scoped>
 .settings-body {
   display: flex;
-  gap: 14px;
+  gap: 0;
   height: 100%;
   min-height: 0;
   align-items: stretch;
@@ -693,15 +956,15 @@ async function purgeMissing(): Promise<void> {
   flex-direction: column;
   height: var(--settings-dialog-height);
   max-height: calc(100vh - 40px);
-  border: 1px solid color-mix(in srgb, var(--el-border-color) 72%, transparent);
-  border-radius: 12px;
+  border: 1px solid var(--md-line);
+  border-radius: var(--md-radius-lg);
   overflow: hidden;
-  box-shadow: var(--md-shadow);
+  box-shadow: var(--md-pop-shadow);
 }
 
 /* 浅色下不要整窗吃满纸张底色：设置是操作面板，不是阅读页，留出更清楚的层级 */
 :global(html:not(.dark) .settings-dialog) {
-  background: color-mix(in srgb, var(--el-bg-color-overlay) 58%, #ffffff);
+  background: var(--md-surface);
 }
 
 .settings-head {
@@ -715,34 +978,34 @@ async function purgeMissing(): Promise<void> {
 .settings-head-mark {
   display: grid;
   place-items: center;
-  width: 34px;
-  height: 34px;
-  flex: 0 0 34px;
-  border: 1px solid color-mix(in srgb, var(--el-color-primary) 22%, var(--el-border-color-lighter));
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--el-color-primary) 10%, var(--el-bg-color-overlay));
+  width: 26px;
+  height: 26px;
+  flex: 0 0 26px;
+  border: 0;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--el-color-primary) 10%, transparent);
   color: var(--el-color-primary);
 }
 
 .settings-head-copy {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
   min-width: 0;
 }
 
 .settings-head-copy strong {
   color: var(--el-text-color-primary);
-  font-size: 16px;
-  font-weight: 650;
-  letter-spacing: -0.015em;
-  line-height: 1.2;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.25;
 }
 
 .settings-head-copy span {
   overflow: hidden;
   color: var(--el-text-color-secondary);
-  font-size: 11px;
+  font-size: var(--md-font-caption);
   line-height: 1.3;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -751,8 +1014,9 @@ async function purgeMissing(): Promise<void> {
 :global(.settings-dialog .el-dialog__header) {
   flex: 0 0 auto;
   margin: 0;
-  padding: 15px 54px 13px 20px;
-  border-bottom: 1px solid var(--el-border-color-lighter);
+  padding: 14px 54px 14px 20px;
+  border-bottom: 1px solid var(--md-line);
+  background: var(--md-surface);
 }
 
 :global(.settings-dialog .el-dialog__title) {
@@ -767,13 +1031,21 @@ async function purgeMissing(): Promise<void> {
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
-  padding: 14px 20px 12px;
+  padding: 0;
 }
 
 :global(.settings-dialog .el-dialog__footer) {
   flex: 0 0 auto;
-  padding: 11px 20px 14px;
-  border-top: 1px solid var(--el-border-color-lighter);
+  padding: 10px 18px;
+  border-top: 1px solid var(--md-line);
+  background: var(--md-surface);
+}
+
+:global(.settings-dialog .el-dialog__footer .el-button) {
+  height: var(--md-control-h);
+  padding: 0 14px;
+  border-radius: var(--md-radius-sm) !important;
+  font-size: var(--md-font-meta);
 }
 
 :global(.settings-dialog .el-dialog__headerbtn) {
@@ -782,14 +1054,15 @@ async function purgeMissing(): Promise<void> {
 }
 
 .settings-nav {
-  width: 148px;
+  width: 168px;
   flex-shrink: 0;
   min-height: 0;
   overflow-y: auto;
-  padding: 9px 7px;
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--el-fill-color-light) 78%, transparent);
+  padding: 16px 10px;
+  border: 0;
+  border-right: 1px solid var(--md-line);
+  border-radius: 0;
+  background: var(--md-surface);
   scrollbar-width: none;
 }
 
@@ -801,30 +1074,32 @@ async function purgeMissing(): Promise<void> {
   display: flex;
   align-items: center;
   width: 100%;
+  height: 34px;
   gap: 8px;
-  padding: 8px 9px;
-  border: 1px solid transparent;
+  padding: 0 10px;
+  border: 0;
   background: transparent;
   text-align: left;
   font: inherit;
-  font-size: 13px;
-  color: var(--el-text-color-regular);
-  border-radius: 7px;
+  font-size: var(--md-font-body);
+  font-weight: 500;
+  color: var(--el-text-color-secondary);
+  border-radius: var(--md-radius-sm);
   cursor: pointer;
-  transition: background 0.15s, color 0.15s, border-color 0.15s, box-shadow 0.15s;
+  transition: background 0.15s, color 0.15s;
 }
 
 .nav-item:hover {
-  background: var(--el-fill-color);
+  background: var(--md-hover);
   color: var(--el-text-color-primary);
 }
 
 .nav-item.active {
-  border-color: color-mix(in srgb, var(--el-color-primary) 24%, transparent);
-  background: color-mix(in srgb, var(--el-color-primary) 13%, var(--el-bg-color-overlay));
-  color: var(--el-color-primary-dark-2);
+  border: 0;
+  background: var(--md-soft-bg);
+  color: var(--el-text-color-primary);
   font-weight: 600;
-  box-shadow: inset 2px 0 0 var(--el-color-primary);
+  box-shadow: none;
 }
 
 .settings-panel {
@@ -837,7 +1112,7 @@ async function purgeMissing(): Promise<void> {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 0 6px 4px 12px;
+  padding: 20px 24px 22px;
 }
 
 .settings-panel::-webkit-scrollbar {
@@ -857,42 +1132,22 @@ async function purgeMissing(): Promise<void> {
   background: color-mix(in srgb, var(--el-text-color-placeholder) 48%, transparent);
 }
 
-.settings-panel.ai-panel {
-  height: 100%;
-  overflow: hidden;
-  padding-bottom: 0;
-  gap: 8px;
-}
-
-.ai-settings-embed {
-  display: flex;
-  flex: 1;
-  min-height: 0;
-  border-top: 1px solid var(--el-border-color-lighter);
-}
-
-.ai-settings-loading {
-  padding: 28px 4px;
-  color: var(--el-text-color-secondary);
-  font-size: 13px;
-}
-
 .panel-heading {
   display: flex;
   flex-direction: column;
   gap: 3px;
   padding-bottom: 12px;
-  border-bottom: 1px solid var(--el-border-color-lighter);
+  border-bottom: 1px solid var(--md-line);
 }
 
 .panel-heading strong {
-  font-size: 16px;
+  font-size: var(--md-font-title);
   font-weight: 600;
   color: var(--el-text-color-primary);
 }
 
 .panel-heading span {
-  font-size: 11px;
+  font-size: var(--md-font-caption);
   color: var(--el-text-color-secondary);
 }
 
@@ -921,20 +1176,20 @@ async function purgeMissing(): Promise<void> {
   align-items: center;
   gap: 6px;
   padding: 9px 4px 7px;
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 10px;
-  background: transparent;
+  border: 1px solid var(--md-line);
+  border-radius: var(--md-radius-sm);
+  background: var(--md-surface);
   cursor: pointer;
   transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
 .icon-option:hover {
-  border-color: var(--el-border-color);
+  border-color: var(--md-line-strong);
 }
 
 .icon-option.active {
-  border-color: var(--el-color-primary);
-  background: var(--el-color-primary-light-9);
+  border-color: color-mix(in srgb, var(--el-color-primary) 45%, transparent);
+  background: color-mix(in srgb, var(--el-color-primary) 7%, var(--md-surface));
 }
 
 .icon-option img {
@@ -958,25 +1213,321 @@ async function purgeMissing(): Promise<void> {
   font-weight: 600;
 }
 
-/* 外观模式三枚分段按钮必须保持一行；窄列里换行会压到下方主题区 */
-.theme-mode-row {
-  align-items: flex-start;
-  gap: 18px;
+/* 外观模式：并入主题卡标题行，与主题网格成为一个整体 */
+.theme-mode-head {
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 16px;
 }
 
-.theme-mode-row .row-label {
+.theme-mode-head > div:first-child {
+  flex: 1 1 240px;
   min-width: 0;
 }
 
-.theme-mode-row :deep(.el-radio-group) {
+.theme-mode-head .appearance-segment {
   display: inline-flex;
-  flex-wrap: nowrap;
-  flex-shrink: 0;
+  flex-direction: row;
+  flex: 0 0 auto;
+  width: 340px;
+  max-width: 100%;
+  gap: 0;
+  padding: 2px;
+  border: 1px solid color-mix(in srgb, var(--md-border) 82%, transparent);
+  border-radius: 9px;
+  background: var(--md-soft-bg);
 }
 
-.theme-mode-row :deep(.el-radio-button__inner) {
-  padding: 6px 11px;
+.appearance-segment button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1 1 0;
+  min-width: 0;
+  gap: 6px;
+  height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--el-text-color-secondary);
+  font: inherit;
+  font-size: var(--md-font-caption);
   white-space: nowrap;
+  cursor: pointer;
+  box-shadow: none;
+  transition: background 0.15s, color 0.15s, box-shadow 0.15s;
+}
+
+.appearance-segment button:hover {
+  background: color-mix(in srgb, var(--md-surface) 52%, transparent);
+  color: var(--el-text-color-primary);
+}
+
+.appearance-segment button.active {
+  background: var(--md-surface);
+  color: var(--el-text-color-primary);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12), 0 0 0 1px color-mix(in srgb, var(--md-border) 70%, transparent);
+}
+
+.workspace-layout-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.workspace-layout-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: var(--md-surface);
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s, box-shadow 0.15s, transform 0.15s;
+}
+
+.workspace-layout-card:hover {
+  border-color: color-mix(in srgb, var(--el-color-primary) 24%, var(--md-border));
+}
+
+.workspace-layout-card.active {
+  border-color: color-mix(in srgb, var(--el-color-primary) 52%, var(--md-border));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--el-color-primary) 9%, transparent);
+}
+
+.wl-preview {
+  display: grid;
+  grid-template-columns: 22% minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  flex: 0 0 94px;
+  gap: 3px;
+  width: 94px;
+  height: 58px;
+  padding: 4px;
+  border: 1px solid var(--md-border);
+  border-radius: 6px;
+  background: var(--md-chrome-bg);
+}
+
+.wl-global-tabs {
+  display: none;
+}
+
+.wl-side {
+  grid-column: 1;
+  grid-row: 1 / -1;
+  width: auto;
+  border-radius: 2px;
+  background: var(--md-soft-bg);
+}
+
+.wl-main {
+  display: flex;
+  grid-column: 2;
+  grid-row: 1 / -1;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 3px;
+  border: 1px solid var(--md-border);
+  border-radius: 2px;
+  background: var(--md-editor-bg);
+}
+
+.wl-tabs {
+  display: flex;
+  gap: 2px;
+  height: 9px;
+}
+
+.wl-tabs b {
+  flex: 1;
+  border-radius: 2px;
+  background: var(--md-soft-bg);
+}
+
+.wl-tabs b:first-child {
+  background: color-mix(in srgb, var(--el-color-primary) 18%, var(--md-surface));
+}
+
+.wl-editor {
+  flex: 1;
+  border: 1px solid color-mix(in srgb, var(--md-border) 70%, transparent);
+  border-radius: 2px;
+  background: var(--md-surface);
+}
+
+.wl-preview[data-tab='classic'] {
+  grid-template-rows: 12px minmax(0, 1fr);
+}
+
+.wl-preview[data-tab='classic'] .wl-global-tabs {
+  display: flex;
+  grid-column: 1 / -1;
+  grid-row: 1;
+  gap: 2px;
+  height: 12px;
+}
+
+.wl-preview[data-tab='classic'] .wl-global-tabs b {
+  flex: 1;
+  border-radius: 3px 3px 0 0;
+  background: var(--md-soft-bg);
+}
+
+.wl-preview[data-tab='classic'] .wl-global-tabs b:first-child {
+  background: var(--md-surface);
+  box-shadow: inset 0 0 0 1px var(--md-border);
+}
+
+.wl-preview[data-tab='classic'] .wl-side,
+.wl-preview[data-tab='classic'] .wl-main {
+  grid-row: 2;
+}
+
+.wl-preview[data-tab='classic'] .wl-tabs {
+  display: none;
+}
+
+.wl-preview[data-surface='rounded'] {
+  padding: 4px;
+  border-radius: 10px;
+}
+
+.wl-preview[data-surface='rounded'] .wl-side,
+.wl-preview[data-surface='rounded'] .wl-main,
+.wl-preview[data-surface='rounded'] .wl-editor {
+  border-radius: 5px;
+}
+
+.wl-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.wl-copy b {
+  color: var(--el-text-color-primary);
+  font-size: var(--md-font-body);
+  font-weight: 600;
+}
+
+.wl-copy small {
+  color: var(--el-text-color-placeholder);
+  font-size: var(--md-font-caption);
+  line-height: 1.45;
+}
+
+.wl-check {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--el-color-primary);
+  color: #fff;
+}
+
+.module-order-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--md-line);
+  border-radius: 12px;
+  background: var(--md-surface);
+}
+
+.module-order-editor {
+  display: flex;
+  width: 100%;
+  flex-direction: column;
+  padding: 0;
+  border: 1px solid var(--md-border);
+  border-radius: 10px;
+  background: var(--md-surface);
+  overflow: hidden;
+}
+
+.module-order-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 42px;
+  padding: 0 8px 0 12px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.module-order-item + .module-order-item {
+  border-top: 1px solid var(--md-line);
+}
+
+.module-order-index {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  background: var(--md-soft-bg);
+  color: var(--el-text-color-secondary);
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.module-order-name {
+  flex: 1;
+  min-width: 0;
+  color: var(--el-text-color-primary);
+  font-size: var(--md-font-meta);
+  font-weight: 500;
+}
+
+.module-order-actions {
+  display: inline-flex;
+  gap: 2px;
+}
+
+.module-order-actions button {
+  display: grid;
+  place-items: center;
+  width: 27px;
+  height: 27px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--md-soft-bg);
+  color: var(--el-text-color-regular);
+  cursor: pointer;
+}
+
+.module-order-actions button:hover:not(:disabled) {
+  background: var(--md-hover);
+  color: var(--el-text-color-primary);
+}
+
+.module-order-actions button:disabled {
+  opacity: 0.22;
+  background: transparent;
+  cursor: default;
+}
+
+@media (max-width: 920px) {
+  .workspace-layout-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 /* 三个检索模式在 760px 设置窗里横向放不下，标签独占一行、控件换到下一行 */
@@ -991,31 +1542,33 @@ async function purgeMissing(): Promise<void> {
 }
 
 :deep(.search-mode-row .el-radio-group) {
-  width: 100%;
+  width: min(340px, 100%);
 }
 
 .row-label {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   min-width: 0;
-  font-size: 13px;
+  font-size: var(--md-font-body);
+  font-weight: 500;
   color: var(--el-text-color-primary);
 }
 
 .row-hint {
-  font-size: 11px;
+  font-size: var(--md-font-caption);
   color: var(--el-text-color-placeholder);
-  line-height: 1.4;
-  word-break: break-all;
+  line-height: 1.5;
+  word-break: normal;
+  overflow-wrap: anywhere;
 }
 
 .theme-section {
   margin-top: 14px;
-  padding: 10px;
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 10px;
-  background: var(--el-fill-color-blank);
+  padding: 14px;
+  border: 0;
+  border-radius: var(--md-radius-md);
+  background: var(--md-soft-bg);
 }
 
 .theme-section-head {
@@ -1033,22 +1586,25 @@ async function purgeMissing(): Promise<void> {
 }
 
 .theme-section-head strong {
-  font-size: 13px;
+  font-size: var(--md-font-body);
+  font-weight: 600;
   color: var(--el-text-color-primary);
 }
 
 .theme-section-head span {
-  font-size: 11px;
+  font-size: var(--md-font-caption);
   color: var(--el-text-color-secondary);
 }
 
 .theme-count {
   flex-shrink: 0;
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: var(--el-fill-color-light);
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: var(--md-surface);
   color: var(--el-text-color-secondary);
-  font-size: 10px;
+  font-size: var(--md-font-caption);
+  line-height: 20px;
 }
 
 .theme-gallery {
@@ -1063,9 +1619,9 @@ async function purgeMissing(): Promise<void> {
   flex-direction: column;
   min-width: 0;
   padding: 7px;
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 9px;
-  background: var(--el-fill-color-blank);
+  border: 1px solid transparent;
+  border-radius: var(--md-radius-sm);
+  background: var(--md-surface);
   font: inherit;
   text-align: left;
   cursor: pointer;
@@ -1073,8 +1629,8 @@ async function purgeMissing(): Promise<void> {
 }
 
 .theme-card:hover {
-  border-color: var(--el-border-color);
-  background: var(--el-fill-color-light);
+  border-color: var(--md-line);
+  background: var(--md-surface);
   transform: translateY(-1px);
 }
 
@@ -1332,8 +1888,8 @@ async function purgeMissing(): Promise<void> {
 
 /* 雾青：雾面分层 */
 .pv-glass .tt-top { background: color-mix(in srgb, var(--tt-panel) 52%, transparent); }
-.pv-glass .tt-side { inset: 15px auto 7px 7px; width: 24%; border: 1px solid color-mix(in srgb, var(--tt-text) 13%, transparent); border-radius: 7px; background: color-mix(in srgb, var(--tt-panel) 60%, transparent); }
-.pv-glass .tt-body { inset: 15px 7px 7px 33%; border: 1px solid color-mix(in srgb, var(--tt-text) 12%, transparent); border-radius: 7px; background: color-mix(in srgb, var(--tt-panel) 48%, transparent); }
+.pv-glass .tt-side { inset: 15px auto 7px 7px; width: 24%; border: 1px solid color-mix(in srgb, var(--tt-text) 13%, transparent); border-radius: 6px; background: color-mix(in srgb, var(--tt-panel) 60%, transparent); }
+.pv-glass .tt-body { inset: 15px 7px 7px 33%; border: 1px solid color-mix(in srgb, var(--tt-text) 12%, transparent); border-radius: 6px; background: color-mix(in srgb, var(--tt-panel) 48%, transparent); }
 .pv-glass .tt-row { top: 28px; flex-direction: column; gap: 3px; }
 .pv-glass .tt-card { height: 11px; border-radius: 5px; background: color-mix(in srgb, var(--tt-panel) 70%, transparent); }
 .pv-glass .tt-line { display: none; }
@@ -1460,19 +2016,19 @@ async function purgeMissing(): Promise<void> {
   flex-shrink: 0;
   height: 26px;
   padding: 0 8px;
-  border: 1px solid var(--el-color-primary-light-7);
+  border: 0;
   border-radius: 6px;
-  background: var(--md-surface);
-  color: var(--el-color-primary);
+  background: var(--md-soft-bg);
+  color: var(--el-text-color-secondary);
   font: inherit;
-  font-size: 10px;
+  font-size: 10.5px;
   cursor: pointer;
-  transition: background 0.14s, border-color 0.14s, color 0.14s;
+  transition: background 0.14s, color 0.14s;
 }
 
 .option-play:hover {
-  background: var(--el-color-primary-light-9);
-  border-color: var(--el-color-primary-light-5);
+  background: var(--md-hover);
+  color: var(--el-color-primary);
 }
 
 .option-play:disabled {
@@ -1510,6 +2066,45 @@ async function purgeMissing(): Promise<void> {
   margin-top: 10px;
 }
 
+.about-update-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.about-update-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  width: 100%;
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--el-color-primary) 24%, var(--md-border));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--el-color-primary) 7%, var(--md-surface));
+}
+
+.about-update-banner > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.about-update-banner strong {
+  font-size: 12px;
+  color: var(--el-text-color-primary);
+}
+
+.about-update-banner span {
+  font-size: 10.5px;
+  color: var(--el-text-color-secondary);
+}
+
 .footer-hint {
   float: left;
   font-size: 11px;
@@ -1522,4 +2117,123 @@ async function purgeMissing(): Promise<void> {
   .startup-options { grid-template-columns: 1fr; }
   .row { align-items: flex-start; flex-wrap: wrap; }
 }
+
+/* AI 面板形态选择 */
+.cap-mode-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
+.cap-mode-item { display: flex; flex-direction: column; gap: 5px; min-width: 0; padding: 9px; border: 1px solid var(--md-line); border-radius: var(--md-radius-sm); background: var(--md-surface); color: inherit; text-align: left; white-space: normal; cursor: pointer; font-family: inherit; }
+.cap-mode-item:hover { border-color: var(--md-line-strong); }
+.cap-mode-item.active { border-color: color-mix(in srgb, var(--el-color-primary) 45%, transparent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--el-color-primary) 22%, transparent); }
+.cap-mode-item b { font-size: var(--md-font-meta); }
+.cap-mode-item small { display: block; color: var(--el-text-color-secondary); font-size: var(--md-font-caption); line-height: 1.5; white-space: normal; overflow-wrap: anywhere; }
+.cap-mode-shot { position: relative; display: block; height: 48px; border: 1px solid var(--md-line); border-radius: 6px; background: var(--md-soft-bg); overflow: hidden; }
+.cap-mode-pane { position: absolute; inset: 0; background: repeating-linear-gradient(180deg, color-mix(in srgb, var(--el-text-color-primary) 6%, transparent) 0 6px, transparent 6px 14px); opacity: .7; }
+.cap-mode-card { position: absolute; border: 1px solid color-mix(in srgb, var(--el-color-primary) 55%, var(--md-line)); border-radius: 4px; background: color-mix(in srgb, var(--md-surface) 88%, transparent); }
+.cap-mode-shot[data-mode="drawer"] .cap-mode-card { top: 4px; right: calc(42% + 4px); bottom: 4px; width: 32%; }
+.cap-mode-shot[data-mode="full"] .cap-mode-card { top: 4px; bottom: 4px; left: 4px; width: calc(58% - 8px); }
+.cap-mode-shot[data-mode="float"] .cap-mode-card { top: 11px; left: 26%; width: 34%; height: 26px; }
+.cap-mode-shot[data-mode="drawer"] .cap-mode-pane,
+.cap-mode-shot[data-mode="full"] .cap-mode-pane,
+.cap-mode-shot[data-mode="float"] .cap-mode-pane { right: 42%; border-right: 1px solid var(--md-line); }
+.cap-mode-shot[data-mode="app-full"] { background: color-mix(in srgb, var(--el-text-color-primary) 10%, transparent); }
+.cap-mode-shot[data-mode="app-full"] .cap-mode-pane,
+.cap-mode-shot[data-mode="app-drawer"] .cap-mode-pane { opacity: .25; }
+.cap-mode-shot[data-mode="app-full"] .cap-mode-card { inset: 3px; border-radius: 5px; }
+.cap-mode-shot[data-mode="app-drawer"] { background: color-mix(in srgb, var(--el-text-color-primary) 10%, transparent); }
+.cap-mode-shot[data-mode="app-drawer"] .cap-mode-card { top: 2px; right: 2px; bottom: 2px; width: 38%; border-radius: 0; }
+.cap-mode-shot[data-mode="app-full"] .cap-mode-card::before,
+.cap-mode-shot[data-mode="app-drawer"] .cap-mode-card::before { content: ""; position: absolute; inset: 0 0 auto; height: 8px; border-bottom: 1px solid var(--md-line); background: color-mix(in srgb, var(--el-text-color-primary) 8%, transparent); }
+
+/* 通用设置与 AI 工作台共用同一套控件几何 */
+.settings-panel :deep(.el-input__wrapper),
+.settings-panel :deep(.el-select__wrapper) {
+  min-height: var(--md-control-h);
+  padding: 1px 10px;
+  border-radius: var(--md-radius-sm) !important;
+  background: var(--md-soft-bg);
+  box-shadow: none;
+}
+
+.settings-panel :deep(.el-input__wrapper:hover),
+.settings-panel :deep(.el-select__wrapper:hover) {
+  box-shadow: inset 0 0 0 1px var(--md-line);
+}
+
+.settings-panel :deep(.el-input__wrapper.is-focus),
+.settings-panel :deep(.el-select__wrapper.is-focused) {
+  background: var(--md-surface);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--el-color-primary) 45%, transparent), var(--md-focus-ring);
+}
+
+.settings-panel :deep(.el-button) {
+  height: var(--md-control-h);
+  padding: 0 12px;
+  border-radius: var(--md-radius-sm) !important;
+  font-size: var(--md-font-meta);
+}
+
+.settings-panel :deep(.el-button--primary),
+:global(.settings-dialog .el-dialog__footer .el-button--primary) {
+  --el-button-bg-color: var(--md-action-bg);
+  --el-button-border-color: var(--md-action-bg);
+  --el-button-hover-bg-color: var(--md-action-hover);
+  --el-button-hover-border-color: var(--md-action-hover);
+  --el-button-text-color: var(--md-action-fg);
+  --el-button-hover-text-color: var(--md-action-fg);
+}
+
+/* 通用一体式分段器：所有设置组共用同一轨道、同一高度、同一激活态，长文案不换行 */
+.settings-panel :deep(.settings-segmented) {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  box-sizing: border-box;
+  width: min(340px, 100%);
+  gap: 0;
+  padding: 2px;
+  border: 1px solid color-mix(in srgb, var(--md-border) 82%, transparent);
+  border-radius: 9px;
+  background: var(--md-soft-bg);
+}
+
+.settings-panel :deep(.settings-segmented .el-radio-button) {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.settings-panel :deep(.settings-segmented .el-radio-button__inner) {
+  width: 100%;
+  height: 26px;
+  padding: 0 8px;
+  border: 0 !important;
+  border-radius: 6px !important;
+  outline: none !important;
+  background: transparent !important;
+  color: var(--el-text-color-secondary);
+  font-size: var(--md-font-caption);
+  line-height: 26px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: none !important;
+}
+
+.settings-panel :deep(.settings-segmented .el-radio-button__inner:hover) {
+  background: color-mix(in srgb, var(--md-surface) 52%, transparent) !important;
+  color: var(--el-text-color-primary);
+}
+
+.settings-panel :deep(.settings-segmented .el-radio-button.is-active .el-radio-button__inner) {
+  background: var(--md-surface) !important;
+  color: var(--el-text-color-primary);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12), 0 0 0 1px color-mix(in srgb, var(--md-border) 70%, transparent) !important;
+}
+
+.settings-panel :deep(.settings-segmented .el-radio-button__original-radio:focus-visible + .el-radio-button__inner) {
+  outline: 2px solid color-mix(in srgb, var(--el-color-primary) 42%, transparent) !important;
+  outline-offset: -2px;
+}
+
+@media (max-width: 720px) { .cap-mode-grid { grid-template-columns: 1fr; } }
 </style>

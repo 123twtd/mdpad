@@ -9,9 +9,46 @@ import { readJsonFile, writeJsonFile } from './jsonStore'
  */
 
 let dataDir = ''
+let changeListener: (() => void) | null = null
+let dirWatcher: fs.FSWatcher | null = null
+let notifyTimer: ReturnType<typeof setTimeout> | null = null
+let selfWriteSignature = ''
 
 function getFilePath(): string {
   return path.join(dataDir, 'categories.json')
+}
+
+/** 外部进程（AI 的 fs_write / shell）改写 categories.json 时，防抖后通知渲染层重载。 */
+function scheduleChangeNotice(): void {
+  if (notifyTimer) return
+  notifyTimer = setTimeout(() => {
+    notifyTimer = null
+    // 与最近一次本进程写入逐字节比对；外部写入即使发生在保存后 900ms 内也不会被吞。
+    try {
+      const raw = fs.readFileSync(getFilePath(), 'utf-8')
+      if (raw === selfWriteSignature) return
+    } catch {
+      /* 文件正在替换时读失败：宁可让渲染层重读一次 */
+    }
+    changeListener?.()
+  }, 220)
+}
+
+function startCategoryWatcher(): void {
+  if (dirWatcher) return
+  try {
+    // 监听目录而不是文件：AI 常用临时文件 + rename 原子替换，文件 watcher 会失效。
+    dirWatcher = fs.watch(dataDir, (_event, filename) => {
+      if (filename && path.basename(String(filename)) !== 'categories.json') return
+      scheduleChangeNotice()
+    })
+    dirWatcher.on('error', () => {
+      dirWatcher?.close()
+      dirWatcher = null
+    })
+  } catch {
+    dirWatcher = null
+  }
 }
 
 function sanitizeNode(value: unknown, seenIds: Set<string>, depth = 0): CategoryNode | null {
@@ -60,11 +97,13 @@ export function sanitizeCategoryData(value: unknown): CategoryData {
   return { roots }
 }
 
-export function initCategoryStore(dir: string): void {
+export function initCategoryStore(dir: string, onChange?: () => void): void {
   dataDir = dir
+  changeListener = onChange ?? null
   if (!fs.existsSync(getFilePath())) {
     writeJsonFile(getFilePath(), { roots: [] } satisfies CategoryData)
   }
+  startCategoryWatcher()
 }
 
 export function loadCategories(): CategoryData {
@@ -72,7 +111,11 @@ export function loadCategories(): CategoryData {
 }
 
 export function saveCategories(data: CategoryData): void {
-  writeJsonFile(getFilePath(), sanitizeCategoryData(data))
+  // 目录 watcher 会看到本次 rename；记录规范化后的完整内容，通知前逐字节比对，
+  // 既不为自己的保存抖动，也不会吞掉紧随其后的外部写入。
+  const sanitized = sanitizeCategoryData(data)
+  writeJsonFile(getFilePath(), sanitized)
+  selfWriteSignature = JSON.stringify(sanitized, null, 2)
 }
 
 /** 文件在磁盘上重命名后，把分类里所有对旧路径的引用改成新路径 */

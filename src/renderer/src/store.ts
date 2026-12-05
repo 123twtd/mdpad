@@ -1,8 +1,9 @@
 import { ref, computed } from 'vue'
-import type { TabInfo, ViewMode, AppSettings, FloatingPanelState, HistoryEntry, CategoryData, CategoryNode, FileCategory, SessionTabState, FileReadResult, SidebarModuleOrder } from '../../shared/types'
+import type { TabInfo, ViewMode, AppSettings, FloatingPanelState, HistoryEntry, CategoryData, CategoryNode, FileCategory, SessionTabState, FileReadResult, SidebarModuleOrder, SidebarModuleWeights } from '../../shared/types'
 import { detectFileCategory } from './utils/fileCategory'
 import { DEFAULT_SETTINGS, clampSidebarWidth } from '../../shared/defaults'
 import { normalizePathKey } from '../../shared/pathUtils'
+import { isOfficeFile } from './lib/officePreview'
 
 /** 全局状态管理 */
 
@@ -26,6 +27,7 @@ export function createNewTab(): TabInfo {
     // 新文档默认按 Markdown 对待：本应用的主用途是 Markdown，
     // 且保存时默认 .md 扩展；这样新建后立刻粘贴截图 / 写语法都能直接生效。
     fileName: '无标题.md',
+    kind: 'text',
     content: '',
     originalContent: '',
     encoding: 'utf-8',
@@ -282,18 +284,30 @@ export const sidebarAiHeight = ref(270)
 export const sidebarHistoryOpen = ref(true)
 export const sidebarCategoryOpen = ref(true)
 export const sidebarAiOpen = ref(true)
-export const sidebarModuleOrder = ref<SidebarModuleOrder>('category-history')
+export const sidebarModuleOrder = ref<SidebarModuleOrder>('ai-category-history')
+export const sidebarModuleWeights = ref<SidebarModuleWeights>({ ...DEFAULT_SETTINGS.sidebarModuleWeights })
 
-// 设置入口：AI 面板不再自带一层配置弹层，统一跳到主设置
-export type SettingsGroup = 'appearance' | 'layout' | 'startup' | 'editor' | 'behavior' | 'ai' | 'history' | 'about'
+// 设置入口：通用设置只管工作台/编辑器/历史；AI 配置走独立的 AI 工作台
+export type SettingsGroup = 'appearance' | 'layout' | 'startup' | 'editor' | 'behavior' | 'history' | 'about'
 export const settingsVisible = ref(false)
 export const settingsGroup = ref<SettingsGroup>('appearance')
+/** AI 工作台：独立于通用设置的配置入口 */
+export const aiWorkbenchVisible = ref(false)
 /** AgentSettings 保存后 +1，AI 面板据此重新读取配置 */
 export const aiConfigVersion = ref(0)
 
 export function openSettings(group: SettingsGroup = 'appearance'): void {
   settingsGroup.value = group
   settingsVisible.value = true
+}
+
+/** 打开 AI 工作台时要落在哪个分组：对话里的「细粒度设置」直接进运行与权限 */
+export type AiWorkbenchTab = 'model' | 'behavior' | 'runtime' | 'tools' | 'exts'
+export const aiWorkbenchTab = ref<AiWorkbenchTab>('model')
+
+export function openAiWorkbench(tab: AiWorkbenchTab = 'model'): void {
+  aiWorkbenchTab.value = tab
+  aiWorkbenchVisible.value = true
 }
 
 export function bumpAiConfig(): void {
@@ -329,9 +343,6 @@ export async function setFloatingPanelOpen(id: string, open: boolean): Promise<v
   await updateFloatingPanel(id, { open })
 }
 
-export async function openFloatingPanel(id = 'component-1'): Promise<void> {
-  await setFloatingPanelOpen(id, true)
-}
 
 export async function closeFloatingPanel(id = 'component-1'): Promise<void> {
   await setFloatingPanelOpen(id, false)
@@ -388,6 +399,7 @@ function syncSidebarState(patch?: Partial<AppSettings>): void {
   if (!patch || 'sidebarCategoryOpen' in patch) sidebarCategoryOpen.value = settings.value.sidebarCategoryOpen
   if (!patch || 'sidebarAiOpen' in patch) sidebarAiOpen.value = settings.value.sidebarAiOpen
   if (!patch || 'sidebarModuleOrder' in patch) sidebarModuleOrder.value = settings.value.sidebarModuleOrder
+  if (!patch || 'sidebarModuleWeights' in patch) sidebarModuleWeights.value = { ...settings.value.sidebarModuleWeights }
 }
 
 /** 折叠 / 展开侧边栏并持久化。所有入口（标题栏、侧栏按钮、快捷键）共用。 */
@@ -454,6 +466,7 @@ export async function resetAppSettings(): Promise<void> {
     sidebarCategoryOpen: d.sidebarCategoryOpen,
     sidebarAiOpen: d.sidebarAiOpen,
     sidebarModuleOrder: d.sidebarModuleOrder,
+    sidebarModuleWeights: { ...d.sidebarModuleWeights },
     categoryExpandedIds: d.categoryExpandedIds,
     categoryExpandInitialized: d.categoryExpandInitialized,
     historyCollapsedGroups: d.historyCollapsedGroups,
@@ -474,6 +487,7 @@ export async function persistSession(): Promise<void> {
   const sessionTabs: SessionTabState[] = tabs.value.map((t) => ({
     filePath: t.filePath,
     fileName: t.fileName,
+    kind: t.kind ?? 'text',
     // 未修改的已有文件不存全文，避免把大文件/大 Base64 塞进 settings.json
     content: t.isModified || !t.filePath ? t.content : undefined,
     encoding: t.encoding,
@@ -533,6 +547,7 @@ export async function restoreSession(): Promise<number> {
   for (const s of session) {
     const tab = createNewTab()
     tab.fileName = s.fileName || '无标题.md'
+    tab.kind = s.kind ?? (s.filePath && isOfficeFile(s.filePath) ? 'office' : 'text')
     tab.encoding = s.encoding
     tab.lineEnding = s.lineEnding
     tab.fileCategory = s.fileCategory
@@ -544,6 +559,19 @@ export async function restoreSession(): Promise<number> {
     if (s.filePath) {
       let effectivePath = s.filePath
       tab.filePath = effectivePath
+      if (tab.kind === 'office') {
+        // Office 标签不读正文，只确认文件仍在；版式预览由标签自己重新生成。
+        const stat = await window.mdpad.file.stat(effectivePath)
+        if (!stat.exists) continue
+        tab.fileSize = stat.size
+        tab.fileMtimeMs = stat.mtimeMs
+        tab.content = ''
+        tab.originalContent = ''
+        tab.isModified = false
+        addTab(tab)
+        restored++
+        continue
+      }
       let disk: FileReadResult | null = null
       try {
         disk = await window.mdpad.file.openPath(effectivePath)
@@ -629,6 +657,39 @@ export async function openFileInTab(filePath: string, allowRelocate = true): Pro
     activeTabId.value = existing.id
     return existing
   }
+
+  // Office 文档不按 UTF-8 文本硬读：作为只读版式标签打开，渲染交给 OfficeDocumentPane。
+  if (isOfficeFile(filePath)) {
+    const fileName = filePath.split(/[\\/]/).pop() || filePath
+    const category = detectFileCategory(filePath)
+    const stat = await window.mdpad.file.stat(filePath)
+    if (!stat.exists) return null
+    const tab = createNewTab()
+    tab.filePath = filePath
+    tab.fileName = fileName
+    tab.kind = 'office'
+    tab.content = ''
+    tab.originalContent = ''
+    tab.fileCategory = category
+    tab.fileMtimeMs = stat.mtimeMs
+    tab.fileSize = stat.size
+    tab.isModified = false
+    tab.viewMode = 'preview'
+    addTab(tab)
+    try {
+      await window.mdpad.history.add({
+        filePath,
+        fileName,
+        fileSize: stat.size,
+        fileCategory: category
+      })
+      await loadHistory()
+    } catch (historyError) {
+      console.error('记录历史失败:', historyError)
+    }
+    return tab
+  }
+
   try {
     const result = await window.mdpad.file.openPath(filePath)
     const fileName = filePath.split(/[\\/]/).pop() || filePath

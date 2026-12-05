@@ -5,6 +5,7 @@ import { getAgentConfig } from './agentBridge'
 import type {
   AgentConversation,
   AgentConversationMeta,
+  AgentDenialRecord,
   AgentProject,
   AgentRunScope
 } from '../shared/types'
@@ -192,7 +193,9 @@ function readConversations(): AgentConversationMeta[] {
       updatedAt: data.updatedAt || 0,
       order: Number.isFinite(data.order) ? Number(data.order) : 0,
       turns: Array.isArray(data.turns) ? data.turns.length : 0,
-      session: data.session ?? null
+      session: data.session ?? null,
+      skills: Array.isArray(data.skills) ? data.skills : [],
+      tools: Array.isArray(data.tools) ? data.tools : []
     })
   }
   return out
@@ -209,7 +212,9 @@ export function listConversations(projectId?: string | null): AgentConversationM
 function saveConversationMeta(meta: AgentConversationMeta): void {
   const existing = readJson<AgentConversation | null>(conversationFile(meta.id), null)
   const turns = Array.isArray(existing?.turns) ? existing!.turns : []
+  // 保留 writeGrants / commandGrants / pendingDenials：搬项目不该顺手清掉授权与待处理拒绝
   writeJson(conversationFile(meta.id), {
+    ...(existing ?? {}),
     id: meta.id,
     projectId: meta.projectId ?? null,
     title: meta.title,
@@ -217,6 +222,8 @@ function saveConversationMeta(meta: AgentConversationMeta): void {
     updatedAt: meta.updatedAt,
     order: meta.order,
     session: meta.session ?? null,
+    skills: meta.skills ?? [],
+    tools: meta.tools ?? [],
     turns
   } satisfies AgentConversation)
 }
@@ -238,7 +245,9 @@ export function createConversation(input: { projectId?: string | null; title?: s
     updatedAt: stamp,
     order,
     turns: 0,
-    session: null
+    session: null,
+    skills: [],
+    tools: []
   }
   writeJson(conversationFile(meta.id), { ...meta, turns: [] } satisfies AgentConversation)
   return meta
@@ -252,7 +261,17 @@ export function readConversation(id: string): AgentConversation {
 
 export function saveConversation(
   id: string,
-  patch: { title?: string; turns?: unknown[]; session?: string | null }
+  patch: {
+    title?: string
+    turns?: unknown[]
+    session?: string | null
+    skills?: string[]
+    tools?: string[]
+    expert?: string
+    writeGrants?: string[]
+    commandGrants?: string[]
+    pendingDenials?: AgentDenialRecord[]
+  }
 ): AgentConversationMeta {
   const existing = readJson<AgentConversation | null>(conversationFile(id), null)
   if (!existing) throw new Error('对话不存在')
@@ -261,6 +280,12 @@ export function saveConversation(
     title: (patch.title ?? existing.title) || '新对话',
     turns: Array.isArray(patch.turns) ? patch.turns : existing.turns ?? [],
     session: patch.session !== undefined ? patch.session : existing.session ?? null,
+    skills: patch.skills !== undefined ? patch.skills : existing.skills ?? [],
+    tools: patch.tools !== undefined ? patch.tools : existing.tools ?? [],
+    expert: patch.expert !== undefined ? patch.expert : existing.expert ?? '',
+    writeGrants: patch.writeGrants !== undefined ? patch.writeGrants : existing.writeGrants ?? [],
+    commandGrants: patch.commandGrants !== undefined ? patch.commandGrants : existing.commandGrants ?? [],
+    pendingDenials: patch.pendingDenials !== undefined ? patch.pendingDenials : existing.pendingDenials ?? [],
     updatedAt: Date.now()
   }
   writeJson(conversationFile(id), next)
@@ -272,7 +297,13 @@ export function saveConversation(
     updatedAt: next.updatedAt,
     order: Number.isFinite(next.order) ? Number(next.order) : 0,
     turns: next.turns.length,
-    session: next.session ?? null
+    session: next.session ?? null,
+    skills: next.skills ?? [],
+    tools: next.tools ?? [],
+    expert: next.expert ?? '',
+    writeGrants: next.writeGrants ?? [],
+    commandGrants: next.commandGrants ?? [],
+    pendingDenials: next.pendingDenials ?? []
   }
 }
 

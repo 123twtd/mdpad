@@ -1,8 +1,9 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import type { AppIconVariant, AppSettings, DarkPalette, FloatingPanelState, SessionTabState, ViewMode } from '../shared/types'
+import type { AppIconVariant, AppSettings, DarkPalette, FloatingPanelState, SessionTabState, SidebarModuleOrder, SidebarModuleWeights, ViewMode } from '../shared/types'
 import {
   DEFAULT_SETTINGS,
+  DOCK_PANEL_MAX_WIDTH,
   FLOATING_PANEL_MAX_HEIGHT,
   FLOATING_PANEL_MAX_WIDTH,
   FLOATING_PANEL_MIN_HEIGHT,
@@ -32,6 +33,43 @@ const DARK_PALETTES: DarkPalette[] = [
 ]
 
 const APP_ICON_VARIANTS: AppIconVariant[] = ['a', 'b', 'c', 'd', 'e', 'f']
+
+const SIDEBAR_MODULE_ORDERS: SidebarModuleOrder[] = [
+  'ai-category-history',
+  'ai-history-category',
+  'category-ai-history',
+  'category-history-ai',
+  'history-ai-category',
+  'history-category-ai'
+]
+
+function normalizeSidebarModuleOrder(value: unknown): SidebarModuleOrder {
+  if (value === 'category-history') return 'ai-category-history'
+  if (value === 'history-category') return 'ai-history-category'
+  if (SIDEBAR_MODULE_ORDERS.includes(value as SidebarModuleOrder)) {
+    return value as SidebarModuleOrder
+  }
+  return DEFAULT_SETTINGS.sidebarModuleOrder
+}
+
+/** 三段高度权重必须全为正数；旧设置没有该字段时用旧 AI/历史高度估一个初始比例。 */
+function normalizeSidebarModuleWeights(value: unknown, legacyAiHeight?: unknown, legacyHistoryHeight?: unknown): SidebarModuleWeights {
+  const source = value && typeof value === 'object' ? (value as Record<string, unknown>) : {}
+  const fallback = DEFAULT_SETTINGS.sidebarModuleWeights
+  const legacyAi = Number(legacyAiHeight)
+  const legacyHistory = Number(legacyHistoryHeight)
+  const pick = (key: keyof SidebarModuleWeights, legacy: number): number => {
+    const current = Number(source[key])
+    if (Number.isFinite(current) && current > 0) return Math.min(4000, Math.max(20, current))
+    if (Number.isFinite(legacy) && legacy > 0) return Math.min(4000, Math.max(20, legacy))
+    return fallback[key]
+  }
+  return {
+    ai: pick('ai', legacyAi),
+    category: pick('category', fallback.category),
+    history: pick('history', legacyHistory)
+  }
+}
 
 /**
  * 应用设置管理：JSON 持久化到 %APPDATA%/MdPad/settings.json
@@ -142,12 +180,13 @@ function normalizeFloatingPanels(value: unknown): FloatingPanelState[] {
         ? panel.dock
         : 'none'
     const docked = dock !== 'none' && booleanOr(panel.docked, false)
+    const widthMax = docked ? DOCK_PANEL_MAX_WIDTH : FLOATING_PANEL_MAX_WIDTH
     panels.push({
       id: panel.id,
       open: booleanOr(panel.open, false),
       x: numberInRange(panel.x, 0, 0, 5000),
       y: numberInRange(panel.y, 98, 98, 5000),
-      width: numberInRange(panel.width, 440, FLOATING_PANEL_MIN_WIDTH, FLOATING_PANEL_MAX_WIDTH),
+      width: numberInRange(panel.width, 440, FLOATING_PANEL_MIN_WIDTH, widthMax),
       height: numberInRange(panel.height, 560, FLOATING_PANEL_MIN_HEIGHT, FLOATING_PANEL_MAX_HEIGHT),
       dock,
       docked,
@@ -216,7 +255,22 @@ export function normalizeSettings(input: Partial<AppSettings>): AppSettings {
     sidebarHistoryOpen: booleanOr(merged.sidebarHistoryOpen, DEFAULT_SETTINGS.sidebarHistoryOpen),
     sidebarCategoryOpen: booleanOr(merged.sidebarCategoryOpen, DEFAULT_SETTINGS.sidebarCategoryOpen),
     sidebarAiOpen: booleanOr(merged.sidebarAiOpen, DEFAULT_SETTINGS.sidebarAiOpen),
-    sidebarModuleOrder: merged.sidebarModuleOrder === 'history-category' ? 'history-category' : 'category-history',
+    aiCapPanelMode:
+      merged.aiCapPanelMode === 'full' ||
+      merged.aiCapPanelMode === 'float' ||
+      merged.aiCapPanelMode === 'drawer' ||
+      merged.aiCapPanelMode === 'app-full' ||
+      merged.aiCapPanelMode === 'app-drawer'
+        ? merged.aiCapPanelMode
+        : DEFAULT_SETTINGS.aiCapPanelMode,
+    sidebarModuleOrder: normalizeSidebarModuleOrder(merged.sidebarModuleOrder),
+    sidebarModuleWeights: normalizeSidebarModuleWeights(
+      merged.sidebarModuleWeights,
+      merged.sidebarAiHeight,
+      merged.sidebarHistoryHeight
+    ),
+    tabLayout: merged.tabLayout === 'compact' ? 'compact' : 'classic',
+    workspaceSurface: merged.workspaceSurface === 'rounded' ? 'rounded' : 'flat',
     windowBounds: {
       x: Number.isFinite(bounds.x) ? bounds.x : undefined,
       y: Number.isFinite(bounds.y) ? bounds.y : undefined,

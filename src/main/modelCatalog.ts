@@ -1,5 +1,6 @@
 import type { AgentModelProfile, AgentVendor } from '../shared/types'
 import { supportsImageInput } from '../shared/modelCapability'
+import { lookupModelSpec } from '../shared/modelSpecs'
 
 /**
  * 厂商预设：用户只需要选厂商、填 Key，地址不用记。
@@ -7,6 +8,8 @@ import { supportsImageInput } from '../shared/modelCapability'
  */
 export const AGENT_VENDORS: AgentVendor[] = [
   { id: 'deepseek', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com', listable: true },
+  { id: 'anthropic', name: 'Anthropic Claude', baseUrl: 'https://api.anthropic.com', listable: false, note: '手填模型名；原生 Messages 协议' },
+  { id: 'gemini', name: 'Google Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', listable: false, note: '手填模型名；原生 generateContent 协议' },
   { id: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', listable: true },
   { id: 'moonshot', name: '月之暗面 Kimi', baseUrl: 'https://api.moonshot.cn/v1', listable: true },
   { id: 'zhipu', name: '智谱 GLM', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', listable: true },
@@ -92,7 +95,10 @@ export async function listVendorModels(profile: AgentModelProfile): Promise<Vend
     // 没有 modalities 字段的兼容网关：用名称兜底生成视觉列表；
     // 这样设置页仍能沿用旧行为，而 DeepSeek 官方列表直接信 input_modalities。
     if (!entries.some((item) => item.hasModalities)) {
-      visionModels = models.filter((name) => supportsImageInput(profile.vendor, name))
+      visionModels = models.filter((name) => {
+        const spec = lookupModelSpec(profile.vendor, name)
+        return spec.model !== '*' ? spec.vision : supportsImageInput(profile.vendor, name)
+      })
     }
     if (!models.length) return { ok: false, models: [], visionModels: [], message: '厂商返回了空列表，可手填模型名' }
     return { ok: true, models, visionModels, message: `${models.length} 个模型` }

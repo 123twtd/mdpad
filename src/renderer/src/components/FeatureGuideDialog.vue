@@ -116,7 +116,7 @@ const interactionGroups = [
       '左侧栏“AI 对话”区按项目 / 对话树管理：项目可挂多个真实目录，项目下可建多个对话；不建项目时使用固定“主对话”，不可改名、删除或归档。',
       '对话项右键可打开、重命名、复制标题或删除；任务运行中会禁用改名与删除，避免事件写进错误对话。',
       '模型与内核统一在“设置 → AI”：默认 DeepSeek，可换厂商、拉取模型列表；发行版内置内核与 Python 运行时，留空即可运行。',
-      '状态栏权限 chip 直接切只读 / 可写 / 全部允许，立即写入配置，下一次运行按内核 work-mode 生效。',
+      '对话顶部的权限 chip 直接切只读 / 每次确认 / 工作区可写 / 项目内可写 / 跨项目授权 / 完全访问，立即写入配置，下一次运行按内核 work-mode 生效。',
       '工具调用先出“运行中”卡，完成后原地更新耗时、参数与输出；最终答案、步数、耗时、token 与缓存命中率共用一条消息。',
       '阶段、计划与并行子任务折叠在气泡上方；停止写 cancel，最终答案、步数与耗时落在同一条对话里。'
     ]
@@ -333,7 +333,7 @@ const interactionGroups = [
   gap: 24px;
   padding: 14px 16px;
   border: 1px solid var(--el-border-color-extra-light);
-  border-radius: 9px;
+  border-radius: 8px;
   background:
     linear-gradient(135deg, var(--el-color-primary-light-9), transparent 62%),
     var(--el-fill-color-blank);
@@ -437,7 +437,7 @@ const interactionGroups = [
   min-width: 0;
   padding: 11px 12px;
   border: 1px solid var(--el-border-color-extra-light);
-  border-radius: 7px;
+  border-radius: 6px;
   background: var(--el-fill-color-blank);
 }
 
@@ -528,7 +528,7 @@ const interactionGroups = [
 .guide-boundary-list {
   padding: 10px 12px 10px 28px;
   border: 1px dashed var(--el-border-color-lighter);
-  border-radius: 7px;
+  border-radius: 6px;
   background: var(--el-fill-color-lighter);
 }
 

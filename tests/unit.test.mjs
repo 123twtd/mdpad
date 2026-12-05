@@ -18,15 +18,30 @@ const { clampSidebarWidth, DEFAULT_SETTINGS } = require(path.join(dir, 'defaults
 const { detectFileCategory, getFileCategoryLabel } = require(path.join(dir, 'fileCategory.cjs'))
 const { countChars } = require(path.join(dir, 'textStats.cjs'))
 const { fitContextMenuPosition } = require(path.join(dir, 'contextMenuPosition.cjs'))
+const { buildContextUsage } = require(path.join(dir, 'contextUsage.cjs'))
 const { normalizeAgentConfig,
   buildKernelArgs,
   compactInlineImages,
   parseEventLine,
+  detectTaskMode,
+  detectAllowOverwrite,
   DEFAULT_AGENT_CONFIG
 } = require(path.join(dir, 'agentProtocol.cjs'))
 const { diffWorkspace, lineDiff } = require(path.join(dir, 'diff.cjs'))
 const { resolveImageSrc, toDisplaySrc, dirOf, normalizePath } = require(path.join(dir, 'imagePath.cjs'))
 const { scanImageRefs, looksLikeImage, unwrapImageSrc, imageExtLabel } = require(path.join(dir, 'imageRef.cjs'))
+const { compareVersions, isVersionNewer } = require(path.join(dir, 'versionCompare.cjs'))
+
+test('versionCompare：GitHub 版本比较与预发布顺序', () => {
+  assert.equal(compareVersions('v1.7.1', '1.7.0'), 1)
+  assert.equal(compareVersions('1.7.0', 'v1.7.1'), -1)
+  assert.equal(compareVersions('1.7.0', '1.7.0'), 0)
+  assert.equal(compareVersions('1.10.0', '1.9.9'), 1)
+  assert.equal(compareVersions('2.0.0-beta.1', '2.0.0'), -1)
+  assert.ok(compareVersions('2.0.0-beta.2', '2.0.0-beta.10') < 0)
+  assert.equal(isVersionNewer('v1.8.0', '1.7.1'), true)
+  assert.equal(isVersionNewer('1.7.0', '1.7.1'), false)
+})
 
 test('imagePath：编辑与预览共用同一套图片地址解析', () => {
   assert.equal(dirOf('F:/docs/a.md'), 'F:/docs')
@@ -172,6 +187,25 @@ test('agentProtocol：配置只认已知字段并夹取越界值', () => {
   assert.equal(emptied.activeProfileId, emptied.profiles[0].id)
 })
 
+test('agentProtocol：任务模式与 allowOverwrite 只按明确意图放行', () => {
+  assert.equal(detectTaskMode('打开 a.md 标签页'), 'ui')
+  assert.equal(detectTaskMode('修这个仓库的登录 bug'), 'code')
+  assert.equal(detectTaskMode('基于文档做一份 PPT'), 'office')
+  assert.equal(detectTaskMode('帮我写一个html页面'), 'code')
+  assert.equal(detectTaskMode('写一个网页小游戏'), 'code')
+  assert.equal(detectTaskMode('润色这段文档'), 'doc')
+  assert.equal(detectAllowOverwrite('覆盖原来的 PPT'), true)
+  assert.equal(detectAllowOverwrite('另外生成一份 PPT'), false)
+
+  const base = normalizeAgentConfig({ taskMode: 'auto' })
+  const args = buildKernelArgs(base, '另外生成一份 PPT', undefined, [], [], '', '', [], [], '', true, {
+    taskMode: 'office',
+    hostState: '<host_state>标签</host_state>'
+  })
+  assert.equal(args[args.indexOf('--task-mode') + 1], 'office')
+  assert.equal(args[args.indexOf('--host-state') + 1], '<host_state>标签</host_state>')
+})
+
 test('agentProtocol：启动参数顺序固定，开关按配置映射', () => {
   const base = normalizeAgentConfig({
     kernelRoot: 'F:/kernel',
@@ -186,7 +220,7 @@ test('agentProtocol：启动参数顺序固定，开关按配置映射', () => {
   assert.ok(args.includes('--no-trace'))
   assert.equal(args[args.indexOf('--workspace') + 1], 'F:/docs')
   assert.equal(args[args.indexOf('--data-dir') + 1], 'F:/data')
-  assert.equal(args[args.indexOf('--max-context-tokens') + 1], '32000')
+  assert.equal(args[args.indexOf('--max-context-tokens') + 1], '64000')
   assert.equal(args[args.indexOf('--delegate-width') + 1], '3')
   assert.ok(args.includes('--demo'))
   assert.equal(args.at(-1), '看一眼目录')
@@ -197,13 +231,32 @@ test('agentProtocol：启动参数顺序固定，开关按配置映射', () => {
   )
   assert.equal(strict.includes('--demo'), false)
   assert.equal(strict.includes('--delegate'), false)
-  // 权限改为三档工作模式（STANDARD A1），不再散落布尔开关
+  // 权限走 work-mode 六档映射，不再散落布尔开关
   assert.equal(strict[strict.indexOf('--work-mode') + 1], 'auto-edit')
   const withModel = buildKernelArgs(normalizeAgentConfig({ ...base, model: 'gpt-4o-mini', baseUrl: 'https://api.x/v1' }), 't')
   assert.equal(withModel[withModel.indexOf('--model') + 1], 'gpt-4o-mini')
   assert.equal(withModel[withModel.indexOf('--base-url') + 1], 'https://api.x/v1')
   assert.equal(withModel[withModel.indexOf('--work-mode') + 1], 'suggest')
   assert.equal(strict[strict.indexOf('--max-seconds') + 1], '90')
+
+  const granted = normalizeAgentConfig({ ...base, capabilityGrants: { fsRead: [' F:/shared ', 'F:/shared'], fsWrite: ['F:/out'] } })
+  assert.deepEqual(granted.capabilityGrants, { fsRead: ['F:/shared'], fsWrite: ['F:/out'] })
+  const grantArgs = buildKernelArgs(granted, 't')
+  const grantPairs = grantArgs.flatMap((value, index, all) => (value === '--grant' ? [all[index + 1]] : []))
+  assert.deepEqual(grantPairs, ['fs.read=F:/shared', 'fs.write=F:/out'])
+
+  // L5：跨项目授权；参数必须是 expert，不能误开 full-access
+  const expert = normalizeAgentConfig({ ...base, accessMode: 'expert', allowWrite: true, allowShell: true })
+  const expertArgs = buildKernelArgs(expert, 't')
+  assert.equal(expertArgs[expertArgs.indexOf('--work-mode') + 1], 'expert')
+  assert.equal(expertArgs.includes('--full-access'), false)
+
+  // L6：完全访问；work-mode 是唯一权限来源，不再重复下发 --full-access
+  const full = normalizeAgentConfig({ ...base, accessMode: 'full', allowWrite: true, allowShell: true })
+  const fullArgs = buildKernelArgs(full, 't')
+  assert.equal(fullArgs[fullArgs.indexOf('--work-mode') + 1], 'full-access')
+  assert.equal(fullArgs.includes('--full-access'), false)
+  assert.equal(normalizeAgentConfig({ ...base, accessMode: '乱写' }).accessMode, 'project')
 })
 
 test('agentProtocol：视觉默认值按模型能力迁移，图片与推理参数进入启动命令', () => {
@@ -385,6 +438,87 @@ test('AiChatPane：无附件的用户消息不会落入助手模板（重复气�
   assert.equal(nextTemplate.includes('v-else'), false)
 })
 
+test('AiChatPane：末条回答只复制本轮问答，顶部保留整段对话复制', () => {
+  const source = fs.readFileSync(
+    path.join(process.cwd(), 'src/renderer/src/components/AiChatPane.vue'),
+    'utf-8'
+  )
+  const foot = source.slice(source.indexOf('class="ai-turn-foot"'))
+  assert.ok(foot.includes('copyTurnPair(turn)'))
+  assert.ok(foot.includes('复制本轮问答'))
+  assert.equal(foot.includes('copyConversation'), false)
+  assert.ok(source.includes('copyConversation()'))
+  assert.ok(source.includes('conversationTranscript()'))
+})
+
+test('AgentSettings：团队编辑抽屉化，授权工具/技能/模型都走独立选择页', () => {
+  const source = fs.readFileSync(
+    path.join(process.cwd(), 'src/renderer/src/components/AgentSettings.vue'),
+    'utf-8'
+  )
+  assert.ok(source.includes('team-editor-drawer'))
+  // 编辑页不再平铺工具卡片，只渲染已授权芯片 + 入口
+  assert.equal(source.includes('member-tool-grid'), false)
+  assert.ok(source.includes('class="tse-tool-chip"'))
+  assert.ok(source.includes('openMemberPicker(\'tools\')'))
+  // 同一个选择页组件承载工具 / 技能 / 模型三种清单
+  assert.ok(source.includes('member-picker-drawer'))
+  assert.ok(source.includes('class="tpk-card"'))
+  assert.ok(source.includes('@click="toggleMemberPickerItem(item.id)"'))
+  assert.ok(source.includes('@click="commitMemberPicker"'))
+  assert.ok(source.includes('openMemberPicker(\'skills\')'))
+  assert.ok(source.includes('openMemberPicker(\'models\')'))
+  // 技能不再用折叠面板 + 手填输入
+  assert.equal(source.includes('class="tse-fold"'), false)
+  assert.equal(source.includes('setMemberList'), false)
+  assert.ok(source.includes('toggleMemberTool(selectedCustomMemberIndex, item.name)'))
+  assert.equal(source.includes('setMemberTools'), false)
+})
+
+test('AgentSettings：模型支持固定 / 主代理指定两档，范围可勾选', () => {
+  const source = fs.readFileSync(
+    path.join(process.cwd(), 'src/renderer/src/components/AgentSettings.vue'),
+    'utf-8'
+  )
+  assert.ok(source.includes("function memberModelMode"))
+  assert.ok(source.includes("function setMemberModelMode"))
+  assert.ok(source.includes('>主代理指定</button>'))
+  assert.ok(source.includes("member.modelMode = 'auto'"))
+  assert.ok(source.includes('member.modelPool'))
+  assert.ok(source.includes('toggleMemberModel(item.key)'))
+  // 主进程要把成员范围写进子智能体模型池与开关
+  const bridge = fs.readFileSync(path.join(process.cwd(), 'src/main/agentBridge.ts'), 'utf-8')
+  assert.ok(bridge.includes("m.modelMode === 'auto'"))
+  assert.ok(bridge.includes('memberScopedKeys'))
+  const protocol = fs.readFileSync(path.join(process.cwd(), 'src/main/agentProtocol.ts'), 'utf-8')
+  assert.ok(protocol.includes('modelPool'))
+})
+
+test('AgentSettings：工具搜索行内对齐，技能/工具图标统一圆形头像', () => {
+  const source = fs.readFileSync(
+    path.join(process.cwd(), 'src/renderer/src/components/AgentSettings.vue'),
+    'utf-8'
+  )
+  assert.ok(source.includes('label.tool-search'))
+  assert.ok(source.includes('flex-direction:row'))
+  assert.ok(source.includes('.skill-card-icon{display:flex;align-items:center;justify-content:center;width:38px;height:38px'))
+  assert.ok(source.includes('border-radius:50%'))
+  assert.ok(source.includes('.tool-market-icon{display:grid;place-items:center'))
+})
+
+test('AgentSettings：团队抽屉打开前先拉工具清单，选择页不会整片空白', () => {
+  const source = fs.readFileSync(
+    path.join(process.cwd(), 'src/renderer/src/components/AgentSettings.vue'),
+    'utf-8'
+  )
+  const edit = source.slice(source.indexOf('async function editTeamMember'))
+  assert.ok(edit.slice(0, 500).includes('if (!displayTools.value.length) await loadTools()'))
+  assert.ok(source.includes('function openTeamTab'))
+  assert.ok(source.includes('extTab.value = \'team\''))
+  assert.ok(source.includes('class="tpk-empty"'))
+  assert.ok(source.includes('@click="loadTools(true)"'))
+})
+
 test('agentBridge：图片被视觉模型代读后，附件说明不再声称读不到像素', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mdpad-caption-'))
   const file = path.join(root, 'shot.png')
@@ -423,6 +557,63 @@ test('agentBridge：数据目录技能进入本轮精确放行清单，禁用技
   bridge.setAgentConfig({ enabledSkills: ['other-skill'] })
   assert.deepEqual(bridge.enabledSkillFiles(workspace, dataDir), [])
   assert.deepEqual(bridge.enabledSkillReadRoots(workspace, dataDir), [])
+  // 技能包目录整体额外可写：不受启用勾选影响，但目录不存在时不授权
+  assert.deepEqual(bridge.skillWriteRoots(dataDir), [path.join(dataDir, 'skills')])
+  assert.deepEqual(bridge.skillWriteRoots(path.join(home, 'missing')), [])
+})
+
+test('agentBridge：技能元数据解析出可读标题与描述，剔除 frontmatter 分隔线噪声', () => {
+  const withFm = [
+    '---',
+    'name: baoyu-format-markdown',
+    'description: Formats plain text or markdown files.',
+    '---',
+    '',
+    '# Markdown Formatter',
+    '',
+    'Transforms plain text into structured markdown.'
+  ].join('\n')
+  const metaFm = bridge.parseSkillMeta(withFm)
+  assert.equal(metaFm.title, 'Markdown Formatter')
+  assert.ok(metaFm.description.startsWith('Formats plain text'))
+
+  const plain = '# 新技能\n\ndescription: 描述这个技能何时使用。\n\n## 操作说明\n'
+  const metaPlain = bridge.parseSkillMeta(plain)
+  assert.equal(metaPlain.title, '新技能')
+  assert.equal(metaPlain.description, '描述这个技能何时使用。')
+
+  const noHeading = '这是一段没有标题的纯说明。\n'
+  const metaBare = bridge.parseSkillMeta(noHeading)
+  assert.equal(metaBare.title, '')
+  assert.equal(metaBare.description, '这是一段没有标题的纯说明。')
+
+  const truncated = [
+    '---',
+    'name: coze-agent-collaboration',
+    'description: 协作协议长描述',
+    'metadata:',
+    '  requires:',
+    '    bins: ["coze"]',
+    '',
+    '# Coze Agent Collaboration'
+  ].join('\n')
+  const metaTrunc = bridge.parseSkillMeta(truncated)
+  assert.equal(metaTrunc.title, 'Coze Agent Collaboration')
+  assert.equal(metaTrunc.description, '协作协议长描述')
+
+  const blockScalar = [
+    '---',
+    'name: agent-sdk-create-agent',
+    'description: >-',
+    '  Scaffold a new Agent SDK agent: short interview,',
+    '  then verify a turn and hand off.',
+    '---',
+    '# Create an Agent SDK agent'
+  ].join('\n')
+  const metaBlock = bridge.parseSkillMeta(blockScalar)
+  assert.equal(metaBlock.title, 'Create an Agent SDK agent')
+  assert.ok(metaBlock.description.startsWith('Scaffold a new Agent SDK agent'))
+  assert.ok(!metaBlock.description.includes('>-'))
 })
 
 test('agentProtocol：扩展配置全部进入真实启动参数', () => {
@@ -451,6 +642,10 @@ test('agentProtocol：扩展配置全部进入真实启动参数', () => {
   assert.deepEqual(fileFlags, ['F:/分类根/a.md', 'F:/分类根/b.md'])
   const withReadRoots = buildKernelArgs(config, '任务', undefined, [], [], '', '', ['F:/skills/new-skill-1'])
   assert.equal(withReadRoots[withReadRoots.indexOf('--allow-read-dir') + 1], 'F:/skills/new-skill-1')
+  const withWriteRoots = buildKernelArgs(config, '任务', undefined, [], [], '', '', [], [], '', true, {
+    writeRoots: ['F:/data/agent-kernel/skills']
+  })
+  assert.equal(withWriteRoots[withWriteRoots.indexOf('--allow-write-dir') + 1], 'F:/data/agent-kernel/skills')
 })
 
 test('diff：新增、修改、删除均进入审查，未变文件不产生噪音', () => {
@@ -807,6 +1002,52 @@ max_steps = 6
   }
 })
 
+test('ecosystemDiscover：识别 Cursor skills-cursor 候选目录，空目录不计入', () => {
+  const { discoverEcosystemSources } = require(path.join(dir, 'ecosystemImport.cjs'))
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mdpad-discover-'))
+  try {
+    fs.mkdirSync(path.join(home, '.cursor', 'skills-cursor', 'review'), { recursive: true })
+    fs.writeFileSync(path.join(home, '.cursor', 'skills-cursor', 'review', 'SKILL.md'), '# Review', 'utf8')
+    fs.mkdirSync(path.join(home, '.claude', 'skills', 'writer'), { recursive: true })
+    fs.writeFileSync(path.join(home, '.claude', 'skills', 'writer', 'SKILL.md'), '# Writer', 'utf8')
+    fs.mkdirSync(path.join(home, '.deepseek', 'skills'), { recursive: true })
+
+    const sources = discoverEcosystemSources(home)
+    const cursor = sources.filter((s) => s.kind === 'skills' && s.ecosystem === 'cursor')
+    assert.equal(cursor.length, 1)
+    assert.ok(cursor[0].path.endsWith(path.join('.cursor', 'skills-cursor')))
+    const claude = sources.filter((s) => s.kind === 'skills' && s.ecosystem === 'claude')
+    assert.equal(claude.length, 1)
+    const deepseek = sources.filter((s) => s.kind === 'skills' && s.ecosystem === 'deepseek')
+    assert.equal(deepseek.length, 0)
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('ecosystemDiscover：技能数只统计可导入条目，不把 README/缓存算进去', () => {
+  const { discoverEcosystemSources } = require(path.join(dir, 'ecosystemImport.cjs'))
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mdpad-discover-count-'))
+  try {
+    const skillsDir = path.join(home, '.codex', 'skills')
+    for (const name of ['alpha', 'beta', 'gamma']) {
+      fs.mkdirSync(path.join(skillsDir, name), { recursive: true })
+      fs.writeFileSync(path.join(skillsDir, name, 'SKILL.md'), `# ${name}`, 'utf8')
+    }
+    fs.writeFileSync(path.join(skillsDir, 'README.md'), '# 说明，不是技能', 'utf8')
+    fs.mkdirSync(path.join(skillsDir, 'cache'), { recursive: true })
+    fs.writeFileSync(path.join(skillsDir, 'cache', 'tmp.txt'), 'cache', 'utf8')
+    fs.writeFileSync(path.join(skillsDir, '.DS_Store'), 'junk', 'utf8')
+    const codex = discoverEcosystemSources(home).filter(
+      (s) => s.kind === 'skills' && s.ecosystem === 'codex'
+    )
+    assert.equal(codex.length, 1)
+    assert.equal(codex[0].countHint, 3)
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test('agentProtocol：网络、子智能体、并行工具数参数正确透传', () => {
   const cfg = normalizeAgentConfig({
     workspaceRoot: 'F:/docs',
@@ -824,7 +1065,14 @@ test('agentProtocol：网络、子智能体、并行工具数参数正确透传'
         runner: 'cli',
         cliCommand: 'codex',
         cliArgs: 'exec {task}',
-        cliTimeoutS: 999
+        cliTimeoutS: 999,
+        role: ' 代码重构 ',
+        skills: ['slides', 'slides', 'pdf'],
+        knowledge: [' D:/规范.md '],
+        acceptance: ['给出改动行号'],
+        handoff: '交回主代理复核',
+        modes: ['parallel', 'relay', 'parallel'],
+        maxSteps: 99
       }
     ]
   })
@@ -832,6 +1080,11 @@ test('agentProtocol：网络、子智能体、并行工具数参数正确透传'
   assert.equal(cfg.teamMembers[0].cliCommand, 'codex')
   assert.equal(cfg.teamMembers[0].cliArgs, 'exec {task}')
   assert.equal(cfg.teamMembers[0].cliTimeoutS, 600)
+  assert.equal(cfg.teamMembers[0].role, '代码重构')
+  assert.deepEqual(cfg.teamMembers[0].skills, ['slides', 'pdf'])
+  assert.deepEqual(cfg.teamMembers[0].knowledge, ['D:/规范.md'])
+  assert.deepEqual(cfg.teamMembers[0].modes, ['parallel', 'relay'])
+  assert.equal(cfg.teamMembers[0].maxSteps, 16)
   const args = buildKernelArgs(cfg, '搜索并分析', undefined, [], [], '', '', [], [], 'F:/data/memory/p1', true, {
     globalMemoryDir: 'F:/data/memory/global',
     webConfigPath: 'F:/data/web.json',
@@ -844,4 +1097,82 @@ test('agentProtocol：网络、子智能体、并行工具数参数正确透传'
   assert.equal(args[args.indexOf('--max-parallel-tools') + 1], '12')
   assert.equal(args[args.indexOf('--subagent-models-json') + 1], 'F:/data/subagent-models.json')
   assert.equal(args[args.indexOf('--global-memory-dir') + 1], 'F:/data/memory/global')
+})
+
+test('agentProtocol：对话级命令与一次性授权都进内核参数，且不重复', () => {
+  const cfg = normalizeAgentConfig({ workspaceRoot: 'F:/docs', dataDir: 'F:/data', demo: true, shellAllowlist: ['pytest'] })
+  const args = buildKernelArgs(cfg, '继续', undefined, [], [], '', '', [], [], 'F:/data/memory/p1', true, {
+    shellGrants: ['whoami', 'pytest', 'WhoAmI'],
+    writeGrants: ['D:/outside']
+  })
+  const allow = args[args.indexOf('--shell-allow') + 1]
+  const names = allow.split(',')
+  assert.ok(names.includes('whoami'), '一次性命令应进 --shell-allow')
+  assert.equal(names.filter((item) => item === 'pytest').length, 1, '对话级命令与全局白名单必须去重')
+  assert.equal(names.filter((item) => item === 'whoami').length, 1, '大小写不同的同名命令必须归一')
+  const grants = args.filter((item, index) => index > 0 && args[index - 1] === '--grant' && item === 'fs.write=D:/outside')
+  assert.equal(grants.length, 1, '一次性写入目录应进 --grant 且只出现一次')
+})
+
+test('agentBridge：宿主运行时事实写清档位、可写目录与余额，不知道就说未查询', () => {
+  const base = bridge.getAgentConfig()
+  const readonly = bridge.hostRuntimeBlock(
+    { ...base, allowWrite: false, allowShell: false, capabilityGrants: { fsRead: [], fsWrite: [] } },
+    'D:/workspace',
+    { model: 'DeepSeek / deepseek-chat', balance: { ok: true, total: 1.2, currency: 'CNY' } }
+  )
+  assert.ok(readonly.includes('当前模型：DeepSeek / deepseek-chat'))
+  assert.ok(readonly.includes('权限档位：L0 只读'))
+  assert.ok(readonly.includes('可写目录：（无'))
+  assert.ok(readonly.includes('账户余额：¥1.20'))
+  assert.ok(readonly.includes('<host_runtime>'))
+
+  const writable = bridge.hostRuntimeBlock(
+    {
+      ...base,
+      allowWrite: true,
+      allowShell: true,
+      askBeforeWrite: false,
+      capabilityGrants: { fsRead: [], fsWrite: ['E:/outside'] }
+    },
+    'D:/workspace',
+    { model: '', balance: null }
+  )
+  assert.ok(writable.includes('权限档位：L4 项目内可写'))
+  assert.ok(writable.includes('D:/workspace、E:/outside'))
+  assert.ok(writable.includes('本轮未查询'))
+
+  const failed = bridge.hostRuntimeBlock(base, 'D:/workspace', {
+    balance: { ok: false, message: '没有配置 Key' }
+  })
+  assert.ok(failed.includes('查询失败：没有配置 Key'))
+})
+
+test('contextUsage：分类合计与顶部实际占比对齐，差额进入其他', () => {
+  const model = buildContextUsage(129_800, 1_000_000, {
+    system: 3_000,
+    tools: 4_000,
+    conversation: 88_000,
+    mcp: 0,
+    skills: 1_000
+  })
+  assert.equal(model.accountedTokens, 96_000)
+  assert.equal(model.unaccountedTokens, 33_800)
+  assert.equal(model.totalPercent, 13)
+  assert.equal(model.segments.at(-1).key, 'other')
+  assert.equal(model.segments.at(-1).label, '其他 / 计数差异')
+  assert.equal(model.segments.reduce((sum, item) => sum + item.value, 0), 129_800)
+
+  const estimatedHigher = buildContextUsage(80_000, 1_000_000, {
+    system: 20_000,
+    tools: 20_000,
+    conversation: 60_000,
+    mcp: 10_000,
+    skills: 10_000
+  })
+  assert.equal(estimatedHigher.accountedTokens, 80_000)
+  assert.equal(estimatedHigher.unaccountedTokens, 0)
+  assert.equal(estimatedHigher.totalPercent, 8)
+  assert.ok(estimatedHigher.segments.every((item) => item.key !== 'other'))
+  assert.equal(Math.round(estimatedHigher.segments.reduce((sum, item) => sum + item.value, 0)), 80_000)
 })

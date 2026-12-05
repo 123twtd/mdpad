@@ -368,11 +368,11 @@ onUnmounted(() => {
   justify-content: space-between;
   gap: 8px;
   flex: 0 0 auto;
-  height: 38px;
+  height: 36px;
   min-width: 0;
   padding: 0 clamp(10px, 2%, 18px);
-  border-bottom: 1px solid var(--md-border);
-  background: color-mix(in srgb, var(--md-editor-bg) 88%, var(--md-surface));
+  border-bottom: 1px solid var(--md-line);
+  background: transparent;
 }
 
 .split-editor-caption {
@@ -383,8 +383,8 @@ onUnmounted(() => {
   overflow: hidden;
   white-space: nowrap;
   color: var(--el-text-color-secondary);
-  font-size: 11px;
-  letter-spacing: 0.08em;
+  font-size: var(--md-font-meta);
+  letter-spacing: 0;
 }
 
 .split-editor-dot {

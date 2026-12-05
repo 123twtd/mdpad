@@ -104,7 +104,7 @@ onUnmounted(clearCloseTimer)
   padding: 0 5px 0 12px;
   transform: translateX(-50%);
   border: 1px solid rgba(114, 194, 170, 0.28);
-  border-radius: 9px;
+  border-radius: 8px;
   background: rgba(13, 23, 25, 0.9);
   box-shadow: 0 12px 34px rgba(0, 0, 0, 0.28);
   backdrop-filter: blur(12px);

@@ -167,7 +167,7 @@ async function remove(): Promise<void> {
 .path-row span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
 .path-row button { border: 0; background: transparent; color: var(--el-color-danger); font-size: 11px; cursor: pointer; }
 .ai-project-help { margin: 0; color: var(--el-text-color-secondary); font-size: 11px; line-height: 1.5; }
-.ai-project-index { display: flex; flex-direction: column; gap: 4px; padding: 9px 10px; border: 1px solid color-mix(in srgb, var(--el-color-primary) 22%, transparent); border-radius: 7px; background: color-mix(in srgb, var(--el-color-primary) 5%, transparent); font-size: 11px; line-height: 1.5; }
+.ai-project-index { display: flex; flex-direction: column; gap: 4px; padding: 9px 10px; border: 1px solid color-mix(in srgb, var(--el-color-primary) 22%, transparent); border-radius: 6px; background: color-mix(in srgb, var(--el-color-primary) 5%, transparent); font-size: 11px; line-height: 1.5; }
 .ai-project-index strong { color: var(--el-color-primary); font-size: 11.5px; font-weight: 600; }
 .ai-project-index span { color: var(--el-text-color-secondary); }
 .ai-project-memory { display: flex; flex-direction: column; gap: 6px; padding: 10px; border: 1px solid var(--el-border-color-lighter); border-radius: 8px; background: var(--el-fill-color-lighter); }

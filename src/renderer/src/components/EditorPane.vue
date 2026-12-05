@@ -1316,7 +1316,7 @@ watch(() => props.tab.fileCategory, (next) => {
   border: 1px solid var(--md-border);
   border-radius: 5px;
   background: var(--md-surface);
-  color: var(--md-text);
+  color: var(--el-text-color-primary);
   font-size: 11.5px;
   cursor: pointer;
 }
@@ -1406,7 +1406,7 @@ watch(() => props.tab.fileCategory, (next) => {
 .editor-pane :deep(.cm-ai-diff-del-line) {
   padding: 0 10px;
   background: color-mix(in srgb, #f85149 18%, transparent);
-  color: color-mix(in srgb, #b62324 88%, var(--md-text));
+  color: color-mix(in srgb, #b62324 88%, var(--el-text-color-primary));
   text-decoration: line-through;
   white-space: pre-wrap;
   word-break: break-all;

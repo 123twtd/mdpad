@@ -100,7 +100,7 @@ const sections = [
   justify-content: center;
   width: 34px;
   height: 34px;
-  border-radius: 9px;
+  border-radius: 8px;
   background: var(--el-color-primary-light-9);
   color: var(--el-color-primary);
   flex-shrink: 0;

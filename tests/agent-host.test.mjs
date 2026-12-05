@@ -1,6 +1,7 @@
 // 真实子进程 E2E：直接驱动主进程的 agentBridge（不依赖 Electron）。
 // 需要本机 Python 与 agent-kernel 源码：
-//   MDPAD_AGENT_E2E=1 MDPAD_KERNEL_ROOT=F:\WorkSpace\03_vibe_apptools\agent-kernel npm run test:agent
+//   MDPAD_KERNEL_ROOT=F:\WorkSpace\03_vibe_apptools\agent-kernel npm run test:agent
+// 显式 MDPAD_AGENT_E2E=0 可临时跳过；未给 kernelRoot 时不应假装全绿。
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -14,7 +15,7 @@ const require = createRequire(import.meta.url)
 const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), '.build')
 const bridge = require(path.join(dir, 'agentBridge.cjs'))
 
-const enabled = process.env.MDPAD_AGENT_E2E === '1'
+const enabled = process.env.MDPAD_AGENT_E2E !== '0' && Boolean((process.env.MDPAD_KERNEL_ROOT || '').trim())
 const kernelRoot = (process.env.MDPAD_KERNEL_ROOT || '').trim()
 
 /** 每个用例一个干净数据目录：会话 id 不会跨用例串 */

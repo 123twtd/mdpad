@@ -1,4 +1,4 @@
-import type { AgentConfig, AgentEvent, AgentMcpServer, AgentModelProfile } from '../shared/types'
+import type { AgentConfig, AgentEvent, AgentMcpServer, AgentModelProfile, AgentTaskMode } from '../shared/types'
 import { supportsImageInput } from '../shared/modelCapability'
 
 /**
@@ -41,13 +41,20 @@ export const DEFAULT_AGENT_CONFIG: AgentConfig = {
   apiKey: '',
   allowWrite: false,
   allowShell: false,
+  askBeforeWrite: false,
+  accessMode: 'project',
   allowUi: true,
+  taskMode: 'auto',
+  engine: 'kernel',
+  piTools: ['read', 'write', 'edit', 'bash', 'grep', 'find', 'ls'],
+  piAutoRoute: true,
   delegate: true,
   teamMembers: [],
   maxSteps: 20,
   maxSeconds: 0,
-  maxContextTokens: 32_000,
+  maxContextTokens: 64_000,
   profiles: [{ ...DEFAULT_AGENT_PROFILE }],
+  hiddenModels: [],
   activeProfileId: DEFAULT_AGENT_PROFILE.id,
   visionSchema: 2,
   systemPrompt: '',
@@ -62,6 +69,7 @@ export const DEFAULT_AGENT_CONFIG: AgentConfig = {
   disabledTools: [],
   approvalTools: [],
   shellAllowlist: [],
+  capabilityGrants: { fsRead: [], fsWrite: [] },
   mcpServers: [],
   traceEnabled: false,
   resumeSession: '',
@@ -184,10 +192,22 @@ function normalizeTeam(value: unknown, base: AgentConfig['teamMembers']): NonNul
         maxSteps: clampInt(item.maxSteps, 1, 16, 8),
         enabled: pickBool(item.enabled, true),
         runner,
+        ...(pickText(item.role, '') ? { role: pickText(item.role, '') } : {}),
+        ...(stringList(item.skills, []).length ? { skills: stringList(item.skills, []).slice(0, 20) } : {}),
+        ...(stringList(item.knowledge, []).length ? { knowledge: stringList(item.knowledge, []).slice(0, 20) } : {}),
+        ...(pickText(item.handoff, '') ? { handoff: pickText(item.handoff, '') } : {}),
+        ...(stringList(item.acceptance, []).length ? { acceptance: stringList(item.acceptance, []).slice(0, 12) } : {}),
+        ...(stringList(item.modes, []).length ? { modes: stringList(item.modes, []) } : {}),
         ...(cliCommand ? { cliCommand } : {}),
         ...(cliArgs ? { cliArgs } : {}),
         ...(runner === 'cli' ? { cliTimeoutS: clampInt(item.cliTimeoutS, 10, 600, 180) } : {}),
         ...(pickText(item.modelKey, '') ? { modelKey: pickText(item.modelKey, '') } : {}),
+        ...(item.modelMode === 'auto' || item.modelMode === 'fixed' || item.modelMode === 'inherit'
+          ? { modelMode: item.modelMode }
+          : {}),
+        ...(stringList(item.modelPool, []).length
+          ? { modelPool: stringList(item.modelPool, []).slice(0, 12) }
+          : {}),
         ...(eff !== undefined ? { reasoningEffort: eff } : {})
       }
     })
@@ -210,13 +230,23 @@ export function normalizeAgentConfig(raw: unknown, base: AgentConfig = DEFAULT_A
     apiKey: pickText(patch.apiKey, base.apiKey),
     allowWrite: pickBool(patch.allowWrite, base.allowWrite),
     allowShell: pickBool(patch.allowShell, base.allowShell),
+    askBeforeWrite: pickBool(patch.askBeforeWrite, base.askBeforeWrite ?? false),
+    accessMode:
+      (patch.accessMode ?? base.accessMode) === 'expert' || (patch.accessMode ?? base.accessMode) === 'full'
+        ? ((patch.accessMode ?? base.accessMode) as 'expert' | 'full')
+        : 'project',
     allowUi: pickBool(patch.allowUi, base.allowUi ?? true),
+    taskMode: normalizeTaskMode(patch.taskMode, base.taskMode),
+    engine: patch.engine === 'pi' ? 'pi' : 'kernel',
+    piTools: stringList(patch.piTools, base.piTools ?? ['read', 'write', 'edit', 'bash', 'grep', 'find', 'ls']),
+    piAutoRoute: pickBool(patch.piAutoRoute, base.piAutoRoute ?? true),
     delegate: pickBool(patch.delegate, base.delegate),
     teamMembers: normalizeTeam(patch.teamMembers, base.teamMembers),
     maxSteps: clampInt(patch.maxSteps, 1, AGENT_MAX_STEPS, base.maxSteps),
     maxSeconds: clampInt(patch.maxSeconds, 0, AGENT_MAX_SECONDS, base.maxSeconds),
-    maxContextTokens: clampInt(patch.maxContextTokens, 4096, 200000, base.maxContextTokens ?? 32_000),
+    maxContextTokens: clampInt(patch.maxContextTokens, 4096, 1_000_000, base.maxContextTokens ?? 64_000),
     profiles: normalizeProfiles(patch.profiles, base.profiles),
+    hiddenModels: stringList(patch.hiddenModels, base.hiddenModels ?? []),
     activeProfileId: pickText(patch.activeProfileId, base.activeProfileId),
     visionSchema: clampInt(patch.visionSchema, 0, 99, base.visionSchema ?? 2),
     limitSchema: clampInt(patch.limitSchema, 0, 99, 0),
@@ -234,6 +264,10 @@ export function normalizeAgentConfig(raw: unknown, base: AgentConfig = DEFAULT_A
     disabledTools: stringList(patch.disabledTools, base.disabledTools),
     approvalTools: stringList(patch.approvalTools, base.approvalTools),
     shellAllowlist: stringList(patch.shellAllowlist, base.shellAllowlist),
+    capabilityGrants: {
+      fsRead: stringList(patch.capabilityGrants?.fsRead, base.capabilityGrants?.fsRead ?? []).slice(0, 40),
+      fsWrite: stringList(patch.capabilityGrants?.fsWrite, base.capabilityGrants?.fsWrite ?? []).slice(0, 40)
+    },
     mcpServers: normalizeMcp(patch.mcpServers, base.mcpServers),
     traceEnabled: pickBool(patch.traceEnabled, base.traceEnabled),
     resumeSession: pickText(patch.resumeSession, base.resumeSession),
@@ -264,6 +298,45 @@ export function normalizeAgentConfig(raw: unknown, base: AgentConfig = DEFAULT_A
   return result
 }
 
+export const TASK_MODES: AgentTaskMode[] = ['auto', 'doc', 'office', 'code', 'research', 'ui']
+
+export const TASK_MODE_LABELS: Record<AgentTaskMode, string> = {
+  auto: '自动',
+  doc: '文档',
+  office: '办公文件',
+  code: '代码',
+  research: '调研',
+  ui: '界面'
+}
+
+function normalizeTaskMode(value: unknown, fallback: AgentTaskMode | undefined): AgentTaskMode {
+  const text = typeof value === 'string' ? value.trim().toLowerCase() : ''
+  return TASK_MODES.includes(text as AgentTaskMode) ? (text as AgentTaskMode) : fallback || 'auto'
+}
+
+/** 确定性规则路由：与 kernel 的 modes.detect_mode 保持同一优先级，避免 UI 显示与执行不一致。 */
+export function detectTaskMode(task: string): AgentTaskMode {
+  const text = task.trim().toLowerCase()
+  if (!text) return 'auto'
+  const uiWords = ['选项卡', '标签页', '标签', '侧栏', '侧边栏', '视图', '分栏', '预览模式', '打开文件', '切换到', '关闭']
+  const codeWords = ['代码', '仓库', '函数', '报错', '异常', '编译', '测试', '依赖', '重构', 'bug', '调试', 'src/', '.ts', '.py', '.js', '.vue', '.java', '.go', '.rs', 'git ', 'npm ', 'pytest', 'html', 'css', 'javascript', 'typescript', '网页', '前端', '小游戏', 'canvas', 'react', '脚本']
+  const officeWords = ['ppt', '幻灯片', '演示文稿', 'word', 'docx', 'excel', 'xlsx', '表格文件', '工作簿', '生成文档', '导出为']
+  const researchWords = ['搜索', '搜一下', '查一下', '调研', '资料', '网页', '最新', '来源', '链接']
+  const docWords = ['文档', '文章', '润色', '改写', '总结', '摘要', '错别字', '标题', '正文', '这一段', '全文']
+  const has = (words: string[]): boolean => words.some((word) => text.includes(word))
+  if (has(uiWords) && !has([...codeWords, ...officeWords])) return 'ui'
+  if (has(officeWords)) return 'office'
+  if (has(codeWords)) return 'code'
+  if (has(researchWords)) return 'research'
+  if (has(docWords)) return 'doc'
+  return 'auto'
+}
+
+/** 只有用户明确说“覆盖/替换原文件”时才允许覆盖已有文件。 */
+export function detectAllowOverwrite(task: string): boolean {
+  return /(覆盖|替换原|在原\s*(文件|文档|ppt|excel|表格|工作簿)\s*上|overwrite|update the existing)/i.test(task)
+}
+
 /**
  * 组装 `python -m agent_kernel` 的参数。
  * 顺序固定，便于 E2E 脚本与单元测试断言；task 必须是最后一个位置参数。
@@ -285,6 +358,21 @@ export function buildKernelArgs(
     globalMemoryDir?: string
     webConfigPath?: string
     subagentModelsPath?: string
+    writeRoots?: string[]
+    /** 本对话锁定的技能；非空时覆盖全局 enabledSkills */
+    skillsOverride?: string[]
+    /** 宿主每轮状态（标签页、项目根、余额、记忆画像）；放在历史之后，避免打断前缀缓存 */
+    hostState?: string
+    /** 显式任务模式；auto 时宿主按任务文本路由 */
+    taskMode?: AgentTaskMode
+    /** 用户明确要求覆盖已有文件 */
+    allowOverwrite?: boolean
+    /** 本对话专用的工具白名单：只有团队成员自带的工具会走到这里 */
+    memberTools?: string[]
+    /** 本对话临时授权的可写目录（提示条授权），只对本轮生效，不写全局配置 */
+    writeGrants?: string[]
+    /** 本对话命令白名单 + 仅本次命令授权，与全局 shellAllowlist 合并后下发 */
+    shellGrants?: string[]
   }
 ): string[] {
   const args = [
@@ -317,6 +405,10 @@ export function buildKernelArgs(
   for (const root of readRoots) {
     if (root) args.push('--allow-read-dir', root)
   }
+  // 技能包目录额外授权改写：对话里能直接改/新建 SKILL.md，仍需工作模式放开写入
+  for (const root of extraOptions?.writeRoots ?? []) {
+    if (root) args.push('--allow-write-dir', root)
+  }
   // 视觉输入：只传本地绝对路径，由内核在请求前读取并编码；不把 Base64 塞进命令行。
   for (const image of imagePaths) {
     if (image) args.push('--image', image)
@@ -327,13 +419,14 @@ export function buildKernelArgs(
     '--max-steps',
     String(config.maxSteps),
     '--max-context-tokens',
-    String(config.maxContextTokens ?? 32000)
+    String(config.maxContextTokens ?? 64000)
   )
   // 模型接入：只在用户显式配置时才覆盖内核默认值，避免写死某家服务
+  const profile = config.profiles.find((item) => item.id === config.activeProfileId)
   if (config.model) args.push('--model', config.model)
   if (config.baseUrl) args.push('--base-url', config.baseUrl)
+  if (profile?.vendor) args.push('--provider', profile.vendor)
   if (config.demo) args.push('--demo')
-  const profile = config.profiles.find((item) => item.id === config.activeProfileId)
   const temperature = profile?.temperature ?? 0
   const maxTokens = profile?.maxTokens ?? 0
   if (temperature > 0) args.push('--temperature', String(temperature))
@@ -343,23 +436,45 @@ export function buildKernelArgs(
   }
   if (profile?.headers.trim()) args.push('--headers-json', profile.headers)
   if (config.systemPrompt.trim()) args.push('--system-prompt', config.systemPrompt)
+  args.push('--task-mode', extraOptions?.taskMode || config.taskMode || 'auto')
+  if (extraOptions?.allowOverwrite) args.push('--allow-overwrite')
   if (config.promptTemplate !== 'default') args.push('--prompt-template', config.promptTemplate)
   if (!config.memoryRead) args.push('--no-memory-read')
   if (!config.memoryWrite) args.push('--no-memory-write')
   if (!config.compaction) args.push('--no-compaction')
   args.push('--compact-keep-ratio', String(config.compactKeepRatio))
   args.push('--compact-reserve-ratio', String(config.compactReserveRatio))
-  if (config.enabledSkills.length) args.push('--skills', config.enabledSkills.join(','))
-  if (config.allowedTools.length) args.push('--allow-tools', config.allowedTools.join(','))
+  const skillList = extraOptions?.skillsOverride?.length ? extraOptions.skillsOverride : config.enabledSkills
+  // 主对话勾选的工具只作提示，不参与白名单；只有成员自带工具才收窄。
+  const toolList = extraOptions?.memberTools?.length ? extraOptions.memberTools : config.allowedTools
+  if (skillList.length) args.push('--skills', skillList.join(','))
+  if (toolList.length) args.push('--allow-tools', toolList.join(','))
   if (config.disabledTools.length) args.push('--exclude-tools', config.disabledTools.join(','))
   if (config.approvalTools.length) args.push('--approval-tools', config.approvalTools.join(','))
-  if (config.shellAllowlist.length) args.push('--shell-allow', config.shellAllowlist.join(','))
+  const shellList = [
+    ...new Set(
+      [...config.shellAllowlist, ...(extraOptions?.shellGrants ?? [])]
+        .map((item) => item.trim().toLowerCase())
+        .filter(Boolean)
+    )
+  ]
+  if (shellList.length) args.push('--shell-allow', shellList.join(','))
+  // 逐项授权：只在用户显式加了范围时才传；范围本身由内核校验存在性与池上限
+  for (const path of config.capabilityGrants?.fsRead ?? []) {
+    if (path.trim()) args.push('--grant', `fs.read=${path.trim()}`)
+  }
+  for (const path of config.capabilityGrants?.fsWrite ?? []) {
+    if (path.trim()) args.push('--grant', `fs.write=${path.trim()}`)
+  }
+  for (const path of extraOptions?.writeGrants ?? []) {
+    if (path.trim()) args.push('--grant', `fs.write=${path.trim()}`)
+  }
   if (config.mcpServers.some((item) => item.enabled)) args.push('--mcp-config', `${config.dataDir}/mcp.json`)
   if (config.traceEnabled) args.push('--trace-dir', `${config.dataDir}/traces`)
   else args.push('--no-trace')
   if (config.resumeSession) args.push('--resume', config.resumeSession)
   if (config.planApproval) args.push('--plan-approval')
-  // 权限只表达三档工作模式，具体边界由内核映射（STANDARD A1）
+  // 权限档位只走 --work-mode；full-access 是 work-mode 的取值，不再额外下发旧开关
   args.push('--work-mode', workModeOf(config))
   if (config.delegate) {
     args.push('--delegate', '--delegate-width', String(config.subagentMaxWidth ?? DELEGATE_WIDTH))
@@ -383,6 +498,9 @@ export function buildKernelArgs(
   if (doc?.trim()) args.push('--doc-text', clipContextText(compactInlineImages(doc), DOC_MAX_CHARS, '文档'))
   if (conversationContext.trim()) {
     args.push('--conversation-context', clipContextText(compactInlineImages(conversationContext), 6000, '对话上下文'))
+  }
+  if (extraOptions?.hostState?.trim()) {
+    args.push('--host-state', clipContextText(compactInlineImages(extraOptions.hostState), 12000, '宿主状态'))
   }
   if (attachmentContext.trim()) args.push('--attachment-text', attachmentContext.trim().slice(0, 8000))
   args.push(task)
@@ -463,10 +581,14 @@ function clipContextText(text: string, limit: number, label: string): string {
   return body.slice(0, Math.max(0, limit - marker.length)) + marker
 }
 
-/** 三档：只读 / 可写 / 全权，与 Codex 的 suggest / auto-edit / full-auto 对齐。 */
-export function workModeOf(config: AgentConfig): 'suggest' | 'auto-edit' | 'full-auto' {
+/** 六档：只读 / 每次确认 / 工作区可写 / 项目内可写 / 跨项目授权 / 完全访问。 */
+export function workModeOf(
+  config: AgentConfig
+): 'suggest' | 'ask-edit' | 'auto-edit' | 'full-auto' | 'expert' | 'full-access' {
+  if (config.accessMode === 'full') return 'full-access'
+  if (config.accessMode === 'expert') return 'expert'
   if (config.allowWrite && config.allowShell) return 'full-auto'
-  if (config.allowWrite) return 'auto-edit'
+  if (config.allowWrite) return config.askBeforeWrite ? 'ask-edit' : 'auto-edit'
   return 'suggest'
 }
 

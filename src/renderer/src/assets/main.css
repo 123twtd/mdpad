@@ -2,20 +2,40 @@
 
 :root {
   /* 工作台色阶：中性表面 + 单一青绿强调色 */
-  --md-chrome-bg: #f5f7fa;
-  --md-sidebar-bg: #f8fafc;
+  --md-chrome-bg: #f6f8f7;
+  --md-sidebar-bg: #fafbfa;
   --md-surface: #ffffff;
   --md-editor-bg: #ffffff;
-  --md-border: #e4eaf0;
-  --md-soft-bg: #eef2f5;
-  --md-hover: #edf2f5;
-  --md-shadow: 0 12px 32px rgba(15, 23, 42, 0.12);
+  --md-border: #e7ecea;
+  --md-soft-bg: #f1f4f2;
+  --md-hover: #eef2f0;
+  --md-shadow: 0 14px 36px rgba(15, 23, 42, 0.1);
   /* 选区：跟随主题强调色，避免 CodeMirror 默认浅紫选区在深色正文上反色 */
   --md-selection-bg: color-mix(in srgb, var(--el-color-primary) 28%, transparent);
   --md-selection-fg: var(--el-text-color-primary);
   /* 品牌色：不随主题变化的标识底色（iOS 午夜蓝黑渐变，与程序图标一致） */
   --md-brand: #3e4a66;
   --md-brand-deep: #121830;
+
+  /* 组件语言：一套表面、线、圆角、控件高度与字阶，组件不再各自发明 */
+  --md-line: color-mix(in srgb, var(--md-border) 72%, transparent);
+  --md-line-strong: var(--md-border);
+  --md-radius-xs: 6px;
+  --md-radius-sm: 8px;
+  --md-radius-md: 10px;
+  --md-radius-lg: 14px;
+  --md-control-h: 30px;
+  --md-control-h-sm: 26px;
+  --md-font-caption: 10.5px;
+  --md-font-meta: 11.5px;
+  --md-font-body: 12px;
+  --md-font-title: 14px;
+  --md-action-bg: #1f2937;
+  --md-action-fg: #ffffff;
+  --md-action-hover: #111827;
+  --md-focus-ring: 0 0 0 3px color-mix(in srgb, var(--el-color-primary) 16%, transparent);
+  --md-card-shadow: 0 1px 2px rgba(15, 23, 42, 0.03), 0 10px 30px rgba(15, 23, 42, 0.035);
+  --md-pop-shadow: 0 18px 44px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
 
   --el-color-primary: #0f766e;
   --el-color-primary-light-3: #4da39b;
@@ -64,6 +84,12 @@ html.dark {
   --md-soft-bg: #1a2427;
   --md-hover: #1f2b2e;
   --md-shadow: 0 18px 44px rgba(0, 0, 0, 0.45);
+  --md-line: color-mix(in srgb, var(--md-border) 78%, transparent);
+  --md-action-bg: #e7eeec;
+  --md-action-fg: #111716;
+  --md-action-hover: #ffffff;
+  --md-card-shadow: 0 1px 2px rgba(0, 0, 0, 0.2), 0 12px 32px rgba(0, 0, 0, 0.24);
+  --md-pop-shadow: 0 20px 48px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.3);
   /* 深色下选区用强调色半透明底；新主题再按各自材质单独覆盖 */
   --md-selection-bg: color-mix(in srgb, var(--el-color-primary) 28%, transparent);
 
@@ -872,6 +898,39 @@ html.dark[data-dark-palette='terminal'] .el-button--primary {
   background: var(--md-editor-bg);
 }
 
+/*
+ * 工作区表面形态：贴边是默认；圆角卡片只把侧栏、编辑器和停靠 AI 面板
+ * 三块各收成独立卡片，不再给整个 workspace-shell 套一层大边框。
+ */
+.app-container.surface-rounded .app-body {
+  gap: 8px;
+  padding: 8px;
+  background: var(--md-chrome-bg);
+}
+
+.app-container.surface-rounded .sidebar {
+  border: 1px solid var(--md-line);
+  border-radius: 14px;
+  overflow: hidden;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+.app-container.surface-rounded .sidebar .resize-handle {
+  right: 0;
+}
+
+.app-container.surface-rounded .workspace-shell {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.app-container.surface-rounded .floating-panel.docked {
+  border-radius: 12px;
+}
+
 /* 空状态 */
 .empty-state {
   display: flex;
@@ -947,7 +1006,7 @@ html.dark[data-dark-palette='terminal'] .el-button--primary {
   min-width: 0;
   overflow: hidden;
   padding: 9px 10px;
-  border-radius: 7px;
+  border-radius: 6px;
   cursor: pointer;
   font-size: 12px;
   color: var(--el-text-color-regular);
@@ -2535,4 +2594,52 @@ html.dark[data-dark-palette='warm'] .empty-recent-item {
   border: 1px solid rgba(193, 138, 94, 0.12);
   border-radius: 12px;
   background: #201b17;
+}
+
+/* ---------------- 工作区层级：平面 chrome + 一张工作卡，壳层不再互相描边 ---------------- */
+.workspace-shell {
+  gap: 10px;
+  padding: 0 12px 12px;
+  background: var(--md-chrome-bg);
+}
+
+.workspace-row {
+  gap: 10px;
+}
+
+.editor-area {
+  border: 1px solid var(--md-line);
+  border-radius: var(--md-radius-lg);
+  box-shadow: var(--md-card-shadow);
+}
+
+.floating-panel.docked {
+  border: 1px solid var(--md-line);
+  border-radius: var(--md-radius-lg);
+  background: var(--md-surface);
+  box-shadow: var(--md-card-shadow);
+}
+
+.tab-bar {
+  border-bottom-color: transparent;
+}
+
+.title-bar {
+  border-bottom-color: transparent;
+}
+
+.floating-panel.docked.dock-left,
+.floating-panel.docked.dock-right,
+.floating-panel.docked.dock-top,
+.floating-panel.docked.dock-bottom {
+  border: 1px solid var(--md-line);
+  border-radius: var(--md-radius-lg);
+}
+
+/* 标签栏属于编辑区，跟随编辑卡片圆角，不再横跨侧栏 */
+.editor-area > .tab-bar {
+  border-radius: var(--md-radius-lg) var(--md-radius-lg) 0 0;
+  border-bottom: 1px solid var(--md-line);
+  background: var(--md-surface);
+  padding: 6px 10px;
 }

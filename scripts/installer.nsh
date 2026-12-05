@@ -9,6 +9,14 @@
 ; 旧版安装器的卸载器会在升级时删除 $DESKTOP\MdPad.lnk；新版安装器如果只判断
 ; “已有应用数据”就跳过创建，用户的快捷方式就会被永久删掉。这里在 .onInit
 ; 阶段先复制一份到临时目录，customInstall 里再恢复，避免升级丢快捷方式。
+!macro MdPadRegisterOfficeOpenWith EXT
+  WriteRegStr HKCU "Software\Classes\.${EXT}\OpenWithProgIds" "MdPad.office" ""
+!macroend
+
+!macro MdPadUnregisterOfficeOpenWith EXT
+  DeleteRegValue HKCU "Software\Classes\.${EXT}\OpenWithProgIds" "MdPad.office"
+!macroend
+
 !macro customInit
   Delete "$TEMP\MdPad-desktop-shortcut.lnk.backup"
   IfFileExists "$DESKTOP\MdPad.lnk" mdpad_backup_desktop_shortcut mdpad_no_desktop_shortcut
@@ -58,46 +66,65 @@
   mdpad_skip_desktop_shortcut:
 
   ; ---------- 1. 注册 ProgId 与 Applications，进入所有文件的"打开方式" ----------
-  WriteRegStr HKCR "MdPad.md" "" "Markdown 文件"
-  WriteRegStr HKCR "MdPad.md\DefaultIcon" "" "$INSTDIR\MdPad.exe,0"
-  WriteRegStr HKCR "MdPad.md\shell\open\command" "" '"$INSTDIR\MdPad.exe" "%1"'
+  WriteRegStr HKCU "Software\Classes\MdPad.md" "" "Markdown 文件"
+  WriteRegStr HKCU "Software\Classes\MdPad.md\DefaultIcon" "" "$INSTDIR\MdPad.exe,0"
+  WriteRegStr HKCU "Software\Classes\MdPad.md\shell\open\command" "" '"$INSTDIR\MdPad.exe" "%1"'
 
-  WriteRegStr HKCR "Applications\MdPad.exe" "" "MdPad"
-  WriteRegStr HKCR "Applications\MdPad.exe\DefaultIcon" "" "$INSTDIR\MdPad.exe,0"
-  WriteRegStr HKCR "Applications\MdPad.exe\shell\open" "" "用 MdPad 打开"
-  WriteRegStr HKCR "Applications\MdPad.exe\shell\open\command" "" '"$INSTDIR\MdPad.exe" "%1"'
+  WriteRegStr HKCU "Software\Classes\Applications\MdPad.exe" "" "MdPad"
+  WriteRegStr HKCU "Software\Classes\Applications\MdPad.exe\DefaultIcon" "" "$INSTDIR\MdPad.exe,0"
+  WriteRegStr HKCU "Software\Classes\Applications\MdPad.exe\shell\open" "" "用 MdPad 打开"
+  WriteRegStr HKCU "Software\Classes\Applications\MdPad.exe\shell\open\command" "" '"$INSTDIR\MdPad.exe" "%1"'
 
   ; ---------- 2. .md / .markdown：未关联时才设为默认，否则只进"打开方式" ----------
   ; 不无条件抢占默认程序：机器上若已用别的编辑器关联 .md，尊重用户现状，
   ; 用户仍可通过 属性 → 打开方式 手动改为 MdPad。
-  WriteRegStr HKCR ".md" "Content Type" "text/markdown"
-  WriteRegStr HKCR ".md\OpenWithProgIds" "MdPad.md" ""
-  WriteRegStr HKCR ".md\OpenWithList" "MdPad.exe" ""
-  ReadRegStr $R0 HKCR ".md" ""
+  WriteRegStr HKCU "Software\Classes\.md" "Content Type" "text/markdown"
+  WriteRegStr HKCU "Software\Classes\.md\OpenWithProgIds" "MdPad.md" ""
+  WriteRegStr HKCU "Software\Classes\.md\OpenWithList" "MdPad.exe" ""
+  ReadRegStr $R0 HKCU "Software\Classes\.md" ""
   StrCmp $R0 "" mdpad_set_md
   StrCmp $R0 "MdPad.md" mdpad_set_md mdpad_skip_md
   mdpad_set_md:
-    WriteRegStr HKCR ".md" "" "MdPad.md"
+    WriteRegStr HKCU "Software\Classes\.md" "" "MdPad.md"
   mdpad_skip_md:
 
-  WriteRegStr HKCR ".markdown" "Content Type" "text/markdown"
-  WriteRegStr HKCR ".markdown\OpenWithProgIds" "MdPad.md" ""
-  WriteRegStr HKCR ".markdown\OpenWithList" "MdPad.exe" ""
-  ReadRegStr $R0 HKCR ".markdown" ""
+  WriteRegStr HKCU "Software\Classes\.markdown" "Content Type" "text/markdown"
+  WriteRegStr HKCU "Software\Classes\.markdown\OpenWithProgIds" "MdPad.md" ""
+  WriteRegStr HKCU "Software\Classes\.markdown\OpenWithList" "MdPad.exe" ""
+  ReadRegStr $R0 HKCU "Software\Classes\.markdown" ""
   StrCmp $R0 "" mdpad_set_mkd
   StrCmp $R0 "MdPad.md" mdpad_set_mkd mdpad_skip_mkd
   mdpad_set_mkd:
-    WriteRegStr HKCR ".markdown" "" "MdPad.md"
+    WriteRegStr HKCU "Software\Classes\.markdown" "" "MdPad.md"
   mdpad_skip_mkd:
 
   ; ---------- 3. .txt：只加入"打开方式"与右键菜单，绝不抢默认 ----------
-  WriteRegStr HKCR ".txt\OpenWithProgIds" "MdPad.md" ""
-  WriteRegStr HKCR ".txt\OpenWithList" "MdPad.exe" ""
+  ; 独立 ProgId，避免复用时把文本文件显示成 Markdown 关联。
+  WriteRegStr HKCU "Software\Classes\MdPad.txt" "" "文本文件"
+  WriteRegStr HKCU "Software\Classes\MdPad.txt\DefaultIcon" "" "$INSTDIR\MdPad.exe,0"
+  WriteRegStr HKCU "Software\Classes\MdPad.txt\shell\open\command" "" '"$INSTDIR\MdPad.exe" "%1"'
+  WriteRegStr HKCU "Software\Classes\.txt\OpenWithProgIds" "MdPad.txt" ""
+  WriteRegStr HKCU "Software\Classes\.txt\OpenWithList" "MdPad.exe" ""
+
+  ; ---------- 3.5 Office：只进“打开方式”，不抢 WPS / Word 默认 ----------
+  WriteRegStr HKCU "Software\Classes\MdPad.office" "" "Office 文档"
+  WriteRegStr HKCU "Software\Classes\MdPad.office\DefaultIcon" "" "$INSTDIR\MdPad.exe,0"
+  WriteRegStr HKCU "Software\Classes\MdPad.office\shell\open\command" "" '"$INSTDIR\MdPad.exe" "%1"'
+  !insertmacro MdPadRegisterOfficeOpenWith docx
+  !insertmacro MdPadRegisterOfficeOpenWith docm
+  !insertmacro MdPadRegisterOfficeOpenWith doc
+  !insertmacro MdPadRegisterOfficeOpenWith pptx
+  !insertmacro MdPadRegisterOfficeOpenWith pptm
+  !insertmacro MdPadRegisterOfficeOpenWith ppt
+  !insertmacro MdPadRegisterOfficeOpenWith xlsx
+  !insertmacro MdPadRegisterOfficeOpenWith xlsm
+  !insertmacro MdPadRegisterOfficeOpenWith xls
+  !insertmacro MdPadRegisterOfficeOpenWith rtf
 
   ; ---------- 4. 任意文件右键菜单："用 MdPad 打开" ----------
-  WriteRegStr HKCR "*\shell\MdPad" "" "用 MdPad 打开"
-  WriteRegStr HKCR "*\shell\MdPad" "Icon" "$INSTDIR\MdPad.exe,0"
-  WriteRegStr HKCR "*\shell\MdPad\command" "" '"$INSTDIR\MdPad.exe" "%1"'
+  WriteRegStr HKCU "Software\Classes\*\shell\MdPad" "" "用 MdPad 打开"
+  WriteRegStr HKCU "Software\Classes\*\shell\MdPad" "Icon" "$INSTDIR\MdPad.exe,0"
+  WriteRegStr HKCU "Software\Classes\*\shell\MdPad\command" "" '"$INSTDIR\MdPad.exe" "%1"'
 
   ; ---------- 5. 记录安装信息 + 刷新图标/关联缓存 ----------
   WriteRegStr HKCU "Software\MdPad" "InstallDir" "$INSTDIR"
@@ -106,27 +133,39 @@
 
 !macro customUnInstall
   ; 仅当默认关联仍指向 MdPad 时才清除，避免误删用户改过的关联
-  ReadRegStr $R0 HKCR ".md" ""
+  ReadRegStr $R0 HKCU "Software\Classes\.md" ""
   StrCmp $R0 "MdPad.md" 0 mdpad_keep_md
-  DeleteRegValue HKCR ".md" ""
+  DeleteRegValue HKCU "Software\Classes\.md" ""
   mdpad_keep_md:
-  ReadRegStr $R0 HKCR ".markdown" ""
+  ReadRegStr $R0 HKCU "Software\Classes\.markdown" ""
   StrCmp $R0 "MdPad.md" 0 mdpad_keep_mkd
-  DeleteRegValue HKCR ".markdown" ""
+  DeleteRegValue HKCU "Software\Classes\.markdown" ""
   mdpad_keep_mkd:
 
-  DeleteRegValue HKCR ".md" "Content Type"
-  DeleteRegValue HKCR ".markdown" "Content Type"
-  DeleteRegValue HKCR ".md\OpenWithProgIds" "MdPad.md"
-  DeleteRegValue HKCR ".markdown\OpenWithProgIds" "MdPad.md"
-  DeleteRegValue HKCR ".txt\OpenWithProgIds" "MdPad.md"
-  DeleteRegValue HKCR ".md\OpenWithList" "MdPad.exe"
-  DeleteRegValue HKCR ".markdown\OpenWithList" "MdPad.exe"
-  DeleteRegValue HKCR ".txt\OpenWithList" "MdPad.exe"
+  DeleteRegValue HKCU "Software\Classes\.md" "Content Type"
+  DeleteRegValue HKCU "Software\Classes\.markdown" "Content Type"
+  DeleteRegValue HKCU "Software\Classes\.md\OpenWithProgIds" "MdPad.md"
+  DeleteRegValue HKCU "Software\Classes\.markdown\OpenWithProgIds" "MdPad.md"
+  DeleteRegValue HKCU "Software\Classes\.txt\OpenWithProgIds" "MdPad.txt"
+  DeleteRegValue HKCU "Software\Classes\.md\OpenWithList" "MdPad.exe"
+  DeleteRegValue HKCU "Software\Classes\.markdown\OpenWithList" "MdPad.exe"
+  DeleteRegValue HKCU "Software\Classes\.txt\OpenWithList" "MdPad.exe"
+  !insertmacro MdPadUnregisterOfficeOpenWith docx
+  !insertmacro MdPadUnregisterOfficeOpenWith docm
+  !insertmacro MdPadUnregisterOfficeOpenWith doc
+  !insertmacro MdPadUnregisterOfficeOpenWith pptx
+  !insertmacro MdPadUnregisterOfficeOpenWith pptm
+  !insertmacro MdPadUnregisterOfficeOpenWith ppt
+  !insertmacro MdPadUnregisterOfficeOpenWith xlsx
+  !insertmacro MdPadUnregisterOfficeOpenWith xlsm
+  !insertmacro MdPadUnregisterOfficeOpenWith xls
+  !insertmacro MdPadUnregisterOfficeOpenWith rtf
 
-  DeleteRegKey HKCR "MdPad.md"
-  DeleteRegKey HKCR "Applications\MdPad.exe"
-  DeleteRegKey HKCR "*\shell\MdPad"
+  DeleteRegKey HKCU "Software\Classes\MdPad.md"
+  DeleteRegKey HKCU "Software\Classes\MdPad.txt"
+  DeleteRegKey HKCU "Software\Classes\MdPad.office"
+  DeleteRegKey HKCU "Software\Classes\Applications\MdPad.exe"
+  DeleteRegKey HKCU "Software\Classes\*\shell\MdPad"
   DeleteRegKey HKCU "Software\MdPad"
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, i 0, i 0)'
 !macroend

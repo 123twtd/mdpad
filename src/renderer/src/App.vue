@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ElMessageBox, ElMessage } from 'element-plus'
 import {
   initApp, activeTab, activeTabId, tabs, settings, createNewTab, addTab, closeTab,
@@ -8,8 +8,7 @@ import {
   openFileInTab, categoryData, flattenCategories, addFileToCategoryById, saveCategories,
   loadCategories, persistSession, restoreSession, isDarkTheme, historyList, toggleSidebar,
   floatingPanels, toggleFloatingPanel, closeFloatingPanel, updateFloatingPanel, focusFloatingPanel,
-  openFloatingPanel,
-  moveTabByOffset, settingsVisible
+  moveTabByOffset, settingsVisible, openAiWorkbench
 } from './store'
 import type { StartupAnimationVariant, TabInfo } from '../../shared/types'
 import TitleBar from './components/TitleBar.vue'
@@ -20,6 +19,8 @@ import PreviewPane from './components/PreviewPane.vue'
 import SplitView from './components/SplitView.vue'
 import StatusBar from './components/StatusBar.vue'
 import SettingsDialog from './components/SettingsDialog.vue'
+import AiWorkbenchDialog from './components/AiWorkbenchDialog.vue'
+import { isOfficeFile } from './lib/officePreview'
 import ShortcutsDialog from './components/ShortcutsDialog.vue'
 import MarkdownGuideDialog from './components/MarkdownGuideDialog.vue'
 import FeatureGuideDialog from './components/FeatureGuideDialog.vue'
@@ -31,6 +32,10 @@ import { STARTUP_TIMELINE } from './lib/startupTimeline'
 import AppIcon from './components/AppIcon.vue'
 import TypeBadge from './components/TypeBadge.vue'
 import { detectFileCategory } from './utils/fileCategory'
+
+// Office 渲染器（docx/pptx/xlsx/PDF）体积大，只在打开 Office 标签时加载，
+// 避免每次启动都把 10MB+ 的解析器读进来。
+const OfficeDocumentPane = defineAsyncComponent(() => import('./components/OfficeDocumentPane.vue'))
 import { DEFAULT_SETTINGS } from '../../shared/defaults'
 import { normalizePathKey } from '../../shared/pathUtils'
 import { isImageFile, isImageMime } from './lib/imageEmbed'
@@ -41,6 +46,7 @@ import { createAiProjectFromCategory } from './aiWorkspace'
 
 let cleanupOpenFile: (() => void) | null = null
 let cleanupRequestClose: (() => void) | null = null
+let cleanupCategoryChange: (() => void) | null = null
 
 /** initApp 完成前不挂载侧栏 / 编辑器，避免组件用默认设置初始化后与磁盘设置打架 */
 const appInitialized = ref(false)
@@ -91,6 +97,10 @@ cleanupOpenFile = window.mdpad.app.onOpenFile((filePath: string) => {
 cleanupRequestClose = window.mdpad.window.onRequestClose(() => {
   void handleWindowCloseRequest()
 })
+// 分类文件可能被 AI 的文件工具直接改写（不经过 category.save）；主进程 watcher 负责通知。
+cleanupCategoryChange = window.mdpad.category.onChange(() => {
+  if (appReady) void loadCategories()
+})
 
 onMounted(async () => {
   try {
@@ -109,7 +119,7 @@ onMounted(async () => {
   while (pendingOpenPaths.length > 0) {
     const p = pendingOpenPaths.shift() as string
     const tab = await openFileInTab(p)
-    if (!tab) ElMessage.warning(`无法打开：${p}`)
+    if (!tab && !isOfficeFile(p)) ElMessage.warning(`无法打开：${p}`)
   }
 
   // 设计决策：冷启动不自动创建无标题文档。
@@ -150,6 +160,7 @@ onMounted(async () => {
 onUnmounted(() => {
   cleanupOpenFile?.()
   cleanupRequestClose?.()
+  cleanupCategoryChange?.()
   if (startupHideTimer !== null) {
     window.clearTimeout(startupHideTimer)
     startupHideTimer = null
@@ -176,7 +187,7 @@ async function handleOpenFile(): Promise<void> {
   let failed = 0
   for (const filePath of filePaths) {
     const tab = await openFileInTab(filePath)
-    if (!tab) failed++
+    if (!tab && !isOfficeFile(filePath)) failed++
   }
   if (failed > 0) {
     ElMessage.error(`${failed} 个文件打开失败，文件可能已被移动或删除`)
@@ -210,6 +221,7 @@ async function refreshTabStat(tab: TabInfo): Promise<void> {
 
 /** 保存单个标签；返回是否成功（无路径时走另存为，取消则 false） */
 async function saveTab(tab: TabInfo): Promise<boolean> {
+  if (tab.kind === 'office') return true
   savingTabIds.add(tab.id)
   // 捕获本次真正写盘的内容；保存期间用户可能继续输入
   const contentToSave = tab.content
@@ -262,7 +274,7 @@ watch(activeTabId, () => {
 
 async function handleSave(): Promise<void> {
   const tab = activeTab.value
-  if (!tab) return
+  if (!tab || tab.kind === 'office') return
   try {
     const ok = await saveTab(tab)
     if (ok) {
@@ -276,6 +288,7 @@ async function handleSave(): Promise<void> {
 async function handleSaveAs(): Promise<void> {
   const tab = activeTab.value
   if (!tab) return
+  if (tab.kind === 'office') return
   savingTabIds.add(tab.id)
   const contentToSave = tab.content
   try {
@@ -416,6 +429,18 @@ async function finishClose(): Promise<void> {
 /** 从磁盘重新加载一个标签；会丢弃该标签当前的未保存修改 */
 async function reloadTabFromDisk(tab: TabInfo, announce = true): Promise<boolean> {
   if (!tab.filePath) return false
+  if (tab.kind === 'office') {
+    try {
+      const stat = await window.mdpad.file.stat(tab.filePath)
+      if (!stat.exists) return false
+      tab.fileMtimeMs = stat.mtimeMs
+      tab.fileSize = stat.size
+      tab.reloadToken = (tab.reloadToken ?? 0) + 1
+      return true
+    } catch {
+      return false
+    }
+  }
   try {
     const result = await window.mdpad.file.openPath(tab.filePath)
     tab.content = result.content
@@ -518,6 +543,7 @@ async function pollOpenFiles(): Promise<void> {
   try {
     for (const tab of tabs.value) {
       if (!tab.filePath || savingTabIds.has(tab.id) || handlingExternalChange.has(tab.id)) continue
+      if (tab.kind === 'office') continue
       if (renamingPaths.has(normalizePathKey(tab.filePath))) continue
 
       // 首次遇到没有基线的标签（例如旧版本恢复的会话）：先记录，不提示
@@ -1126,7 +1152,7 @@ function dirOf(filePath: string): string {
 <template>
   <div
     class="app-container"
-    :class="{ dark: isDarkTheme }"
+    :class="{ dark: isDarkTheme, 'surface-rounded': settings.workspaceSurface === 'rounded' }"
     @dragover="onDragOver"
     @dragleave="onDragLeave"
     @drop="onDrop"
@@ -1152,12 +1178,15 @@ function dirOf(filePath: string): string {
       @export-bundle="handleExport('bundle')"
       @export-html="handleExport('html')"
       @open-settings="settingsVisible = true"
+      @open-ai-workbench="openAiWorkbench()"
       @open-shortcuts="shortcutsVisible = true"
       @open-guide="guideVisible = true"
       @open-feature-guide="featureGuideVisible = true"
       @open-onboarding="onboardingVisible = true"
     />
     <TabBar
+      v-if="appInitialized && settings.tabLayout === 'classic'"
+      placement="global"
       @close-tab="handleCloseTab"
       @close-other="handleTabBarCloseOther"
       @close-all="handleTabBarCloseAll"
@@ -1196,9 +1225,25 @@ function dirOf(filePath: string): string {
             @focus="focusFloatingPanel(panel.id)"
           />
           <div class="editor-area">
+        <TabBar
+          v-if="settings.tabLayout === 'compact'"
+          placement="editor"
+          @close-tab="handleCloseTab"
+          @close-other="handleTabBarCloseOther"
+          @close-all="handleTabBarCloseAll"
+          @new-tab="handleNewFile"
+          @add-to-category="openAddCategoryDialog"
+          @rename-file="handleRenameFile"
+          @save="handleSave"
+        />
         <template v-if="activeTab">
+          <OfficeDocumentPane
+            v-if="activeTab.kind === 'office'"
+            :key="`${activeTab.id}:${activeTab.filePath}`"
+            :tab="activeTab"
+          />
           <EditorPane
-            v-if="activeTab.viewMode === 'edit'"
+            v-else-if="activeTab.viewMode === 'edit'"
             :tab="activeTab"
             @update-content="(content: string) => updateTabContent(activeTab!.id, content)"
           />
@@ -1364,6 +1409,7 @@ function dirOf(filePath: string): string {
       @open-syntax="openSyntaxGuideFromSettings"
     />
     <ShortcutsDialog v-model="shortcutsVisible" />
+    <AiWorkbenchDialog />
     <MarkdownGuideDialog v-model="guideVisible" />
     <FeatureGuideDialog v-model="featureGuideVisible" />
     <OnboardingDialog v-model="onboardingVisible" :version="onboardingVersion" />
@@ -1399,6 +1445,49 @@ html, body, #app {
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
 }
+
+/* AI 工作台：独立于通用设置的配置入口 */
+.ai-workbench-dialog {
+  border-radius: var(--md-radius-lg);
+  overflow: hidden;
+  background: var(--md-surface);
+  max-height: 94vh;
+}
+.ai-workbench-dialog .el-dialog__header {
+  margin: 0;
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--md-line);
+  background: var(--md-surface);
+}
+.ai-workbench-dialog .el-dialog__body { padding: 0; }
+.ai-workbench-dialog .el-dialog__body,
+.ai-workbench-body { scrollbar-gutter: stable; }
+.el-overlay-dialog { scrollbar-gutter: stable; }
+/* AI 工作台的滚动只发生在内部，不让遮罩层跟着滚导致整窗上下位移 */
+.el-overlay-dialog:has(.ai-workbench-dialog),
+.ai-workbench-overlay,
+.ai-workbench-overlay .el-overlay-dialog { overflow: hidden !important; }
+.ai-workbench-head { display: flex; align-items: center; gap: 10px; }
+.ai-workbench-mark {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  color: var(--el-color-primary);
+  background: color-mix(in srgb, var(--el-color-primary) 10%, transparent);
+}
+.ai-workbench-copy { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.ai-workbench-copy strong { font-size: 15px; font-weight: 600; color: var(--el-text-color-primary); }
+.ai-workbench-copy span { font-size: var(--md-font-caption); color: var(--el-text-color-secondary); }
+.ai-workbench-body {
+  display: flex;
+  height: min(84vh, 940px);
+  min-height: 0;
+  background: var(--md-surface);
+}
+.ai-workbench-embed { display: flex; flex: 1; min-width: 0; min-height: 0; }
+.ai-workbench-state { padding: 28px 20px; font-size: 13px; color: var(--el-text-color-secondary); }
 </style>
 
 <style scoped>

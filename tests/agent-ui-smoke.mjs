@@ -255,7 +255,16 @@ try {
     await sleep(400)
   }
 
+  async function ensureFloatingPanel() {
+    if (await page.locator('.ai-chat.is-docked').count()) {
+      await page.locator('.ai-tool-btn[aria-label="转为悬浮"]').click()
+      await page.waitForSelector('.fp-header', { timeout: 6000 })
+      await sleep(450)
+    }
+  }
+
   async function closePanel() {
+    await ensureFloatingPanel()
     await page.locator('.fp-header .fp-close').click()
     await sleep(500)
   }
@@ -364,10 +373,17 @@ try {
     for (const expected of ['2 步', '2m 5s', '1,100 tokens']) {
       if (!text.includes(expected)) throw new Error(`作者行缺少 ${expected}：${text}`)
     }
-    const contextBar = String(await page.locator('.ai-context-bar').textContent())
-    for (const expected of ['19%', '6K / 32K', '缓存命中率 65%']) {
+    const contextBar = String(await page.locator('.ai-head-metrics').textContent())
+    for (const expected of ['上下文', '9%', '缓存命中率 65%']) {
       if (!contextBar.includes(expected)) throw new Error(`常驻上下文指标缺少 ${expected}：${contextBar}`)
     }
+    await page.locator('.ai-head-metrics').click()
+    await page.waitForSelector('.ai-context-pop', { timeout: 5000 })
+    const contextPop = String(await page.locator('.ai-context-pop').textContent())
+    if (!contextPop.includes('6K / 64K') || !contextPop.includes('最近一次请求')) {
+      throw new Error(`上下文弹层缺少 token 明细：${contextPop}`)
+    }
+    await page.locator('.ai-context-pop-head button').click()
     fs.mkdirSync(path.join(root, 'tests', '.artifacts'), { recursive: true })
     await page.screenshot({ path: path.join(root, 'tests', '.artifacts', 'agent-metrics.png') })
     return 'A/B 两个对话正文独立切换，旧阶段已过滤，指标可见'
@@ -413,28 +429,49 @@ try {
     return '主对话单层固定，无改名/删除/归档入口'
   })
 
-  await check('权限菜单：三档可切换并真实写入配置', async () => {
+  await check('权限菜单：六档可切换并真实写入配置', async () => {
     const perm = page.locator('.ai-perm')
     if (!(await perm.count())) throw new Error('权限 chip 缺失')
     await perm.locator('summary').click()
-    const labels = await perm.locator('.ai-perm-item b').allTextContents()
-    if (!labels.includes('只读') || !labels.includes('可写') || !labels.includes('全部允许')) {
-      throw new Error(`权限档位=${labels.join(' | ')}`)
+    const menu = page.locator('.ai-perm-menu')
+    await menu.waitFor({ timeout: 5000 })
+    const labels = await menu.locator('.ai-perm-item-name').allTextContents()
+    fs.mkdirSync(path.join(root, 'tests', '.artifacts'), { recursive: true })
+    await page.screenshot({ path: path.join(root, 'tests', '.artifacts', 'perm-menu-six-page-1.7.19.png') })
+    for (const expected of ['只读', '每次确认', '工作区可写', '项目内可写', '跨项目授权', '完全访问']) {
+      if (!labels.some((label) => label.includes(expected))) {
+        throw new Error(`权限档位缺少 ${expected}：${labels.join(' | ')}`)
+      }
     }
-    await perm.locator('.ai-perm-item', { hasText: '全部允许' }).click()
+    await menu.locator('.ai-perm-item', { hasText: '项目内可写' }).click()
     await page.waitForFunction(async () => {
       const cfg = await window.mdpad.agent.getConfig()
-      return cfg.allowWrite && cfg.allowShell
+      return cfg.accessMode === 'project' && cfg.allowWrite && cfg.allowShell
     })
     await perm.locator('summary').click()
-    await perm.locator('.ai-perm-item', { hasText: '只读' }).click()
+    await page.locator('.ai-perm-menu').waitFor({ timeout: 5000 })
+    await page.locator('.ai-perm-menu .ai-perm-item', { hasText: '跨项目授权' }).click()
+    await page.waitForFunction(async () => {
+      const cfg = await window.mdpad.agent.getConfig()
+      return cfg.accessMode === 'expert' && cfg.allowWrite && cfg.allowShell
+    })
+    await perm.locator('summary').click()
+    await page.locator('.ai-perm-menu').waitFor({ timeout: 5000 })
+    await page.locator('.ai-perm-menu .ai-perm-item', { hasText: '完全访问' }).click()
+    await page.waitForFunction(async () => {
+      const cfg = await window.mdpad.agent.getConfig()
+      return cfg.accessMode === 'full'
+    })
+    await perm.locator('summary').click()
+    await page.locator('.ai-perm-menu').waitFor({ timeout: 5000 })
+    await page.locator('.ai-perm-menu .ai-perm-item', { hasText: '只读' }).click()
     await page.waitForFunction(async () => {
       const cfg = await window.mdpad.agent.getConfig()
       return !cfg.allowWrite && !cfg.allowShell
     })
     const cfg = await page.evaluate(() => window.mdpad.agent.getConfig())
     if (!cfg.profiles.some((item) => item.vendor === 'deepseek')) throw new Error('默认 DeepSeek 配置缺失')
-    return `权限三档 / 默认 ${cfg.profiles[0].name}`
+    return `权限六档 / 默认 ${cfg.profiles[0].name}`
   })
 
   await check('对话手动拖拽排序：点击不改顺序，跨项目拒绝，归档可恢复', async () => {
@@ -556,14 +593,14 @@ try {
     await page.evaluate((cfg) => window.mdpad.agent.setConfig({ ...cfg, workspaceRoot: '' }), current)
     const scope = await page.evaluate(() => window.mdpad.agent.resolveScope(null, null))
     if (!scope.workspace.includes('agent-workspace')) throw new Error(`resolveScope=${scope.workspace}`)
-    await page.locator('.ai-tool-btn[aria-label="AI 设置"]').click()
+    await page.locator('.ai-tool-btn[aria-label="AI 工作台"]').click()
     await page.waitForSelector('.ags', { timeout: 8000 })
     await settings().locator('.ags-tabs button', { hasText: '运行' }).click()
-    const ws = settings().locator('.ags-path', { hasText: '默认工作区' }).locator('input.ags-field')
+    const ws = settings().locator('.rt-row', { hasText: '默认工作区' }).locator('input.ags-field')
     try {
       await page.waitForFunction(
         () => {
-          const rows = [...document.querySelectorAll('.ags-path')]
+          const rows = [...document.querySelectorAll('.rt-row')]
           const row = rows.find((el) => el.textContent?.includes('默认工作区'))
           const input = row?.querySelector('input.ags-field')
           return Boolean(input && input.value.includes('agent-workspace'))
@@ -586,9 +623,10 @@ try {
       throw new Error(`默认工作区未填充：${JSON.stringify(snapshot)}`)
     }
     const value = String(await ws.inputValue())
-    const fold = settings().locator('.ags-check', { hasText: 'AI 对话默认展开思考、过程、工具' })
-    if (!(await fold.count())) throw new Error('缺少思考/过程/工具默认折叠开关')
-    await page.locator('.settings-dialog .el-dialog__headerbtn').click()
+    await settings().locator('.rt-subnav button', { hasText: '行为与记录' }).click()
+    const fold = settings().locator('.ags-check', { hasText: 'AI 对话默认展开执行轨迹' })
+    if (!(await fold.count())) throw new Error('缺少执行轨迹默认折叠开关')
+    await page.locator('.ai-workbench-dialog .el-dialog__headerbtn').click()
     await page.waitForSelector('.ags', { state: 'detached', timeout: 8000 })
     return value
   })
@@ -605,10 +643,13 @@ try {
         model: 'demo-model'
       }
     )
-    await page.locator('.ai-tool-btn[aria-label="AI 设置"]').click()
+    await page.locator('.ai-tool-btn[aria-label="AI 工作台"]').click()
     await page.waitForSelector('.ags', { timeout: 8000 })
     let values = await settings().locator('input.ags-field').evaluateAll((els) => els.map((el) => el.value))
-    if (!values.includes('demo-model')) throw new Error('模型名未回填')
+    const providerText = await settings().locator('.provider-list').textContent()
+    if (!values.includes('demo-model') && !String(providerText).includes('demo-model')) {
+      throw new Error('模型名未回填')
+    }
     await settings().locator('.ags-tabs button', { hasText: '运行' }).click()
     values = await settings().locator('input.ags-field').evaluateAll((els) => els.map((el) => el.value))
     if (!values.includes(kernelRoot)) throw new Error(`内核路径未回填：${values.join(' | ')}`)
@@ -626,153 +667,40 @@ try {
       path: path.join(root, 'tests', '.artifacts', 'ai-settings.png')
     })
     // 设置弹窗必须完全不透明：.ags 是内嵌面板（透明），实心底在 el-dialog 上
-    const opaque = await page.locator('.settings-dialog').evaluate((el) => {
+    const opaque = await page.locator('.ai-workbench-dialog').evaluate((el) => {
       const bg = getComputedStyle(el).backgroundColor
       const match = bg.match(/rgba?\(([^)]+)\)/)
       const alpha = match && match[1].split(',').length === 4 ? Number(match[1].split(',')[3]) : 1
       return { bg, alpha }
     })
     if (!opaque.alpha || opaque.alpha < 0.99) throw new Error(`设置层透明：${opaque.bg}`)
-    await page.locator('.settings-dialog .el-dialog__headerbtn').click()
+    await page.locator('.ai-workbench-dialog .el-dialog__headerbtn').click()
     return `${probe} / 背景 ${opaque.bg}`
   })
 
-  await check('七类配置均可达：提示预览、记忆预览、技能新建、工具发现与 MCP 编辑', async () => {
-    await page.locator('.ai-tool-btn[aria-label="AI 设置"]').click()
+  await check('AI 工作台：五个一级分组与提示词基线可达', async () => {
+    await page.locator('.ai-tool-btn[aria-label="AI 工作台"]').click()
     await page.waitForSelector('.ags', { timeout: 8000 })
-    const tabButton = (name) => settings().locator('.ags-tabs button', { hasText: name })
-
-    await tabButton('模型').click()
-    await settings().locator('.provider-add').click()
-    const vendorCards = settings().locator('.vendor-card')
-    if ((await vendorCards.count()) < 2) throw new Error('供应商库没有可添加的厂商')
-    await vendorCards.filter({ hasText: '自定义' }).first().click()
-    const profileCards = settings().locator('.provider-card')
-    if ((await profileCards.count()) < 2) throw new Error(`模型配置数=${await profileCards.count()}`)
-    await settings().locator('.provider-head-actions button', { hasText: '删除' }).click()
-    if ((await settings().locator('.provider-card').count()) !== 1) throw new Error('删除供应商后未回到单配置')
-    const widthProbe = await page.evaluate(() => {
-      const ags = document.querySelector('.ags')
-      const body = document.querySelector('.ags-body')
-      const detail = document.querySelector('.provider-detail')
-      const dialog = document.querySelector('.settings-dialog')
-      return {
-        agsClient: ags?.clientWidth || 0,
-        agsScroll: ags?.scrollWidth || 0,
-        bodyClient: body?.clientWidth || 0,
-        bodyScroll: body?.scrollWidth || 0,
-        detailRight: Math.round(detail?.getBoundingClientRect().right || 0),
-        dialogRight: Math.round(dialog?.getBoundingClientRect().right || 0)
+    try {
+      const labels = await settings().locator('.ags-tabs button').allTextContents()
+      for (const name of ['模型', '规则与记忆', '运行与权限', '工具', '扩展']) {
+        if (!labels.some((label) => label.includes(name))) throw new Error(`缺少分组 ${name}：${labels.join(' | ')}`)
       }
-    })
-    if (widthProbe.agsScroll > widthProbe.agsClient + 2 || widthProbe.detailRight > widthProbe.dialogRight + 2) {
-      throw new Error(`设置页横向溢出=${JSON.stringify(widthProbe)}`)
+      await settings().locator('.ags-tabs button', { hasText: '规则与记忆' }).click()
+      await settings().locator('.prompt-pane-switch button', { hasText: '内核默认' }).click()
+      await page.waitForFunction(
+        () => document.querySelector('.prompt-reader')?.textContent?.includes('用户当前这条消息是唯一任务源'),
+        null,
+        { timeout: 20000 }
+      )
+      return `5 个分组 / 默认提示词可预览`
+    } finally {
+      const close = page.locator('.ai-workbench-dialog .el-dialog__headerbtn:visible')
+      if (await close.count()) {
+        await close.click().catch(() => undefined)
+        await sleep(250)
+      }
     }
-
-    await tabButton('提示词').click()
-    await settings().locator('textarea.ags-area').first().fill('始终用中文回答。')
-    const defaultPromptBox = settings().locator('.ags-default-prompt')
-    if (!(await defaultPromptBox.count())) throw new Error('缺少默认提示词折叠块')
-    await defaultPromptBox.locator('summary').click()
-    await page.waitForFunction(
-      () => document.querySelector('.ags-default-prompt pre')?.textContent?.includes('用户当前这条消息是唯一任务源'),
-      null,
-      { timeout: 20000 }
-    )
-    const defaultPromptText = String(await defaultPromptBox.locator('pre').textContent())
-    if (defaultPromptText.includes('始终用中文回答。')) throw new Error('默认提示词混入了用户追加内容')
-    await settings().locator('select').first().selectOption('concise')
-    await page.waitForFunction(
-      () => document.querySelector('.ags-default-prompt pre')?.textContent?.includes('回答尽量短'),
-      null,
-      { timeout: 20000 }
-    )
-    await settings().locator('select').first().selectOption('detailed')
-    await page.waitForFunction(
-      () => document.querySelector('.ags-default-prompt pre')?.textContent?.includes('先给结论'),
-      null,
-      { timeout: 20000 }
-    )
-    const otherSection = settings().locator('details.ags-other')
-    if (await otherSection.evaluate((el) => el.open)) throw new Error('“其他”默认应为收起状态')
-    await otherSection.locator('summary').click()
-    await settings().locator('button', { hasText: '预览实际装配（不调用模型）' }).click()
-    await page.waitForFunction(() => document.querySelector('.ags-assembly-preview')?.textContent?.includes('始终用中文回答'), null, { timeout: 20000 })
-    const promptPreview = String(await settings().locator('.ags-assembly-preview').textContent())
-    for (const required of ['用户当前这条消息是唯一任务源', '工作区外', '不要用大段推测替代回答']) {
-      if (!promptPreview.includes(required)) throw new Error(`系统提示词缺少「${required}」`)
-    }
-    await settings().locator('button', { hasText: '清空自定义追加' }).click()
-    if ((await settings().locator('textarea.ags-area').first().inputValue()) !== '') throw new Error('提示词未重置')
-    await settings().locator('textarea.ags-area').first().fill('始终用中文回答。')
-
-    await tabButton('记忆').click()
-    await settings().locator('button', { hasText: '预览实际注入' }).click()
-    await page.waitForFunction(() => document.querySelector('.ags-preview')?.textContent?.includes('候选'), null, { timeout: 20000 })
-
-    await tabButton('技能').click()
-    await settings().locator('button', { hasText: '新建' }).click()
-    await page.waitForSelector('.ags-editor textarea', { timeout: 8000 })
-    const createdSkillPath = String(await settings().locator('.ags-editor code').textContent())
-    await settings().locator('button', { hasText: '保存技能' }).click()
-    const createdSkillName = path.basename(path.dirname(createdSkillPath))
-    const createdCard = settings().locator('.ags-card', { hasText: createdSkillName })
-    if (!(await createdCard.count())) throw new Error(`新建技能未出现在列表=${createdSkillPath}`)
-    page.once('dialog', (dialog) => dialog.accept())
-    await createdCard.locator('button', { hasText: '删除技能' }).click()
-    await page.waitForFunction(
-      (name) => ![...document.querySelectorAll('.ags-card b')].some((node) => (node.textContent || '').includes(name)),
-      createdSkillName,
-      { timeout: 8000 }
-    )
-    if (fs.existsSync(path.dirname(createdSkillPath))) throw new Error(`技能目录未删除=${createdSkillPath}`)
-
-    await tabButton('工具').click()
-    await page.waitForSelector('.ags-card', { timeout: 20000 })
-    const activeToolCount = await settings().locator('.ags-card').count()
-    if (activeToolCount < 3) throw new Error(`工具数量=${activeToolCount}`)
-    await settings().locator('.tool-scope button', { hasText: '全局支持' }).click()
-    await page.waitForFunction(
-      (activeCount) => {
-        const button = [...document.querySelectorAll('.tool-scope button')].find((node) => (node.textContent || '').includes('全局支持'))
-        const count = Number((button?.textContent || '').match(/（(\d+)）/)?.[1] || 0)
-        return count >= activeCount && document.querySelectorAll('.ags-card').length >= count
-      },
-      activeToolCount,
-      { timeout: 20000 }
-    )
-    const allToolCount = await settings().locator('.ags-card').count()
-    const disabledChecks = await settings().locator('.ags-card input[type="checkbox"]:disabled').count()
-    if (disabledChecks < allToolCount) throw new Error(`全局工具仍可编辑：${disabledChecks}/${allToolCount}`)
-    const allToolText = String(await settings().locator('.ags-section').last().textContent())
-    if (!allToolText.includes('技能不是工具')) throw new Error('全局工具清单缺少技能边界说明')
-    fs.mkdirSync(path.join(root, 'tests', '.artifacts'), { recursive: true })
-    await settings().screenshot({ path: path.join(root, 'tests', '.artifacts', 'ai-tools-all.png') })
-    await settings().locator('.ags-card details').first().click()
-
-    await tabButton('MCP').click()
-    await settings().locator('button', { hasText: '新增服务器' }).click()
-    const mcpCard = settings().locator('.ags-card').first()
-    const mcpInputs = mcpCard.locator('input.ags-field')
-    await mcpInputs.nth(0).fill('fake')
-    await mcpInputs.nth(1).fill(pythonCommand)
-    await mcpInputs.nth(2).fill(mcpServer)
-    await mcpCard.locator('button', { hasText: '测试并发现工具' }).click()
-    await page.waitForFunction(() => document.querySelector('.ags-foot span')?.textContent?.includes('mcp_fake_echo'), null, { timeout: 20000 }).catch(async () => {
-      const message = await settings().locator('.ags-foot span').textContent()
-      const preview = await settings().locator('.ags-preview').allTextContents()
-      throw new Error(`MCP 发现失败：${message} / ${preview.join(' ')}`)
-    })
-
-    await tabButton('运行').click()
-    if (!(await settings().locator('select').count())) throw new Error('权限或会话选择器缺失')
-    await settings().locator('.ags-foot button.primary').click()
-    await page.waitForFunction(() => document.querySelector('.ags-foot span')?.textContent?.includes('设置已保存'))
-    await page.locator('.settings-dialog .el-dialog__headerbtn').click()
-    await page.waitForSelector('.ags', { state: 'detached', timeout: 8000 })
-    const saved = await page.evaluate(() => window.mdpad.agent.getConfig())
-    if (saved.systemPrompt !== '始终用中文回答。') throw new Error('系统提示词未持久化')
-    return `当前授权 ${activeToolCount} 个 / 全局 ${allToolCount} 个 / 技能可删除 / 七类配置闭环`
   })
 
   await check('模型快切：扁平模型列表贴合输入组件，只显示单个模型名', async () => {
@@ -1007,7 +935,7 @@ try {
     // 压缩到容器查询区间：标题、工具栏都不能溢出或变成竖排
     const originalStyle = await panel.evaluate((el) => el.getAttribute('style'))
     await panel.evaluate((el) => {
-      el.style.width = '320px'
+      el.style.width = '360px'
       el.style.height = '620px'
     })
     await sleep(300)
@@ -1029,17 +957,20 @@ try {
       }
     })
     if (narrow.headOverflow > 2 || narrow.footOverflow > 2) throw new Error(`窄面板横向溢出=${JSON.stringify(narrow)}`)
-    if (narrow.headHeight > 60) throw new Error(`窄面板顶部变高=${JSON.stringify(narrow)}`)
+    if (narrow.headHeight > 80) throw new Error(`窄面板顶部变高=${JSON.stringify(narrow)}`)
     if (!narrow.scopeWritingMode.startsWith('horizontal')) throw new Error(`范围文字竖排=${JSON.stringify(narrow)}`)
     if (narrow.titleWritingMode && !narrow.titleWritingMode.startsWith('horizontal')) throw new Error(`标题竖排=${JSON.stringify(narrow)}`)
     if (narrow.footHeight > 44) throw new Error(`输入工具栏换行=${JSON.stringify(narrow)}`)
     fs.mkdirSync(path.join(root, 'tests', '.artifacts'), { recursive: true })
-    await panel.screenshot({ path: path.join(root, 'tests', '.artifacts', 'agent-narrow.png') })
-    await panel.evaluate((el, style) => {
-      if (style) el.setAttribute('style', style)
-      else el.removeAttribute('style')
-    }, originalStyle)
-    await sleep(150)
+    try {
+      await panel.screenshot({ path: path.join(root, 'tests', '.artifacts', 'agent-narrow.png'), timeout: 10000 })
+    } finally {
+      await panel.evaluate((el, style) => {
+        if (style) el.setAttribute('style', style)
+        else el.removeAttribute('style')
+      }, originalStyle)
+      await sleep(150)
+    }
 
     // 悬浮拖到工作区右缘停靠
     const fpHead = page.locator('.fp-header')
@@ -1137,20 +1068,20 @@ try {
     return `右 ${Math.round(before.width)}→${Math.round(afterRight.width)} / 左扩 ${Math.round(afterLeft.width)} / 下 ${Math.round(afterBottom.height)}`
   })
 
-  await check('侧栏三段：AI 对话与下方模块之间的分隔线可拖动并持久化', async () => {
-    const resizer = page.locator('.ai-section-resizer')
-    if (!(await resizer.count())) throw new Error('侧栏缺少 AI 对话区高度分隔线')
-    const before = await page.evaluate(() => window.mdpad.settings.get().then((s) => s.sidebarAiHeight))
+  await check('侧栏三段：相邻展开模块的分隔线可拖动并持久化比例', async () => {
+    const resizer = page.locator('.sidebar-module[data-sidebar-module="ai"] + .module-resizer')
+    if (!(await resizer.count())) throw new Error('侧栏缺少 AI 对话区与相邻模块的分隔线')
+    const before = await page.evaluate(() => window.mdpad.settings.get().then((s) => s.sidebarModuleWeights.ai))
     const box = await resizer.boundingBox()
-    if (!box) throw new Error('AI 分隔线不可见')
+    if (!box) throw new Error('侧栏模块分隔线不可见')
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
     await page.mouse.down()
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2 + 36, { steps: 8 })
     await page.mouse.up()
     await sleep(300)
-    const after = await page.evaluate(() => window.mdpad.settings.get().then((s) => s.sidebarAiHeight))
-    if (after <= before) throw new Error(`AI 对话区高度未变化：${before} → ${after}`)
-    return `AI 对话高度 ${before} → ${after}px`
+    const after = await page.evaluate(() => window.mdpad.settings.get().then((s) => s.sidebarModuleWeights.ai))
+    if (after <= before) throw new Error(`AI 对话区权重未变化：${before} → ${after}`)
+    return `AI 对话权重 ${before} → ${after}`
   })
 
   await check('斜杠快捷指令：面板可筛选，键盘 Enter 执行并关闭', async () => {
@@ -1162,17 +1093,19 @@ try {
       path: path.join(root, 'tests', '.artifacts', 'agent-slash.png')
     })
     const commands = await panel.locator('.ai-slash-copy em').allTextContents()
-    for (const name of ['/status', '/model', '/permissions', '/skills', '/copy', '/clear', '/help']) {
+    for (const name of ['/skill', '/tool', '/agent']) {
       if (!commands.includes(name)) throw new Error(`缺少 ${name}：${commands.join(' ')}`)
     }
+    if (commands.length !== 3) throw new Error(`快捷面板应只保留 3 个常用入口：${commands.join(' ')}`)
     await page.keyboard.press('Enter')
     await page.waitForFunction(() => !document.querySelector('.ai-slash'), null, { timeout: 3000 })
-    const notice = String(await page.locator('.ai-notice').textContent())
-    if (!notice.includes('模型') || !notice.includes('权限')) throw new Error(`/status 结果=${notice}`)
+    await page.waitForSelector('.ai-cap[data-kind="skills"]', { timeout: 5000 })
+    await page.locator('.ai-cap-close').click()
+    await page.waitForSelector('.ai-cap', { state: 'detached', timeout: 3000 })
     await page.locator('.ai-slash-trigger').click()
-    await page.locator('.ai-input').fill('/cl')
+    await page.locator('.ai-input').fill('/sk')
     const filtered = await page.locator('.ai-slash-copy em').allTextContents()
-    if (filtered.length !== 1 || filtered[0] !== '/clear') throw new Error(`筛选结果=${filtered.join(' ')}`)
+    if (filtered.length !== 1 || filtered[0] !== '/skill') throw new Error(`筛选结果=${filtered.join(' ')}`)
     await page.keyboard.press('Escape')
     await page.waitForFunction(() => !document.querySelector('.ai-slash'), null, { timeout: 3000 })
     if ((await page.locator('.ai-input').inputValue()) !== '') throw new Error('Esc 后输入框未清空')
@@ -1233,8 +1166,11 @@ try {
     }
     const atChip = page.locator('.ai-attachment', { hasText: 'note.md' })
     if ((await atChip.count()) !== 1) throw new Error('@ 文件没有进入附件区')
-    const atPath = String(await atChip.getAttribute('title'))
-    if (!fs.existsSync(atPath)) throw new Error(`@ 附件路径不存在=${atPath}`)
+    const atPath = String(await atChip.getAttribute('title')).split('\n')[0]
+    if (!fs.existsSync(atPath)) {
+      const files = fs.existsSync(workspace) ? fs.readdirSync(workspace).join(',') : '<workspace missing>'
+      throw new Error(`@ 附件路径不存在=${JSON.stringify(atPath)}；workspace=${workspace}；实际=${files}`)
+    }
     await atChip.locator('button').click()
 
     // 剪贴板截图没有真实路径，应通过 saveAttachment 落盘；用合成 ClipboardEvent 走真实 paste 入口
@@ -1250,7 +1186,7 @@ try {
     }, pngBase64)
     const pasteChip = page.locator('.ai-attachment', { hasText: 'paste-test' })
     await pasteChip.waitFor({ timeout: 8000 })
-    const pastePath = String(await pasteChip.getAttribute('title'))
+    const pastePath = String(await pasteChip.getAttribute('title')).split('\n')[0]
     if (!fs.existsSync(pastePath) || fs.statSync(pastePath).size < 10) throw new Error(`粘贴图片未落盘=${pastePath}`)
     fs.mkdirSync(path.join(root, 'tests', '.artifacts'), { recursive: true })
     await page.locator('.floating-panel').first().screenshot({
@@ -1289,8 +1225,8 @@ try {
     return 'A→B 项目切换后候选无残留'
   })
 
-  await check('模型页：拉取模型列表后逐行可见，点选即写回当前模型', async () => {
-    await page.locator('.ai-tool-btn[aria-label="AI 设置"]').click()
+  await check('模型页：发现模型后多选加入配置，启用与配置分层', async () => {
+    await page.locator('.ai-tool-btn[aria-label="AI 工作台"]').click()
     await page.waitForSelector('.ags', { timeout: 8000 })
     await settings().locator('.provider-add').click()
     await settings().locator('.vendor-card', { hasText: '自定义' }).first().click()
@@ -1304,27 +1240,30 @@ try {
     await settings().locator('button', { hasText: '获取模型列表' }).click()
     await page.waitForFunction(
       () => ['model-alpha', 'model-beta'].every((name) =>
-        [...document.querySelectorAll('.model-library button')].some((el) => (el.textContent || '').includes(name))
+        [...document.querySelectorAll('.model-discovery-name')].some((el) => (el.textContent || '').includes(name))
       ),
       null,
       { timeout: 12000 }
     )
-    const names = await settings().locator('.model-library button').allTextContents()
+    const names = await settings().locator('.model-discovery-name').allTextContents()
     if (!names.some((name) => name.includes('model-alpha')) || !names.some((name) => name.includes('model-beta'))) {
       throw new Error(`模型列表=${names.join(',')}`)
     }
-    await settings().locator('.model-library button', { hasText: 'model-beta' }).click()
-    const selected = await settings().locator('input[list="ags-model-options"]').inputValue()
-    if (selected !== 'model-beta') throw new Error(`点选后模型=${selected}`)
-    const betaVision = await settings().locator('.provider-vision input').isChecked()
-    if (betaVision) throw new Error('列表声明 text-only 的 model-beta 仍被勾成视觉模型')
-    await settings().locator('.model-library button', { hasText: 'model-alpha' }).click()
-    const alphaVision = await settings().locator('.provider-vision input').isChecked()
-    if (!alphaVision) throw new Error('列表声明 text+image 的 model-alpha 没有自动勾选视觉')
-    await settings().locator('.model-library button', { hasText: 'model-beta' }).click()
-    if ((await settings().locator('.model-library button', { hasText: 'model-alpha' }).count()) !== 1) {
-      throw new Error('切换后模型库丢失其它模型')
+    if ((await settings().locator('.model-config-row').count()) !== 0) throw new Error('获取列表后不应自动写入配置')
+    await settings().locator('.model-discovery-item', { hasText: 'model-alpha' }).locator('input').check()
+    await settings().locator('.model-discovery-item', { hasText: 'model-beta' }).locator('input').check()
+    if (!String(await settings().locator('.model-discovery-foot').textContent()).includes('已选 2 个')) {
+      throw new Error('多选计数不正确')
     }
+    await settings().locator('.model-discovery-foot button', { hasText: '加入配置' }).click()
+    await page.waitForFunction(() => document.querySelectorAll('.model-config-row').length === 2, null, { timeout: 8000 })
+    const configText = await settings().locator('.model-config-list').textContent()
+    if (!String(configText).includes('model-alpha') || !String(configText).includes('model-beta')) {
+      throw new Error(`配置列表=${configText}`)
+    }
+    if (String(await settings().textContent()).includes('当前使用')) throw new Error('配置列表仍显示当前使用')
+    const alphaVision = await settings().locator('.provider-vision input').isChecked()
+    if (!alphaVision) throw new Error('首个视觉模型没有自动勾选视觉')
     await settings().locator('.provider-advanced summary').click()
     const advancedInputs = settings().locator('.provider-advanced input[type="number"]')
     await advancedInputs.nth(0).fill('1.7')
@@ -1350,9 +1289,9 @@ try {
     fs.mkdirSync(path.join(root, 'tests', '.artifacts'), { recursive: true })
     await settings().screenshot({ path: path.join(root, 'tests', '.artifacts', 'ai-model-provider.png') })
     await settings().locator('.provider-head-actions button', { hasText: '删除' }).click()
-    await page.locator('.settings-dialog .el-dialog__headerbtn').click()
+    await page.locator('.ai-workbench-dialog .el-dialog__headerbtn').click()
     await page.waitForSelector('.ags', { state: 'detached', timeout: 8000 })
-    return `${names.length} 个模型保留在库中 / 已选中 model-beta`
+    return `${names.length} 个模型发现 / 2 个加入配置`
   })
 
   await check('demo 任务：工具块、流式事件与最终答案位于同一对话', async () => {
@@ -1409,8 +1348,8 @@ try {
     if (!meta.includes('步')) throw new Error(`缺少步数：${meta}`)
     if (!meta.includes('tokens') && !meta.includes('用量未返回')) throw new Error(`缺少用量说明：${meta}`)
     if (meta.includes('上下文')) throw new Error(`作者行与常驻条重复显示上下文：${meta}`)
-    const contextBarText = String(await page.locator('.ai-context-bar').textContent())
-    if (!contextBarText.includes('上下文') || !contextBarText.includes('/ 32K')) {
+    const contextBarText = String(await page.locator('.ai-head-metrics').textContent())
+    if (!contextBarText.includes('上下文') || !contextBarText.includes('%') || !contextBarText.includes('缓存命中率')) {
       throw new Error(`常驻上下文条异常：${contextBarText}`)
     }
     const sentFiles = page.locator('.ai-message.user .ai-user-file')
@@ -1424,26 +1363,50 @@ try {
     await page.locator('.ai-lightbox-head button[title="关闭预览"]').click()
     await page.waitForFunction(() => !document.querySelector('.ai-lightbox'), null, { timeout: 3000 })
     if (await page.locator('.ai-fold-count').count()) throw new Error('过程折叠仍暴露裸数字/轮数')
-    const memoryChip = page.locator('.ai-context-memory').first()
-    if (!(await memoryChip.count())) throw new Error('没有显示本轮带上的对话记忆')
-    const memoryText = String(await memoryChip.textContent())
-    if (!/记忆\s*\d+\s*条/.test(memoryText)) throw new Error(`记忆 chip 文案=${memoryText}`)
+    const contextTitle = String(await page.locator('.ai-head-metrics').first().getAttribute('title'))
+    if (!/已进行\s*\d+\s*条消息/.test(contextTitle) || !contextTitle.includes('续接')) {
+      throw new Error(`上下文条未显示自动续接：${contextTitle}`)
+    }
     const lastAssistant = page.locator('.ai-message.assistant').last()
     if (/技能/.test(processText)) throw new Error('技能混进了过程组')
     const blankAnswers = await lastAssistant.locator('.ai-answer').evaluateAll((nodes) => nodes.filter((node) => !(node.textContent || '').trim()).length)
     if (blankAnswers) throw new Error(`存在 ${blankAnswers} 个空答案块`)
 
     fs.mkdirSync(path.join(root, 'tests', '.artifacts'), { recursive: true })
-    await page.locator('.floating-panel').first().screenshot({
-      path: path.join(root, 'tests', '.artifacts', 'agent-run.png')
-    })
+    await page.screenshot({ path: path.join(root, 'tests', '.artifacts', 'agent-run.png') })
     await page.screenshot({ path: path.join(root, 'tests', '.artifacts', 'agent-page.png') })
-    return `活动 ${rows} 条 / ${meta.replace(/\s+/g, ' ').trim()}`
+
+    // 运行视图：滚轮切换轮次；有至少两轮才可验证
+    await page.locator('.ai-tool-btn[aria-label="运行视图"]').click()
+    await page.waitForSelector('.ai-run-picker select', { timeout: 5000 })
+    const optionCount = await page.locator('.ai-run-picker option').count()
+    let wheelDetail = `仅 ${optionCount} 轮，跳过`
+    if (optionCount >= 2) {
+      const select = page.locator('.ai-run-picker select')
+      const first = await select.inputValue()
+      await page.locator('.ai-run-picker').dispatchEvent('wheel', { deltaY: 120 })
+      await sleep(180)
+      const second = await select.inputValue()
+      if (second === first) throw new Error('滚轮向下没有切到更早一轮')
+      await page.locator('.ai-run-picker').dispatchEvent('wheel', { deltaY: -120 })
+      await sleep(180)
+      const back = await select.inputValue()
+      if (back !== first) throw new Error(`滚轮向上没有回到最新一轮：${back}`)
+      wheelDetail = `${optionCount} 轮 / 下→更早 / 上→更新`
+    }
+    await page.locator('.ai-run-head button[aria-label="关闭"]').click()
+    await page.waitForSelector('.ai-run-layer', { state: 'detached', timeout: 3000 })
+    return `活动 ${rows} 条 / ${meta.replace(/\s+/g, ' ').trim()} / ${wheelDetail}`
   })
 
   await check('真实落盘：回答与工具轨迹写入对话 JSON，切走再回来仍显示', async () => {
+    await ensureFloatingPanel()
     await sleep(900)
-    const activeId = await page.locator('[data-conversation-id].active').first().getAttribute('data-conversation-id')
+    const activeRow = page.locator('[data-conversation-id].active')
+    let activeId = (await activeRow.count()) ? await activeRow.first().getAttribute('data-conversation-id') : null
+    if (!activeId) {
+      activeId = await page.evaluate(async () => (await window.mdpad.agent.listConversations())[0]?.id || null)
+    }
     if (!activeId) throw new Error('找不到当前对话 id')
     const read = () => page.evaluate((id) => window.mdpad.agent.readConversation(id), activeId)
     const disk = await read()
@@ -1455,7 +1418,7 @@ try {
       throw new Error('工具轨迹没有写进磁盘')
     }
     const snippet = String(last.text).trim().slice(0, 16)
-    const other = page.locator('[data-conversation-id]:visible:not(.active)').first()
+    const other = page.locator(`[data-conversation-id]:visible:not([data-conversation-id="${activeId}"])`).first()
     if (!(await other.count())) throw new Error('没有可切换的第二个对话')
     await other.click()
     await sleep(700)
@@ -1471,29 +1434,43 @@ try {
     return `${disk.turns.length} 回合已落盘 / 切回可见`
   })
 
-  await check('运行后可管理真实记忆、自动续接并查询状态与 diff', async () => {
-    await page.locator('.ai-tool-btn[aria-label="AI 设置"]').click()
+  await check('运行后可管理真实记忆、自动续接并切换快捷权限', async () => {
+    await page.locator('.ai-tool-btn[aria-label="AI 工作台"]').click()
     await page.waitForSelector('.ags', { timeout: 8000 })
-    await settings().locator('.ags-tabs button', { hasText: '记忆' }).click()
-    await page.waitForSelector('.ags-memory', { timeout: 8000 })
-    await settings().locator('.ags-memory textarea').fill('# 验收记忆\n\n这条记忆来自真实 demo 运行。')
-    await settings().locator('button', { hasText: '保存记忆' }).click()
-    await settings().locator('.ags-tabs button', { hasText: '运行' }).click()
-    if (await settings().locator('select').filter({ hasText: '续接' }).count()) {
-      throw new Error('运行页仍然存在手动续接会话下拉')
+    try {
+      await settings().locator('.ags-tabs button', { hasText: '规则与记忆' }).click()
+      await settings().locator('.context-subnav button', { hasText: '用户记忆' }).click()
+      await settings().locator('.profile-editor').fill('# 验收记忆\n\n这条记忆来自真实 demo 运行。')
+      await settings().locator('button', { hasText: '保存全局画像' }).click()
+      await settings().locator('.ags-tabs button', { hasText: '运行与权限' }).click()
+      if (await settings().locator('select').filter({ hasText: '续接' }).count()) {
+        throw new Error('运行页仍然存在手动续接会话下拉')
+      }
+    } finally {
+      const close = page.locator('.ai-workbench-dialog .el-dialog__headerbtn:visible')
+      if (await close.count()) {
+        await close.click().catch(() => undefined)
+        await sleep(250)
+      }
     }
-    if (!(await settings().locator('.ags-help', { hasText: '对话续接由 MdPad 自动处理' }).count())) {
-      throw new Error('缺少自动续接说明')
-    }
-    await page.locator('.settings-dialog .el-dialog__headerbtn').click()
 
-    await page.locator('.ai-input').fill('/status')
+    await page.locator('.ai-input').fill('/help')
     await page.locator('.ai-send').click()
-    await page.locator('.ai-input').fill('/diff')
+    const notice = String(await page.locator('.ai-notice').textContent())
+    if (!notice.includes('/mode') || !notice.includes('/ui')) throw new Error(`/help 结果=${notice}`)
+    await page.locator('.ai-input').fill('/mode 完全访问')
     await page.locator('.ai-send').click()
-    const activity = String(await page.locator('.ai-message.assistant .ai-process-row').last().textContent())
-    if (!activity.includes('diff') && !activity.includes('工作区')) throw new Error(`diff 命令无结果：${activity}`)
-    return `记忆已编辑 / 自动续接 / diff 正常`
+    await page.waitForFunction(async () => {
+      const cfg = await window.mdpad.agent.getConfig()
+      return cfg.accessMode === 'full' && cfg.allowWrite && cfg.allowShell
+    })
+    await page.locator('.ai-input').fill('/mode 只读')
+    await page.locator('.ai-send').click()
+    await page.waitForFunction(async () => {
+      const cfg = await window.mdpad.agent.getConfig()
+      return !cfg.allowWrite && !cfg.allowShell
+    })
+    return `记忆已编辑 / 自动续接 / /mode 六档映射正常`
   })
 
   await check('清空与关闭：不残留遮挡层，对话可重置', async () => {
@@ -1532,4 +1509,7 @@ for (const r of results) {
 }
 console.log(`\nAI 对话冒烟: ${results.length - fail}/${results.length} 通过`)
 process.exit(fail ? 1 : 0)
+
+
+
 

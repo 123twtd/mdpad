@@ -1,4 +1,4 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -6,12 +6,15 @@ import readline from 'node:readline'
 import { readJsonFile, writeJsonFile } from './jsonStore'
 import { supportsImageInput } from '../shared/modelCapability'
 import { diffWorkspace, snapshotWorkspace } from './diff'
+import { discoverEcosystemSources } from './ecosystemImport'
+import { collectPiSkillPaths, piAvailable, startPiRun } from './piRuntime'
 import {
   AGENT_TASK_MAX_CHARS,
   DEFAULT_AGENT_CONFIG,
-  DOC_IMAGE_LIMIT,
   buildKernelArgs,
   compactInlineImages,
+  detectAllowOverwrite,
+  detectTaskMode,
   extractInlineImages,
   normalizeAgentConfig,
   parseEventLine
@@ -23,6 +26,7 @@ import type {
   AgentModelProfile,
   AgentProbeResult,
   AgentRunScope,
+  AgentRuntimeUpdate,
   AgentSkill,
   AgentWorkspaceFile
 } from '../shared/types'
@@ -42,6 +46,8 @@ type Emit = (channel: 'agent:event' | 'agent:log' | 'agent:exit', payload: unkno
 
 interface ActiveRun {
   conversationId: string
+  /** kernel = agent-kernel；pi = Pi RPC 实验内核 */
+  engine?: 'kernel' | 'pi' 
   child: ChildProcessWithoutNullStreams
   emit: Emit
   startedAt: number
@@ -103,6 +109,11 @@ export function initAgentBridge(dir: string): void {
   if (Number((raw as Partial<AgentConfig>)?.limitSchema) !== 1) {
     if (normalized.maxSteps <= 8) normalized.maxSteps = 20
     normalized.limitSchema = 1
+  }
+  // 32k 对现代模型太小：一次大文件读取就能触发压缩，反而重复读、重复试。
+  if (Number((raw as Partial<AgentConfig>)?.contextSchema) !== 1) {
+    if ((normalized.maxContextTokens ?? 0) <= 32_000) normalized.maxContextTokens = 64_000
+    normalized.contextSchema = 1
   }
   const patch = raw && typeof raw === 'object' ? raw : {}
   // 1.4 以前只有顶层 baseUrl/model/apiKey；第一次升级到 profile 结构时把这组值搬进去，
@@ -182,6 +193,45 @@ export function kernelRunner(kernelRoot: string, args: string[]): string[] {
 }
 
 /**
+ * 技能来源识别：本机生态目录里存在同名技能，就标记为从该工具导入。
+ * 只读目录名匹配，不读取外部技能正文。
+ */
+function ecosystemSkillOrigins(): Map<string, { origin: string; label: string }> {
+  const map = new Map<string, { origin: string; label: string }>()
+  try {
+    for (const source of discoverEcosystemSources()) {
+      if (source.kind !== 'skills') continue
+      let entries: fs.Dirent[] = []
+      try {
+        entries = fs.readdirSync(source.path, { withFileTypes: true })
+      } catch {
+        continue
+      }
+      for (const item of entries) {
+        if (item.name.startsWith('.')) continue
+        const key = item.isDirectory() ? item.name : item.name.replace(/\.md$/i, '')
+        if (!map.has(key)) map.set(key, { origin: source.ecosystem, label: `${source.label.replace(/\s*技能.*$/, '')}` })
+      }
+    }
+  } catch {
+    /* 生态探测失败不影响技能列表 */
+  }
+  return map
+}
+
+/** 本地中文对照表：<dataDir>/skills/.mdpad-skill-zh.json */
+function readSkillZhMap(dataRoot: string): Record<string, { title?: string; summary?: string }> {
+  try {
+    const file = path.join(dataRoot, 'skills', '.mdpad-skill-zh.json')
+    if (!fs.existsSync(file)) return {}
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, { title?: string; summary?: string }>
+    return raw && typeof raw === 'object' ? raw : {}
+  } catch {
+    return {}
+  }
+}
+
+/**
  * 扫描技能包：<workspace>/skills 与 <userData>/skills 下的 *.md / <name>/SKILL.md。
  * 只读头部元数据，正文由内核在需要时读取，宿主不再搬运全文。
  */
@@ -196,6 +246,8 @@ export function listAgentSkills(
   if (workspace) roots.unshift(path.join(workspace, 'skills'))
   const found: AgentSkill[] = []
   const seen = new Set<string>()
+  const origins = ecosystemSkillOrigins()
+  const zhMap = readSkillZhMap(dataRoot)
 
   const detectScripts = (file: string): { kind: 'prompt' | 'package'; scripts: string[] } => {
     if (path.basename(file).toLowerCase() !== 'skill.md') return { kind: 'prompt', scripts: [] }
@@ -223,16 +275,24 @@ export function listAgentSkills(
     try {
       const stat = fs.statSync(file)
       if (!stat.isFile() || stat.size > 512_000) return
-      const head = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n').trim().slice(0, 400)
+      const head = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n').trim().slice(0, 1500)
       const pkg = detectScripts(file)
+      const meta = parseSkillMeta(head)
+      const eco = origins.get(name)
+      const zh = zhMap[name]
       found.push({
         name,
         path: file,
         bytes: stat.size,
-        description: describeSkill(head),
+        title: meta.title || name,
+        description: meta.description,
         enabled: config.enabledSkills.length === 0 || config.enabledSkills.includes(name),
         kind: pkg.kind,
-        scripts: pkg.scripts
+        scripts: pkg.scripts,
+        origin: eco ? eco.origin : 'local',
+        originLabel: eco ? `${eco.label} 导入` : '本地创建',
+        zhTitle: typeof zh?.title === 'string' ? zh.title : '',
+        zhSummary: typeof zh?.summary === 'string' ? zh.summary : ''
       })
     } catch {
       /* 单个技能读取失败不影响其它技能 */
@@ -247,6 +307,7 @@ export function listAgentSkills(
       continue
     }
     for (const entry of entries) {
+      if (entry.name.startsWith('.')) continue
       const full = path.join(root, entry.name)
       if (entry.isFile() && /\.md$/i.test(entry.name)) add(full, entry.name.replace(/\.md$/i, ''))
       if (entry.isDirectory()) {
@@ -262,18 +323,18 @@ export function listAgentSkills(
  * 本轮已启用技能的 SKILL.md 路径。
  * 目录型技能由 enabledSkillReadRoots 整目录只读放行，扁平 .md 技能只放行文件本身。
  */
-export function enabledSkillFiles(workspaceRoot: string, dataDir: string): string[] {
-  const enabled = new Set(config.enabledSkills)
+export function enabledSkillFiles(workspaceRoot: string, dataDir: string, only?: string[]): string[] {
+  const enabled = new Set(only && only.length ? only : config.enabledSkills)
   return listAgentSkills(workspaceRoot, dataDir)
     .filter((skill) => enabled.size === 0 || enabled.has(skill.name))
     .map((skill) => skill.path)
 }
 
 /** 目录型技能的只读放行根：允许列目录、读 SKILL.md 与同目录脚本。 */
-export function enabledSkillReadRoots(workspaceRoot: string, dataDir: string): string[] {
+export function enabledSkillReadRoots(workspaceRoot: string, dataDir: string, only?: string[]): string[] {
   return [
     ...new Set(
-      enabledSkillFiles(workspaceRoot, dataDir)
+      enabledSkillFiles(workspaceRoot, dataDir, only)
         .filter((file) => path.basename(file).toLowerCase() === 'skill.md')
         .map((file) => path.dirname(file))
     )
@@ -281,21 +342,98 @@ export function enabledSkillReadRoots(workspaceRoot: string, dataDir: string): s
 }
 
 /** 扁平 .md 技能没有独立目录，只能精确放行文件本身。 */
-export function enabledSkillFlatFiles(workspaceRoot: string, dataDir: string): string[] {
-  return enabledSkillFiles(workspaceRoot, dataDir).filter(
+export function enabledSkillFlatFiles(workspaceRoot: string, dataDir: string, only?: string[]): string[] {
+  return enabledSkillFiles(workspaceRoot, dataDir, only).filter(
     (file) => path.basename(file).toLowerCase() !== 'skill.md'
   )
 }
 
-/** 取首行标题或 frontmatter 的 description 作为技能摘要。 */
-export function describeSkill(head: string): string {
-  for (const raw of head.split('\n')) {
-    let line = raw.trim().replace(/^#+\s*/, '')
-    if (!line) continue
-    if (line.toLowerCase().startsWith('description:')) line = line.slice(12).trim()
-    if (line) return line.slice(0, 200)
+/**
+ * 技能包目录：工作区外唯一额外可写的根。
+ * 只覆盖 `<dataDir>/skills`，用于对话里直接改或新建 SKILL.md；
+ * 是否真的能写仍由工作模式（--allow-write）决定。
+ */
+export function skillWriteRoots(dataDir: string): string[] {
+  const root = path.join(dataDir.trim() || resolvedAgentDataDir(), 'skills')
+  try {
+    if (fs.statSync(root).isDirectory()) return [root]
+  } catch {
+    /* 目录还没建立时不授权 */
   }
-  return ''
+  return []
+}
+
+/** 解析 SKILL.md 头部：frontmatter 取 description，正文一级标题取可读标题。 */
+export function parseSkillMeta(head: string): { title: string; description: string } {
+  let body = head
+  let fm = ''
+  const trimmed = head.trimStart()
+  if (trimmed.startsWith('---')) {
+    const lines = trimmed.split('\n')
+    let end = -1
+    for (let i = 1; i < lines.length; i++) {
+      if (lines[i].trim() === '---') { end = i; break }
+    }
+    if (end >= 0) {
+      fm = lines.slice(1, end).join('\n')
+      body = lines.slice(end + 1).join('\n')
+    } else {
+      // 头部被截断、闭合线缺失：到第一个标题行之前都按 frontmatter 处理
+      let firstTitle = lines.length
+      for (let i = 1; i < lines.length; i++) {
+        if (/^#{1,6}\s+/.test(lines[i].trim())) { firstTitle = i; break }
+      }
+      fm = lines.slice(1, firstTitle).join('\n')
+      body = lines.slice(firstTitle).join('\n')
+    }
+  }
+
+  let description = ''
+  let title = ''
+
+  const blockScalar = /^[|>][+-]?$/
+  const fmLines = fm.split('\n')
+  for (let i = 0; i < fmLines.length; i++) {
+    const m = /^description\s*:\s*(.*)$/i.exec(fmLines[i].trim())
+    if (m) {
+      let val = m[1].trim()
+      if (blockScalar.test(val)) {
+        const cont: string[] = []
+        let j = i + 1
+        while (j < fmLines.length && /^\s+\S/.test(fmLines[j])) {
+          cont.push(fmLines[j].trim())
+          j++
+        }
+        val = cont.join(' ').trim()
+      }
+      description = stripSkillText(val).slice(0, 200)
+      break
+    }
+  }
+
+  let fallbackDesc = ''
+  for (const raw of body.split('\n')) {
+    const line = raw.trim()
+    if (!line || line === '---') continue
+    const heading = /^#{1,6}\s+(.+)$/.exec(line)
+    if (heading && !title) { title = stripSkillText(heading[1]).slice(0, 120); continue }
+    if (!fallbackDesc && !heading && !line.startsWith('-') && !line.startsWith('```')) {
+      const descMatch = /^description\s*:\s*(.+)$/i.exec(line)
+      fallbackDesc = stripSkillText(descMatch ? descMatch[1] : line).slice(0, 200)
+    }
+  }
+  if (!description) description = fallbackDesc
+  return { title, description }
+}
+
+function stripSkillText(text: string): string {
+  return text
+    .trim()
+    .replace(/^["']|["']$/g, '')
+    .replace(/`/g, '')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/^[|>][+-]?$/, '')
+    .trim()
 }
 
 /** 只写回 AgentConfig 已定义字段；返回值是归一后的完整配置 */
@@ -477,6 +615,73 @@ export async function captionImages(
   if (content.length === 1) throw new Error('没有可读取的图片文件')
 
   const base = profile.baseUrl.trim().replace(/\/+$/, '')
+  const vendor = (profile.vendor || '').toLowerCase()
+  const prompt = String(content[0]?.text || '')
+  const imageParts = content.slice(1).map((part) => {
+    const url = String((part as { image_url?: { url?: string } }).image_url?.url || '')
+    const match = /^data:([^;]+);base64,(.*)$/s.exec(url)
+    return match ? { mime: match[1], data: match[2] } : null
+  }).filter((item): item is { mime: string; data: string } => Boolean(item))
+  if (vendor === 'anthropic' || /anthropic\.com/i.test(base)) {
+    const endpoint = base.endsWith('/messages') ? base : base.endsWith('/v1') ? `${base}/messages` : `${base}/v1/messages`
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        ...profileHeaders(profile.headers),
+        'x-api-key': profile.apiKey.trim(),
+        'anthropic-version': '2023-06-01',
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        model: profile.model.trim(),
+        max_tokens: 4_000,
+        temperature: 0.1,
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: prompt },
+              ...imageParts.map((image) => ({
+                type: 'image',
+                source: { type: 'base64', media_type: image.mime, data: image.data }
+              }))
+            ]
+          }
+        ]
+      }),
+      signal: AbortSignal.timeout(VISION_CAPTION_TIMEOUT_MS)
+    })
+    const raw = await response.text()
+    if (!response.ok) throw new Error(`HTTP ${response.status} · ${raw.slice(0, 220)}`)
+    const parsed = JSON.parse(raw) as { content?: Array<{ type?: string; text?: string }> }
+    const text = (parsed.content || []).filter((block) => block.type === 'text').map((block) => block.text || '').join('').trim()
+    if (!text) throw new Error('视觉接口没有返回文字')
+    return { text: text.slice(0, VISION_CAPTION_MAX_CHARS), images: imageParts.length }
+  }
+  if (vendor === 'gemini' || /generativelanguage\.googleapis\.com/i.test(base)) {
+    const root = base.endsWith('/v1beta') || base.endsWith('/v1') ? base : `${base}/v1beta`
+    const endpoint = `${root}/models/${encodeURIComponent(profile.model.trim())}:generateContent?key=${encodeURIComponent(profile.apiKey.trim())}`
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: { ...profileHeaders(profile.headers), 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [
+          {
+            role: 'user',
+            parts: [{ text: prompt }, ...imageParts.map((image) => ({ inlineData: { mimeType: image.mime, data: image.data } }))]
+          }
+        ],
+        generationConfig: { temperature: 0.1, maxOutputTokens: 4_000 }
+      }),
+      signal: AbortSignal.timeout(VISION_CAPTION_TIMEOUT_MS)
+    })
+    const raw = await response.text()
+    if (!response.ok) throw new Error(`HTTP ${response.status} · ${raw.slice(0, 220)}`)
+    const parsed = JSON.parse(raw) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> }
+    const text = (parsed.candidates?.[0]?.content?.parts || []).map((part) => part.text || '').join('').trim()
+    if (!text) throw new Error('视觉接口没有返回文字')
+    return { text: text.slice(0, VISION_CAPTION_MAX_CHARS), images: imageParts.length }
+  }
   const requestBody: Record<string, unknown> = {
     model: profile.model.trim(),
     messages: [{ role: 'user', content }],
@@ -673,6 +878,101 @@ export function listWorkspaceFiles(scope: AgentRunScope | null, limit = 600): Ag
 }
 
 /**
+ * 宿主运行时事实：模型自己看不到应用状态，余额、档位、工作区别让它猜。
+ * 这段只描述宿主已知且可验证的事实；不知道的明确写“未查询”，不编造。
+ */
+export function hostRuntimeBlock(
+  config: AgentConfig,
+  workspaceRoot: string,
+  runtime: {
+    model?: string
+    balance?: {
+      ok: boolean
+      vendor?: string
+      total?: number
+      currency?: string
+      message?: string
+    } | null
+  } | null,
+  writeGrants: string[] = []
+): string {
+  const level = config.accessMode === 'full'
+    ? 'L6 完全访问'
+    : config.accessMode === 'expert'
+      ? 'L5 跨项目授权'
+      : config.allowShell
+        ? 'L4 项目内可写'
+        : config.allowWrite
+          ? config.askBeforeWrite
+            ? 'L1 每次确认'
+            : 'L2/L3 工作区可写'
+          : 'L0 只读'
+  const writable = config.accessMode === 'full'
+    ? ['*（全盘；系统目录、密钥、凭据除外）']
+    : config.accessMode === 'expert'
+      ? [
+          workspaceRoot,
+          ...(config.capabilityGrants?.fsWrite ?? []),
+          ...writeGrants,
+          '项目外按需授权'
+        ].filter(Boolean)
+      : [
+          ...(config.allowWrite ? [workspaceRoot] : []),
+          ...(config.capabilityGrants?.fsWrite ?? []),
+          ...writeGrants
+        ].filter(Boolean)
+  const activeProfile =
+    config.profiles.find((item) => item.id === config.activeProfileId) || config.profiles[0] || null
+  const model =
+    (runtime?.model || '').trim() ||
+    `${activeProfile?.vendor || '自定义'} / ${activeProfile?.model || config.model || '未命名模型'}`
+  let balance = '本轮未查询；用户可在对话底部点「余额」刷新'
+  const info = runtime?.balance
+  if (info) {
+    if (info.ok && typeof info.total === 'number') {
+      const symbol = info.currency === 'USD' ? '$' : info.currency && info.currency !== 'CNY' ? `${info.currency} ` : '¥'
+      balance = `${symbol}${info.total.toFixed(2)}（应用内实时查询）`
+    } else {
+      balance = `查询失败：${info.message || '提供方没有返回余额'}`
+    }
+  }
+  return [
+    '<host_runtime>',
+    `- 当前模型：${model}`,
+    `- 权限档位：${level}`,
+    `- 工作区：${workspaceRoot}`,
+    `- 可写目录：${writable.length ? writable.join('、') : '（无，写入会被拒绝并生成一次性放行提示）'}`,
+    config.accessMode === 'expert'
+      ? '- 越界审批：L5 下项目外读写与危险命令会先暂停，由内核专家判定；只有危险项才弹卡，不要因为默认目录不在项目内就直接放弃。'
+      : config.accessMode === 'full'
+        ? '- 越界审批：L6 下路径与命令全开；系统凭据、密钥、.git/.ssh 等敏感路径仍会硬拒绝。'
+        : '- 越界审批：项目外操作会先请求一次性授权，拿到授权后原地重试同一个工具调用。',
+    `- 账户余额：${balance}`,
+    '- 文档读取：doc_read 支持 Word（.docx/.doc/.docm）、PowerPoint（.pptx/.ppt）、Excel（.xlsx/.xls）与 .rtf；内嵌图片会解到本地缓存并给出可打开路径。',
+    '- 文档图片：doc_extract_images 可把真实内嵌位图复制到项目目录（默认文档同级的 media），再写 Markdown 引用；Word 形状/图表/水印没有独立图片流，不要伪造文件。',
+    '- 文档生成：doc_create / xlsx_create / pptx_create 可直接生成 .docx / .xlsx / .pptx；doc_create 的 content 用 Markdown 子集，xlsx_create 传二维 rows，pptx_create 传标题与要点。新建/额外/生成一份必须使用新路径，不要覆盖已有文件；只有用户明确要求覆盖时才允许 overwrite=true。禁止用 fs_edit / fs_write 修改 Office 二进制文件。',
+    '- 边界：你只能看到工作区、附件、工具结果和上面这些宿主事实。缺数据就直说“我没查到”，不要用猜测补空。',
+    '</host_runtime>'
+  ].join('\n')
+}
+
+
+/** 检查外部命令是否可用；只用于“代码模式自动准备 Pi worker”，失败就当没装。 */
+function commandAvailable(command: string): boolean {
+  try {
+    const result = spawnSync(command, ['--version'], {
+      stdio: 'ignore',
+      timeout: 4_000,
+      windowsHide: true,
+      shell: process.platform === 'win32'
+    })
+    return !result.error && result.status === 0
+  } catch {
+    return false
+  }
+}
+
+/**
  * 启动一次运行。抛错即表示“没有启动”，渲染层直接把 message 呈现给用户；
  * 启动之后的所有异常都走事件流，不再抛回 IPC。
  */
@@ -683,7 +983,34 @@ export async function startAgentRun(
   send: Emit,
   conversationContext = '',
   attachments: AgentAttachment[] = [],
-  options?: { resumeSession?: string | null; onSession?: (sessionId: string) => void; activeDocPath?: string | null }
+  options?: {
+    resumeSession?: string | null
+    onSession?: (sessionId: string) => void
+    activeDocPath?: string | null
+    /** 该对话锁定的技能；非空时覆盖全局 enabledSkills */
+    skillOverride?: string[]
+    /** 该对话优先使用的工具；非空时只作为提示，不裁掉其他工具 */
+    toolOverride?: string[]
+    /** 本轮强制模式；auto 时按任务文本路由。只影响这一条消息 */
+    taskMode?: AgentConfig['taskMode']
+    /** 该对话指定由哪个团队成员充当主代理 */
+    expertId?: string
+    /** 该对话级的外部可写目录（提示条授权），只对本轮生效 */
+    writeGrants?: string[]
+    /** 该对话级命令白名单 + 仅本次命令授权，合并进 --shell-allow */
+    shellGrants?: string[]
+    /** 宿主运行时事实：模型名与余额，写进系统提示，避免模型声称“查不到” */
+    hostRuntime?: {
+      model?: string
+      balance?: {
+        ok: boolean
+        vendor?: string
+        total?: number
+        currency?: string
+        message?: string
+      } | null
+    } | null
+  }
 ): Promise<void> {
   const convId = runKey(scope?.conversationId)
   if (activeRuns.has(convId)) fail('当前对话已有一个任务在运行，先停止或等它结束')
@@ -694,10 +1021,12 @@ export async function startAgentRun(
     fail(`任务过长（${text.length} 字符），上限 ${AGENT_TASK_MAX_CHARS}`)
   }
 
-  const kernelRoot = effectiveKernelRoot()
-  if (!kernelRoot) fail('未找到智能体内核：请在设置 > AI 指定 agent-kernel 工程目录')
-  if (!isKernelRoot(kernelRoot)) {
-    fail(`内核根目录下找不到 agent_kernel 包：${kernelRoot}`)
+  const kernelRoot = config.engine === 'pi' ? '' : effectiveKernelRoot()
+  if (config.engine !== 'pi') {
+    if (!kernelRoot) fail('未找到智能体内核：请在 AI 工作台指定 agent-kernel 工程目录')
+    if (!isKernelRoot(kernelRoot)) {
+      fail(`内核根目录下找不到 agent_kernel 包：${kernelRoot}`)
+    }
   }
 
   const workspaceRoot = (scope?.workspace || config.workspaceRoot).trim()
@@ -712,6 +1041,63 @@ export async function startAgentRun(
     fail(`无法创建数据目录 ${dataDir}：${(error as Error).message}`)
   }
   const activeProfile = config.profiles.find((item) => item.id === config.activeProfileId)
+  if (config.engine === 'pi') {
+    if (!activeProfile?.baseUrl.trim() || !activeProfile.model.trim() || !activeProfile.apiKey.trim()) {
+      fail('Pi 内核需要完整的 Base URL / 模型名 / API Key：请在 AI 工作台补齐当前模型')
+    }
+    if (!piAvailable()) fail('找不到 Pi CLI：请先安装 pi，或在 AI 工作台切回 MdPad 内核')
+    const piExpert = (config.teamMembers ?? []).find((member) => member.enabled && member.id === (options?.expertId ?? ''))
+    const piExpertPrompt = piExpert
+      ? [
+          '<agent_identity>',
+          `本轮以「${piExpert.name || piExpert.id}」专家身份执行。`,
+          piExpert.role ? `职责：${piExpert.role}` : '',
+          piExpert.handoff ? `交接约定：${piExpert.handoff}` : '',
+          piExpert.acceptance?.length ? `验收标准：\n${piExpert.acceptance.map((item) => `- ${item}`).join('\n')}` : '',
+          piExpert.knowledge?.length ? `优先参考：\n${piExpert.knowledge.map((item) => `- ${item}`).join('\n')}` : '',
+          '</agent_identity>'
+        ]
+          .filter(Boolean)
+          .join('\n')
+      : ''
+    const handle = startPiRun({
+      task: text,
+      doc,
+      conversationId: scope?.conversationId || convId,
+      workspace: workspaceRoot,
+      dataDir,
+      profile: activeProfile,
+      config,
+      skillPaths: collectPiSkillPaths(workspaceRoot, dataDir, config.enabledSkills ?? []),
+      extraSystemPrompt: piExpertPrompt,
+      send,
+      onSession: (sessionId) => options?.onSession?.(sessionId)
+    })
+    const piRun: ActiveRun = {
+      conversationId: convId,
+      engine: 'pi',
+      child: handle.child,
+      emit: send,
+      startedAt: Date.now(),
+      cancelRequested: false,
+      finished: false,
+      token: ++runToken,
+      snapshot: new Map(),
+      workspace: workspaceRoot,
+      watchedFiles: [],
+      fileReviewMode: false,
+      memoryAutoDistill: false,
+      memoryAutoDistillInterval: 0,
+      demo: false,
+      projectId: scope?.projectId ?? null,
+      dataDir
+    }
+    activeRuns.set(convId, piRun)
+    handle.child.on('close', () => {
+      if (activeRuns.get(convId) === piRun) activeRuns.delete(convId)
+    })
+    return
+  }
   const vision = activeProfile?.vision === true
   const docSource = doc?.trim() ? doc : ''
   // 无论当前模型是否读图，都先把内嵌图落盘：不支持视觉时还能交给视觉模型代读。
@@ -806,8 +1192,16 @@ export async function startAgentRun(
   // 技能目录常在工作区之外（数据目录/skills）。目录型技能整目录只读放行，
   // 让内核能列目录、读 SKILL.md 和同目录脚本；扁平 .md 技能只精确放行文件本身；
   // 勾选带入的当前文档与本轮附件也加入精确文件白名单，避免模型工具报路径越界。
-  const skillReadRoots = enabledSkillReadRoots(workspaceRoot, dataDir)
-  const flatSkillFiles = enabledSkillFlatFiles(workspaceRoot, dataDir)
+  // 本对话指定了团队成员充当主代理：技能与工具取成员配置，人设写进系统提示。
+  const expert = (config.teamMembers ?? []).find((m) => m.enabled && m.id === (options?.expertId ?? ''))
+  const convSkills = (options?.skillOverride ?? []).filter((item) => item.trim().length > 0)
+  const expertSkills = (expert?.skills ?? []).filter((item) => item.trim().length > 0)
+  const skillOverride = convSkills.length ? convSkills : expertSkills
+  // 工具：主代理不再收窄，勾选只作为「优先使用」提示；成员自带工具才按白名单交给内核。
+  const toolOverride = (options?.toolOverride ?? []).filter((item) => item.trim().length > 0)
+  const memberTools = (expert?.tools ?? []).filter((item) => item.trim().length > 0)
+  const skillReadRoots = enabledSkillReadRoots(workspaceRoot, dataDir, skillOverride)
+  const flatSkillFiles = enabledSkillFlatFiles(workspaceRoot, dataDir, skillOverride)
   const allowedFiles = [
     ...new Set([
       ...projectFiles,
@@ -827,20 +1221,97 @@ export async function startAgentRun(
 
   const resumeSession = (options?.resumeSession || config.resumeSession || '').trim()
   const launch: AgentConfig = { ...config, workspaceRoot, dataDir, kernelRoot, resumeSession }
-  // 分类项目的文件索引放进附件背景而非 systemPrompt，避免文件增删破坏 System 前缀缓存。
-  let projectIndexNote = ''
-  if (projectFiles.length) {
-    const listed = projectFiles.slice(0, 200)
-    projectIndexNote = [
-      '<project_file_index>',
-      `这是分类项目「${scope?.projectName || '未命名项目'}」的文件索引，共 ${projectFiles.length} 个文件。`,
-      '这些文件在普通工作区边界之外，只能按下面的绝对路径逐个读写；不要遍历或读取它们的父目录。',
-      ...listed.map((file) => `- ${file}`),
-      projectFiles.length > listed.length ? `- …其余 ${projectFiles.length - listed.length} 个文件未展开` : '',
-      '</project_file_index>'
+  // 模式由 Agent 按每条消息判断；只有显式 API 覆盖（未来自动化/测试）才绕过。
+  const requestedTaskMode = options?.taskMode && options.taskMode !== 'auto' ? options.taskMode : ''
+  const resolvedTaskMode = requestedTaskMode || detectTaskMode(text)
+  // 代码模式自动准备 Pi worker：它不是第二个大脑，只是可选的外部工人。
+  // 只有 pi 真在 PATH 上、用户没关自动路由时才注入；worker 由主 Agent 通过 delegate_task 决定是否使用。
+  const existingPi = (config.teamMembers ?? []).some((item) => item.enabled && item.id === 'pi-worker')
+  const piWorkerEnabled =
+    resolvedTaskMode === 'code' && config.piAutoRoute !== false && !existingPi && commandAvailable('pi')
+  const effectiveTeamMembers = [...(config.teamMembers ?? [])]
+  if (piWorkerEnabled) {
+    effectiveTeamMembers.push({
+      id: 'pi-worker',
+      name: 'Pi worker',
+      description: 'Pi CLI 代码工人：接收自包含 brief，返回补丁、测试结果与变更摘要',
+      systemPrompt: '',
+      tools: [],
+      maxSteps: 8,
+      enabled: true,
+      runner: 'cli',
+      cliCommand: process.platform === 'win32' ? 'pi.cmd' : 'pi',
+      cliArgs: '--print {task}',
+      cliTimeoutS: 300,
+      role: '代码执行工人',
+      handoff: '返回补丁、测试结果、变更摘要；不要复述整个仓库',
+      acceptance: ['补丁可应用', '相关测试通过或明确失败原因']
+    })
+  }
+  launch.teamMembers = effectiveTeamMembers
+  writeJsonFile(path.join(dataDir, 'team.json'), effectiveTeamMembers)
+  // 授权目录可能被用户删掉/移走（OneDrive 未同步、U 盘拔出）：内核遇到不存在的
+  // 授权路径会直接退出，整轮都起不来。这里先剔掉，让越界重新落到提示条上，而不是死锁。
+  {
+    const alive = (item: string): boolean => {
+      try {
+        return fs.existsSync(item) && fs.statSync(item).isDirectory()
+      } catch {
+        return false
+      }
+    }
+    const grants = config.capabilityGrants
+    if (grants) {
+      launch.capabilityGrants = {
+        fsRead: (grants.fsRead ?? []).filter(alive),
+        fsWrite: (grants.fsWrite ?? []).filter(alive)
+      }
+    }
+  }  // 指定了团队成员当主代理：人设、职责、交接与验收写进系统提示；固定模型时直接换模型。
+  if (expert) {
+    const identity = [
+      '<agent_identity>',
+      `本轮你以「${expert.name || expert.id}」这个专家身份执行主代理，不是默认助手。`,
+      expert.role ? `职责：${expert.role}` : '',
+      expert.handoff ? `交接约定：${expert.handoff}` : '',
+      expert.acceptance?.length ? `验收标准：\n${expert.acceptance.map((item) => `- ${item}`).join('\n')}` : '',
+      expert.knowledge?.length ? `优先参考的知识来源：\n${expert.knowledge.map((item) => `- ${item}`).join('\n')}` : '',
+      '子代理由你自己决定派给谁、派几个，不需要用户指定；用户只负责选谁来当主代理。',
+      '</agent_identity>'
     ]
       .filter(Boolean)
       .join('\n')
+    launch.systemPrompt = [launch.systemPrompt.trim(), identity].filter(Boolean).join('\n\n')
+    const [profileId, modelName] = (expert.modelMode === 'fixed' ? expert.modelKey || '' : '').split('::')
+    const profile = profileId ? config.profiles.find((item) => item.id === profileId) : null
+    if (profile && modelName && profile.apiKey.trim()) {
+      launch.activeProfileId = profile.id
+      launch.model = modelName
+      launch.baseUrl = profile.baseUrl
+      launch.apiKey = profile.apiKey
+    }
+  }
+  // 勾选的工具只是「优先」，不是白名单：写进系统提示，其余工具照旧可见。
+  if (toolOverride.length && !memberTools.length) {
+    launch.systemPrompt = [
+      launch.systemPrompt.trim(),
+      ['<preferred_tools>', `本轮建议优先使用这些工具：${toolOverride.join('、')}。`, '它们确实适用时先用它们；不适用的场合仍可正常使用其他工具。', '</preferred_tools>'].join('\n')
+    ]
+      .filter(Boolean)
+      .join('\n\n')
+  }
+  // 分类项目的文件索引放进附件背景而非 systemPrompt，避免文件增删破坏 System 前缀缓存。
+  let projectIndexNote = ''
+  if (projectFiles.length) {
+    const roots = [workspaceRoot, ...extraRoots].filter(Boolean)
+    projectIndexNote = [
+      '<project_file_index>',
+      `分类项目「${scope?.projectName || '未命名项目'}」共 ${projectFiles.length} 个文件，分布在：`,
+      ...roots.map((root) => `- ${root}`),
+      '文件名不在这里展开。需要定位文件时，用 fs_search 在这些根目录下按用户提到的名称查找；不要遍历父目录。',
+      '这批文件只是可访问资源，不表示用户本轮要处理它们。用户没有指名具体文件、且候选不止一个时，先问清对象。',
+      '</project_file_index>'
+    ].join('\n')
   }
   const memoryDir = resolvedMemoryDir(scope?.projectId, dataDir)
   const globalMemoryDir = resolvedMemoryDir(null, dataDir)
@@ -867,14 +1338,23 @@ export async function startAgentRun(
   const subagentModelsPath = path.join(dataDir, 'subagent-models.json')
   const modelPool: Record<string, Record<string, unknown>> = {}
   const allowedSet = new Set(config.subagentAllowedModels ?? [])
+  // 成员级“主代理指定”也算一次授权：它需要内核暴露 model 参数，否则派发时无法指定。
+  const autoMembers = (config.teamMembers ?? []).filter((m) => m.enabled && m.modelMode === 'auto')
+  const memberScopedKeys = new Set<string>()
+  for (const member of config.teamMembers ?? []) {
+    for (const key of member.modelPool ?? []) memberScopedKeys.add(key)
+  }
+  // 成员卡里的“主代理指定”是唯一授权来源；全局池只限制可选范围，不再另设总开关。
+  const allowModelSelect = autoMembers.length > 0
   for (const prof of config.profiles) {
     if (!prof.apiKey.trim() || !prof.baseUrl.trim()) continue
     const names = prof.models?.length ? prof.models : prof.model ? [prof.model] : []
     for (const modelName of names) {
       if (!modelName.trim()) continue
       const key = `${prof.id}::${modelName}`
-      const inTeam = (config.teamMembers ?? []).some((m) => m.enabled && m.modelKey === key)
-      if ((config.subagentAllowModelSelect && (allowedSet.size === 0 || allowedSet.has(key))) || inTeam) {
+      const inTeam =
+        (config.teamMembers ?? []).some((m) => m.enabled && m.modelKey === key) || memberScopedKeys.has(key)
+      if (allowedSet.has(key) || inTeam) {
         modelPool[key] = {
           profile_id: prof.id,
           name: prof.name,
@@ -891,11 +1371,11 @@ export async function startAgentRun(
     }
   }
   writeJsonFile(subagentModelsPath, {
-    allow_model_select: Boolean(config.subagentAllowModelSelect),
+    allow_model_select: allowModelSelect,
     models: modelPool
   })
 
-  // 注入结构化的长期记忆画像（全局用户画像 + 当前项目知识画像），保持前缀稳定以命中 Prompt Cache
+  // 长期记忆画像与宿主事实一起放进 host_state（历史之后），不拼 system；画像变化不会打穿前缀缓存。
   const profileBlocks: string[] = []
   const globalProfileFile = path.join(globalMemoryDir, 'profile.md')
   if (config.memoryRead && fs.existsSync(globalProfileFile)) {
@@ -909,10 +1389,15 @@ export async function startAgentRun(
       if (content) profileBlocks.push(`<project_memory_profile>\n${content.slice(0, 3200)}\n</project_memory_profile>`)
     }
   }
-  if (profileBlocks.length) {
-    launch.systemPrompt = [launch.systemPrompt.trim(), ...profileBlocks].filter(Boolean).join('\n\n')
-  }
   const snapshot = snapshotWorkspace(workspaceRoot, allowedFiles)
+  // 对话级授权：只在这一条对话里生效，不写进全局 capabilityGrants
+  const conversationWriteGrants = (Array.isArray(options?.writeGrants) ? options.writeGrants : []).filter((item) => {
+    try {
+      return fs.existsSync(item) && fs.statSync(item).isDirectory()
+    } catch {
+      return false
+    }
+  })
   // 当已有内核 session 自动续接时，真实历史消息已在 session JSONL 中保持前缀稳定；
   // 仅在首次无 session 时才传文本版 conversationContext 兜底。
   const effectiveConvContext = resumeSession ? '' : conversationContext
@@ -925,6 +1410,28 @@ export async function startAgentRun(
         .filter(Boolean)
         .join('\n\n')
     : docImages.text
+  // 易变事实（余额、记忆画像、项目文件索引、视觉代读）放在历史之后的 host_state，
+  // 不再拼进 systemPrompt：system 必须逐字节稳定，前缀缓存才有机会命中。
+  const piWorkerNote = piWorkerEnabled
+    ? [
+        '<pi_worker available="true">',
+        '本轮代码模式已准备外部 Pi worker（团队成员 id: pi-worker）。',
+        '凡是新建/大改代码文件（HTML/CSS/JS/Python 等）或跨文件改动，必须先 delegate_task(role="pi-worker", task="...") 派发；',
+        '只有查看、单行修改、配置/分类整理、需要内核权限边界或需要当前文档上下文的轻量操作，才由你自己用 fs_* 工具完成。',
+        'task 必须自包含：仓库路径、相关文件、目标、约束、验收、返回格式。',
+        '不要把你自己的完整思考过程转给它，也不要让它改无关文件；它返回补丁/测试/摘要后由你汇总。',
+        '</pi_worker>'
+      ].join('\n')
+    : ''
+  const hostState = [
+    hostRuntimeBlock(config, workspaceRoot, options?.hostRuntime ?? null, options?.writeGrants ?? []),
+    piWorkerNote,
+    ...profileBlocks,
+    projectIndexNote,
+    visionContext
+  ]
+    .filter(Boolean)
+    .join('\n\n')
   const kernelArgs = buildKernelArgs(
     launch,
     text,
@@ -932,7 +1439,7 @@ export async function startAgentRun(
     extraRoots,
     allowedFiles,
     effectiveConvContext,
-    [visionContext, projectIndexNote, attachmentContext(attachments, vision, visionCaptioned)].filter(Boolean).join('\n\n'),
+    attachmentContext(attachments, vision, visionCaptioned),
     skillReadRoots,
     imagePaths,
     memoryDir,
@@ -940,7 +1447,17 @@ export async function startAgentRun(
     {
       globalMemoryDir,
       webConfigPath,
-      subagentModelsPath
+      subagentModelsPath,
+      writeRoots: skillWriteRoots(dataDir),
+      skillsOverride: skillOverride,
+      memberTools,
+      hostState,
+      taskMode: resolvedTaskMode,
+      allowOverwrite: detectAllowOverwrite(text),
+      writeGrants: conversationWriteGrants,
+      shellGrants: (Array.isArray(options?.shellGrants) ? options.shellGrants : [])
+        .map((item) => String(item || '').trim().toLowerCase())
+        .filter(Boolean)
     }
   )
   // buildKernelArgs 的前两项是 `-m agent_kernel`；换成显式 sys.path 引导后不再需要
@@ -1145,7 +1662,51 @@ export function cancelAgentRun(conversationId?: string | null): boolean {
   if (!run || run.cancelRequested) return false
   run.cancelRequested = true
   try {
-    run.child.stdin.write('{"command":"cancel","reason":"host"}\n')
+    run.child.stdin.write(
+      run.engine === 'pi' ? '{"type":"abort"}\n' : '{"command":"cancel","reason":"host"}\n'
+    )
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** 运行中换模型/推理强度；只对当前内核进程生效，不重启任务 */
+export function updateAgentRuntime(conversationId: string | null, update: AgentRuntimeUpdate): boolean {
+  const run = resolveTargetRun(conversationId)
+  if (!run || run.engine === 'pi') return false
+  try {
+    const headers = update.headers?.trim() || ''
+    run.child.stdin.write(
+      `${JSON.stringify({
+        command: 'update_config',
+        provider: {
+          provider: update.vendor,
+          model: update.model,
+          base_url: update.baseUrl,
+          api_key: update.apiKey,
+          temperature: update.temperature,
+          max_tokens: update.maxTokens,
+          reasoning_effort: update.reasoningEffort,
+          reasoning_vendor: update.vendor,
+          headers
+        }
+      })}\n`
+    )
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** 运行中追加指令：内核在下一个模型请求前插入当前消息树 */
+export function steerAgentRun(conversationId: string | null, text: string): boolean {
+  const run = resolveTargetRun(conversationId)
+  if (!run || !text.trim()) return false
+  // Pi RPC 暂未提供引导通道，静默排队由渲染层处理。
+  if (run.engine === 'pi') return false
+  try {
+    run.child.stdin.write(`${JSON.stringify({ command: 'steer', text })}\n`)
     return true
   } catch {
     return false
@@ -1206,7 +1767,7 @@ export function disposeAgentBridge(): void {
 export function probeAgentKernel(): Promise<AgentProbeResult> {
   const kernelRoot = effectiveKernelRoot()
   if (!kernelRoot) {
-    return Promise.resolve({ ok: false, message: '未找到内置内核；请在设置 > AI 指定 agent-kernel 目录' })
+    return Promise.resolve({ ok: false, message: '未找到内置内核；请在 AI 工作台指定 agent-kernel 目录' })
   }
   if (!isKernelRoot(kernelRoot)) {
     return Promise.resolve({ ok: false, message: `内核目录里没有 agent_kernel 包：${kernelRoot}` })

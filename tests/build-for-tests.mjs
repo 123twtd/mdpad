@@ -13,6 +13,7 @@ const entries = {
   fileCategory: 'src/renderer/src/utils/fileCategory.ts',
   textStats: 'src/renderer/src/utils/textStats.ts',
   contextMenuPosition: 'src/renderer/src/utils/contextMenuPosition.ts',
+  contextUsage: 'src/renderer/src/lib/contextUsage.ts',
   imagePath: 'src/renderer/src/lib/imagePath.ts',
   imageRef: 'src/renderer/src/lib/imageRef.ts',
   agentProtocol: 'src/main/agentProtocol.ts',
@@ -25,6 +26,7 @@ const entries = {
   historyStore: 'src/main/historyStore.ts',
   settingsStore: 'src/main/settingsStore.ts',
   modelCatalog: 'src/main/modelCatalog.ts',
+  versionCompare: 'src/shared/versionCompare.ts',
   // 依赖 electron，只能在 electron 进程里跑（tests/image-copy-probe.cjs）
   imageTools: 'src/main/imageTools.ts'
 }

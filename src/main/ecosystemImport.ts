@@ -418,7 +418,7 @@ function copyDirOrConvertSkill(src: string, targetRoot: string): string | null {
   const stat = fs.statSync(src)
   if (stat.isFile()) {
     const base = path.basename(src)
-    if (/\.md$/i.test(base)) {
+    if (/\.md$/i.test(base) && !/^readme\.md$/i.test(base)) {
       const dest = path.join(targetRoot, base)
       fs.copyFileSync(src, dest)
       return path.basename(base, path.extname(base))
@@ -519,9 +519,26 @@ export function importEcosystemTeamFromPath(sourcePath: string): AgentTeamMember
   return members
 }
 
-function countDirEntries(dir: string): number {
+function isImportableSkillEntry(entryPath: string, entry: fs.Dirent): boolean {
+  if (entry.isFile()) {
+    if (/^readme\.md$/i.test(entry.name)) return false
+    return /\.(md|json)$/i.test(entry.name)
+  }
+  if (!entry.isDirectory()) return false
+  return ['SKILL.md', 'skill.json', 'manifest.json'].some((name) => fs.existsSync(path.join(entryPath, name)))
+}
+
+/**
+ * 按真正可导入的条目计数，而不是数目录里的所有子项。
+ * 否则 README、缓存目录、点文件会把「已发现 N 个技能」撑大，
+ * 与导入后实际落盘的技能数不一致。
+ */
+function countImportableSkills(dir: string): number {
   try {
-    return fs.readdirSync(dir, { withFileTypes: true }).filter((e) => !e.name.startsWith('.')).length
+    return fs
+      .readdirSync(dir, { withFileTypes: true })
+      .filter((entry) => !entry.name.startsWith('.') && isImportableSkillEntry(path.join(dir, entry.name), entry))
+      .length
   } catch {
     return 0
   }
@@ -529,11 +546,16 @@ function countDirEntries(dir: string): number {
 
 export function discoverEcosystemSources(homeDir = os.homedir()): EcosystemSource[] {
   const sources: EcosystemSource[] = []
-  const checkSkillsDir = (ecosystem: string, label: string, relParts: string[]): void => {
-    const target = path.join(homeDir, ...relParts)
-    if (!fs.existsSync(target) || !fs.statSync(target).isDirectory()) return
-    const countHint = countDirEntries(target)
-    if (countHint > 0) sources.push({ kind: 'skills', ecosystem, label, path: target, countHint })
+  const checkSkillsDir = (ecosystem: string, label: string, relPartsList: string[][]): void => {
+    for (const relParts of relPartsList) {
+      const target = path.join(homeDir, ...relParts)
+      if (!fs.existsSync(target) || !fs.statSync(target).isDirectory()) continue
+      const countHint = countImportableSkills(target)
+      if (countHint > 0) {
+        sources.push({ kind: 'skills', ecosystem, label, path: target, countHint })
+        return
+      }
+    }
   }
   const checkFile = (kind: 'mcp' | 'team', ecosystem: string, label: string, relParts: string[]): void => {
     const target = path.join(homeDir, ...relParts)
@@ -541,13 +563,13 @@ export function discoverEcosystemSources(homeDir = os.homedir()): EcosystemSourc
     sources.push({ kind, ecosystem, label, path: target })
   }
 
-  checkSkillsDir('codex', 'Codex 技能目录', ['.codex', 'skills'])
-  checkSkillsDir('agents', '通用 Agents 技能目录', ['.agents', 'skills'])
-  checkSkillsDir('claude', 'Claude Code 技能目录', ['.claude', 'skills'])
-  checkSkillsDir('cursor', 'Cursor 技能目录', ['.cursor', 'skills'])
-  checkSkillsDir('deepseek', 'DeepSeek Harness 技能', ['.deepseek', 'skills'])
-  checkSkillsDir('doubao', '豆包 / Trae 技能', ['.doubao', 'skills'])
-  checkSkillsDir('trae', 'Trae 技能目录', ['.trae', 'skills'])
+  checkSkillsDir('codex', 'Codex 技能目录', [['.codex', 'skills']])
+  checkSkillsDir('agents', '通用 Agents 技能目录', [['.agents', 'skills']])
+  checkSkillsDir('claude', 'Claude Code 技能目录', [['.claude', 'skills']])
+  checkSkillsDir('cursor', 'Cursor 技能目录', [['.cursor', 'skills'], ['.cursor', 'skills-cursor']])
+  checkSkillsDir('deepseek', 'DeepSeek Harness 技能', [['.deepseek', 'skills']])
+  checkSkillsDir('doubao', '豆包 / Trae 技能', [['.doubao', 'skills']])
+  checkSkillsDir('trae', 'Trae 技能目录', [['.trae', 'skills']])
 
   checkFile('mcp', 'codex', 'Codex config.toml', ['.codex', 'config.toml'])
   checkFile('mcp', 'claude', 'Claude Code (.claude.json)', ['.claude.json'])

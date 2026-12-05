@@ -9,8 +9,24 @@ export type StartupAnimationVariant = 'signature' | 'focus'
 /** 视图模式 */
 export type ViewMode = 'edit' | 'preview' | 'split'
 
-/** 侧栏两个主模块的上下顺序 */
-export type SidebarModuleOrder = 'category-history' | 'history-category'
+/** 侧栏三个模块的上下顺序：AI 对话、分类、历史 */
+export type SidebarModuleKey = 'ai' | 'category' | 'history'
+export type SidebarModuleOrder =
+  | 'ai-category-history'
+  | 'ai-history-category'
+  | 'category-ai-history'
+  | 'category-history-ai'
+  | 'history-ai-category'
+  | 'history-category-ai'
+
+/** 侧栏三个展开模块的高度权重；折叠模块只保留标题高度，不参与分配 */
+export type SidebarModuleWeights = Record<SidebarModuleKey, number>
+
+/** 文档标签栏形态：紧凑工具栏 / 经典整行标签 */
+export type TabLayout = 'compact' | 'classic'
+
+/** 工作区表面形态：贴边平面 / 悬浮圆角卡片 */
+export type WorkspaceSurface = 'flat' | 'rounded'
 
 /** 粘贴/拖放图片时的存储方式 */
 export type ImageStorageMode = 'embed' | 'assets'
@@ -37,6 +53,8 @@ export interface TabInfo {
   id: string
   filePath: string | null   // null = 未保存的新文件
   fileName: string
+  /** text = 可编辑文本；office = 只读版式预览 + 外部程序编辑 */
+  kind?: 'text' | 'office'
   content: string
   originalContent: string   // 用于判断是否修改
   encoding: TextEncoding
@@ -118,6 +136,9 @@ export type DarkPalette =
 /** 程序图标变体：设置页可切换；e 为默认（米白衬线 M） */
 export type AppIconVariant = 'a' | 'b' | 'c' | 'd' | 'e' | 'f'
 
+/** 技能 / 工具选择面板的呈现方式：前三种只在对话区里，后两种铺到整个窗口 */
+export type AiCapPanelMode = 'full' | 'drawer' | 'float' | 'app-full' | 'app-drawer'
+
 /** 应用设置 */
 export interface AppSettings {
   theme: 'light' | 'dark' | 'system'
@@ -144,8 +165,16 @@ export interface AppSettings {
   sidebarCategoryOpen: boolean
   /** AI 项目 / 对话模块是否展开 */
   sidebarAiOpen: boolean
-  /** 分类与历史记录谁在上方 */
+  /** 技能 / 工具选择面板的呈现方式：整页铺满 / 右侧抽屉 / 居中浮层 */
+  aiCapPanelMode: AiCapPanelMode
+  /** AI 对话、分类、历史三段谁在上方 */
   sidebarModuleOrder: SidebarModuleOrder
+  /** 三段展开时的高度权重；只对展开模块生效 */
+  sidebarModuleWeights: SidebarModuleWeights
+  /** 标签栏形态：紧凑 / 经典整行 */
+  tabLayout: TabLayout
+  /** 工作区表面形态：贴边 / 圆角卡片 */
+  workspaceSurface: WorkspaceSurface
   windowBounds: { x?: number; y?: number; width: number; height: number }
   maximized: boolean
   maxHistoryItems: number
@@ -202,6 +231,8 @@ export interface AppSettings {
 export interface SessionTabState {
   filePath: string | null
   fileName: string
+  /** 缺省按 text 兼容旧会话；office 标签恢复时重新生成版式预览 */
+  kind?: 'text' | 'office'
   /** 仅在未保存 / 新文件时写入，避免把大文件全文塞进 settings.json */
   content?: string
   encoding: TextEncoding
@@ -312,6 +343,9 @@ export interface HistoryContentHit {
 
 /* ---------- 智能体内核（agent-kernel）宿主契约 ---------- */
 
+/** 任务模式：只收窄工具与提示，不扩大权限。auto 由宿主按任务文本路由。 */
+export type AgentTaskMode = 'auto' | 'doc' | 'office' | 'code' | 'research' | 'ui'
+
 /**
  * 内核运行配置。刻意与 AppSettings 分开：它属于“外部进程的运行环境”，
  * 混进 settings.json 会让主题 / 编辑器设置的迁移与它互相牵制。
@@ -335,6 +369,19 @@ export interface AgentModelProfile {
   /** 该模型能否接收 image_url；关闭时图片只登记路径，不发送像素 */
   vision: boolean
   /** JSON 对象文本，随请求发送；不进入日志 */
+  headers: string
+}
+
+/** 运行中热切换的模型参数；API Key 只走本地 IPC，不落日志。 */
+export interface AgentRuntimeUpdate {
+  profileId: string
+  model: string
+  vendor: string
+  baseUrl: string
+  apiKey: string
+  temperature: number
+  maxTokens: number
+  reasoningEffort: number
   headers: string
 }
 
@@ -374,6 +421,35 @@ export interface AgentConversationMeta {
   order: number
   turns: number
   session: string | null
+  /** 该对话锁定的技能名；空数组/缺省表示跟随全局「技能包」开关 */
+  skills?: string[]
+  /** 该对话优先使用的工具；空数组/缺省表示不额外提示，全部工具照旧可用 */
+  tools?: string[]
+  /** 该对话由哪个智能体团队成员充当主代理；缺省/空表示用默认 MdPad AI */
+  expert?: string
+  /** 仅本对话生效的外部可写目录（提示条「允许写入此目录」落在这里，不污染其他对话） */
+  writeGrants?: string[]
+  /** 仅本对话生效的命令白名单（按 argv[0] 匹配，与全局 shellAllowlist 合并） */
+  commandGrants?: string[]
+  /** 尚未处理的权限拒绝；切走对话再回来仍能接着点授权，最多保留 20 条 */
+  pendingDenials?: AgentDenialRecord[]
+}
+
+/** 内核拒绝的结构化记录：宿主只认 code，不解析中文文案 */
+export interface AgentDenialRecord {
+  /** path_out_of_bounds / command_not_allowlisted / write_not_enabled … */
+  code: string
+  tool: string
+  permission: string
+  /** 人类可读原因，直接来自内核，用于提示条正文 */
+  message: string
+  /** 文件类拒绝的目标路径（保持内核收到的原样） */
+  path?: string
+  /** 命令类拒绝的完整 argv 与可执行名 */
+  argv?: string[]
+  command?: string
+  /** 首次出现时间，用于稳定排序与去重 */
+  at: number
 }
 
 export interface AgentConversation extends Omit<AgentConversationMeta, 'turns'> {
@@ -402,12 +478,38 @@ export interface AgentMcpServer {
 
 export interface AgentToolInfo {
   name: string
+  title?: string
+  domain?: string
+  summary?: string
+  boundaries?: string
   description: string
   permission: string
   category?: string
   parameters: Record<string, unknown>
   source: 'builtin' | 'mcp'
   enabled: boolean
+}
+
+export interface AgentCapabilityAction {
+  id: string
+  label: string
+  scopes: string[]
+  pool: string[]
+  source: string
+}
+
+export interface AgentCapabilityDomain {
+  id: string
+  label: string
+  managed: boolean
+  note?: string
+  actions: AgentCapabilityAction[]
+}
+
+export interface AgentCapabilitySnapshot {
+  preset: string
+  presetLabel: string
+  domains: AgentCapabilityDomain[]
 }
 
 export interface AgentMemoryItem {
@@ -466,11 +568,27 @@ export interface AgentTeamMember {
   maxSteps: number
   enabled: boolean
   modelKey?: string
+  /** 模型来源：inherit 跟随主会话 / fixed 固定模型 / auto 由主 Agent 派发时指定 */
+  modelMode?: 'inherit' | 'fixed' | 'auto'
+  /** auto 模式下允许主 Agent 挑选的模型 key（空表示不额外收窄） */
+  modelPool?: string[]
   reasoningEffort?: number
   runner?: 'builtin' | 'cli'
   cliCommand?: string
   cliArgs?: string
   cliTimeoutS?: number
+  /** 一句话职责（十项卡：职责） */
+  role?: string
+  /** 该成员可用的技能包（目录名或 slug） */
+  skills?: string[]
+  /** 知识来源：文件路径、目录或记忆条目名 */
+  knowledge?: string[]
+  /** 交接约定：产物交给谁、用什么格式 */
+  handoff?: string
+  /** 验收标准（DoD），逐条列出 */
+  acceptance?: string[]
+  /** 允许参与的配合模式：dispatch/serial/parallel/review/relay/escalate */
+  modes?: string[]
 }
 
 export type WebSearchProvider = 'auto' | 'deepseek' | 'deepseek_api' | 'custom'
@@ -506,13 +624,29 @@ export interface AgentConfig {
   allowWrite: boolean
   /** 授权白名单命令 */
   allowShell: boolean
+  /** 可写但每次写入先问（L1 始终询问）；false 且 allowWrite 为真时是 L2/L3 按需确认 */
+  askBeforeWrite?: boolean
+  /**
+   * 访问边界档位。缺省=project：仍按项目根/显式授权目录限制；
+   * expert=L5：项目内全开，项目外由内核专家判定，危险动作才审批；
+   * full=L6：全盘 + 全命令（敏感路径仍硬拒绝）。
+   */
+  accessMode?: 'project' | 'expert' | 'full'
   /** 授权操控 MdPad 界面（打开/切换选项卡、展开分类、切换视图等），独立于文件写权限 */
   allowUi?: boolean
+  /** 任务模式：只收窄工具与提示，不扩大权限；缺省 auto */
+  taskMode?: AgentTaskMode
+  /** 运行内核：kernel（默认）或 pi（实验，Pi RPC 直接跑对话）。 */
+  engine?: 'kernel' | 'pi'
+  /** Pi 内核允许暴露的原生工具；空数组 = 默认全部（仍受权限档收窄） */
+  piTools?: string[]
+  /** 代码模式自动准备 Pi worker（外部 CLI 工人）；缺省 true，pi 不在 PATH 时自动跳过 */
+  piAutoRoute?: boolean
   /** 允许内核派发并行子任务 */
   delegate: boolean
   /** 自定义智能体团队成员 */
   teamMembers?: AgentTeamMember[]
-  /** 单次运行最大步数（1–24） */
+  /** 单次运行最大步数（1–60） */
   maxSteps: number
   /** 单次运行总时长上限（秒），0 表示不限 */
   maxSeconds: number
@@ -520,11 +654,15 @@ export interface AgentConfig {
   maxContextTokens?: number
   /** 模型配置库；baseUrl/model/apiKey 是当前配置的兼容镜像 */
   profiles: AgentModelProfile[]
+  /** 对话模型菜单中隐藏的模型 key（profileId::model）；只影响显示，不删除配置 */
+  hiddenModels?: string[]
   activeProfileId: string
   /** 配置迁移版本；2 = 已按“模型是否原生读图”校正 DeepSeek 的 vision 默认值 */
   visionSchema?: number
   /** 步数上限迁移版本；1 = 已把旧默认的 8 步提升到 20 步 */
   limitSchema?: number
+  /** 上下文预算迁移版本；1 = 已把旧默认 32k 提升到 64k */
+  contextSchema?: number
   /** 追加到内核稳定指令后的用户系统提示词 */
   systemPrompt: string
   promptTemplate: 'default' | 'concise' | 'detailed'
@@ -542,6 +680,8 @@ export interface AgentConfig {
   approvalTools: string[]
   /** 额外的命令白名单（首命令名），内核原有安全规则仍生效 */
   shellAllowlist: string[]
+  /** 逐项授权：工作区外额外可读/可写的路径；范围不能超出父级授权池 */
+  capabilityGrants?: { fsRead: string[]; fsWrite: string[] }
   mcpServers: AgentMcpServer[]
   /** 保存 JSONL 轨迹到数据目录，而非用户工作区 */
   traceEnabled: boolean
@@ -622,11 +762,21 @@ export interface AgentExit {
   conversationId?: string
 }
 
-/** 技能包：只暴露元数据，正文与脚本由内核按需读取或执行（STANDARD S6/X1） */
+/** Office 版式预览：本机排版引擎只读导出的 PDF */
+export interface OfficePdfResult {
+  ok: boolean
+  data?: Uint8Array
+  error?: string
+  pages?: number
+  via?: 'com' | 'cache'
+}
+
 export interface AgentSkill {
   name: string
   path: string
   bytes: number
+  /** SKILL.md 正文一级标题，缺省时由宿主回退到 name 展示 */
+  title: string
   /** 首行或 frontmatter 的 description，仅用于展示与提示元数据 */
   description: string
   enabled: boolean
@@ -634,6 +784,14 @@ export interface AgentSkill {
   kind?: 'prompt' | 'package'
   /** 技能包内发现的可执行脚本列表（如 scripts/convert.py） */
   scripts?: string[]
+  /** 来源：local 为本机自建，其余为本机对应生态目录里同名的外部技能（如 cursor / claude / codex） */
+  origin?: string
+  /** 来源展示名，如「本地创建」「Cursor 导入」 */
+  originLabel?: string
+  /** 可选中文标题，来自技能目录下的 .mdpad-skill-zh.json 本地对照表 */
+  zhTitle?: string
+  /** 可选中文用途摘要，来自同一份对照表 */
+  zhSummary?: string
 }
 
 /** 运行环境自检结果 */
@@ -657,6 +815,29 @@ export interface AgentBalance {
   message: string
 }
 
+/** 一次 GitHub Release 更新检查的结果。 */
+export interface AppUpdateRelease {
+  version: string
+  tag: string
+  name: string
+  publishedAt: string
+  notes: string
+  releaseUrl: string
+  downloadUrl?: string
+  assetName?: string
+  assetSize?: number
+}
+
+export interface AppUpdateCheckResult {
+  ok: boolean
+  currentVersion: string
+  latestVersion: string | null
+  hasUpdate: boolean
+  checkedAt: string
+  release: AppUpdateRelease | null
+  error?: string
+}
+
 /** MdPad API（preload 暴露给渲染进程的接口） */
 export interface MdPadApi {
   file: {
@@ -675,6 +856,11 @@ export interface MdPadApi {
     rename: (filePath: string, nextName: string) => Promise<string>
     /** 外部移动后按文件身份 / 名称 + 大小重新定位；找不到返回 null */
     relocate: (params: FileRelocateParams) => Promise<FileRelocateResult | null>
+  }
+  /** Office 应用内预览：优先本机排版引擎导出 PDF，失败时回退纯前端渲染 */
+  office: {
+    pdf: (filePath: string) => Promise<OfficePdfResult>
+    read: (filePath: string) => Promise<{ ok: boolean; data?: Uint8Array; error?: string }>
   }
   /** 导出：单文件 Markdown / 资料包 ZIP / 单文件 HTML */
   export: {
@@ -701,6 +887,10 @@ export interface MdPadApi {
     /** 用系统默认浏览器打开 http / https / mailto 链接 */
     openExternal: (url: string) => Promise<void>
   }
+  /** 系统剪贴板：主进程写入纯文本，避免渲染进程权限差异导致“点了没反应” */
+  clipboard: {
+    writeText: (text: string) => Promise<void>
+  }
   /** 图片：复制位图到系统剪贴板、保存裁剪/缩放结果 */
   image: {
     /** src 支持 file:// / 本地绝对路径 / data URI；离线或读不到时 ok=false */
@@ -724,6 +914,8 @@ export interface MdPadApi {
   category: {
     load: () => Promise<CategoryData>
     save: (data: CategoryData) => Promise<void>
+    /** 外部进程（如 AI 文件工具）改写 categories.json 时通知渲染层重载 */
+    onChange: (callback: () => void) => () => void
   }
   settings: {
     get: () => Promise<AppSettings>
@@ -732,6 +924,10 @@ export interface MdPadApi {
   app: {
     getVersion: () => Promise<string>
     getDataDir: () => Promise<string>
+    /** 从 GitHub Releases 检查更新；force=true 时跳过缓存 */
+    checkUpdate: (force?: boolean) => Promise<AppUpdateCheckResult>
+    /** 读取随安装包附带的 CHANGELOG.md */
+    getChangelog: () => Promise<string>
     /** 获取拖放文件的绝对路径（Electron 32+ 已移除 File.path） */
     getPathForFile: (file: File) => string
     onOpenFile: (callback: (filePath: string) => void) => () => void
@@ -745,6 +941,35 @@ export interface MdPadApi {
     /** 查询当前模型账户余额（DeepSeek）；其他厂商返回可读原因 */
     getBalance: () => Promise<AgentBalance>
     pickDirectory: () => Promise<string | null>
+    /** 一步授予某目录可写：目录不存在会先建出来，同时打开写权限 */
+    grantWriteDir: (
+      dir: string,
+      conversationId?: string | null
+    ) => Promise<{ fsWrite: string[]; scope: 'conversation' | 'global' }>
+    revokeWriteDir: (
+      dir: string,
+      conversationId?: string | null
+    ) => Promise<{ fsWrite: string[]; scope: 'conversation' | 'global' }>
+    /** 命令白名单：有对话 id 只写对话，没有才写全局 shellAllowlist */
+    grantCommand: (
+      command: string,
+      conversationId?: string | null
+    ) => Promise<{ commands: string[]; scope: 'conversation' | 'global' }>
+    revokeCommand: (
+      command: string,
+      conversationId?: string | null
+    ) => Promise<{ commands: string[]; scope: 'conversation' | 'global' }>
+    /** 「仅本次」授权：只存在内存里，下一次运行启动后被消费 */
+    grantOnce: (
+      kind: 'write' | 'command',
+      target: string,
+      conversationId?: string | null
+    ) => Promise<{ write: string[]; command: string[] }>
+    /** 忽略一条待处理拒绝；只清记录，不撤销任何已授予的权限 */
+    dismissDenial: (
+      conversationId: string,
+      filter: { code?: string; path?: string; command?: string }
+    ) => Promise<AgentDenialRecord[]>
     /** 任务与可选文档；技能、项目约定、环境由内核装配，宿主不拼提示 */
     start: (
       task: string,
@@ -753,7 +978,25 @@ export interface MdPadApi {
       conversationId?: string | null,
       conversationContext?: string,
       attachments?: AgentAttachment[],
-      activeDocPath?: string | null
+      activeDocPath?: string | null,
+      /** 本对话的能力范围：非空 skills 覆盖全局技能开关，非空 tools 收窄本轮工具白名单 */
+      overrides?: {
+        skills?: string[]
+        tools?: string[]
+        /** 只对本条消息生效的任务模式；auto 由宿主按文本路由 */
+        taskMode?: AgentTaskMode
+        /** 宿主运行时事实：让内核知道自己跑在哪个模型、账户余额多少，不用猜 */
+        hostRuntime?: {
+          model?: string
+          balance?: {
+            ok: boolean
+            vendor?: string
+            total?: number
+            currency?: string
+            message?: string
+          } | null
+        }
+      }
     ) => Promise<void>
     /** 系统文件选择器：一次选择多个附件 */
     pickAttachments: () => Promise<AgentAttachment[]>
@@ -782,7 +1025,20 @@ export interface MdPadApi {
     readConversation: (id: string) => Promise<AgentConversation>
     saveConversation: (
       id: string,
-      patch: { title?: string; turns?: unknown[]; session?: string | null }
+      patch: {
+        title?: string
+        turns?: unknown[]
+        session?: string | null
+        skills?: string[]
+        tools?: string[]
+        expert?: string
+        /** 仅本对话生效的外部可写目录；空/缺省表示没有对话级授权 */
+        writeGrants?: string[]
+        /** 仅本对话生效的命令白名单 */
+        commandGrants?: string[]
+        /** 待处理的权限拒绝记录 */
+        pendingDenials?: AgentDenialRecord[]
+      }
     ) => Promise<AgentConversationMeta>
     deleteConversation: (id: string) => Promise<void>
     /** 只改手动顺序，不更新 updatedAt；同项目校验在主进程做 */
@@ -806,11 +1062,16 @@ export interface MdPadApi {
     listSkills: () => Promise<AgentSkill[]>
     /** 写 stdin 的 cancel 命令；返回是否真的发出了请求 */
     cancel: (conversationId?: string | null) => Promise<boolean>
+    /** 运行中换模型/推理强度；下一次模型请求生效 */
+    updateRuntime: (conversationId: string | null, update: AgentRuntimeUpdate) => Promise<boolean>
+    /** 运行中追加用户指令；内核在下一个安全边界插入 */
+    steer: (conversationId: string | null, text: string) => Promise<boolean>
     /** 审批卡答复：allow=true 对应 Codex 的 accept（Enter），false 对应 reject（Esc） */
     approve: (id: string, allow: boolean, conversationId?: string | null) => Promise<boolean>
     /** 回答内核发出的 UI 操控请求 */
     answerUiAction: (conversationId: string, id: string, result: AgentUiActionResult) => Promise<boolean>
     listTools: (all?: boolean) => Promise<AgentToolInfo[]>
+    capabilities: () => Promise<AgentCapabilitySnapshot>
     testModel: (profile: AgentModelProfile) => Promise<AgentProbeResult>
     testMcp: (server: AgentMcpServer) => Promise<{ ok: boolean; message: string; tools: string[] }>
     readSkill: (path: string) => Promise<string>
@@ -819,6 +1080,7 @@ export interface MdPadApi {
     importSkill: () => Promise<number>
     importSkillFolder: () => Promise<number>
     createSkill: () => Promise<string>
+    addSkillScript: (skillPath: string) => Promise<string>
     discoverEcosystem: () => Promise<EcosystemSource[]>
     importEcosystemSkills: (sourcePath?: string) => Promise<{ count: number; message: string }>
     importEcosystemMcp: (input?: {

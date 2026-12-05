@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
-import type { MdPadApi, WindowState } from '../shared/types'
+import type { AppUpdateCheckResult, MdPadApi, WindowState } from '../shared/types'
 
 /**
  * preload 桥接层：安全暴露白名单 API 给渲染进程
@@ -45,6 +45,7 @@ function bufferedChannel<T>(channel: string): {
 const openFileChannel = bufferedChannel<string>('app:openFile')
 const windowStateChannel = bufferedChannel<WindowState>('window:stateChanged')
 const requestCloseChannel = bufferedChannel<void>('window:requestClose')
+const categoryChangeChannel = bufferedChannel<void>('category:changed')
 
 /** 内核事件不需要缓冲：渲染层先订阅、再 start，事件不会早到；窗口重载时就当放弃这次运行 */
 function subscribe<T>(channel: string, callback: (payload: T) => void): () => void {
@@ -67,6 +68,10 @@ const api: MdPadApi = {
     rename: (filePath: string, nextName: string) => invoke<string>('file:rename', filePath, nextName),
     relocate: (params) => invoke('file:relocate', params)
   },
+  office: {
+    pdf: (filePath: string) => invoke('office:pdf', filePath),
+    read: (filePath: string) => invoke('office:read', filePath)
+  },
   export: {
     markdown: (request) => invoke('export:markdown', request),
     bundle: (request) => invoke('export:bundle', request),
@@ -85,6 +90,9 @@ const api: MdPadApi = {
     openPath: (targetPath: string) => invoke('shell:openPath', targetPath),
     openExternal: (url: string) => invoke('shell:openExternal', url)
   },
+  clipboard: {
+    writeText: (text: string) => invoke<void>('clipboard:writeText', text)
+  },
   image: {
     copy: (src) => invoke('image:copy', src),
     save: (dataUrl, docPath, prefix) => invoke('image:save', dataUrl, docPath, prefix)
@@ -100,7 +108,8 @@ const api: MdPadApi = {
   },
   category: {
     load: () => invoke('category:load'),
-    save: (data) => invoke('category:save', data)
+    save: (data) => invoke('category:save', data),
+    onChange: (callback) => categoryChangeChannel.subscribe(callback)
   },
   settings: {
     get: () => invoke('settings:get'),
@@ -109,6 +118,8 @@ const api: MdPadApi = {
   app: {
     getVersion: () => invoke<string>('app:getVersion'),
     getDataDir: () => invoke<string>('app:getDataDir'),
+    checkUpdate: (force?: boolean) => invoke<AppUpdateCheckResult>('app:checkUpdate', force === true),
+    getChangelog: () => invoke<string>('app:getChangelog'),
     // Electron 32+ 移除了 File.path，拖放文件需通过 webUtils 取绝对路径
     getPathForFile: (file: File) => webUtils.getPathForFile(file),
     onOpenFile: (callback: (filePath: string) => void) => openFileChannel.subscribe(callback)
@@ -120,6 +131,26 @@ const api: MdPadApi = {
     getBalance: () => invoke('agent:balance'),
     listSkills: () => invoke('agent:skills'),
     pickDirectory: () => invoke<string | null>('agent:pick-dir'),
+    grantWriteDir: (dir: string, conversationId?: string | null) =>
+      invoke<{ fsWrite: string[]; scope: 'conversation' | 'global' }>('agent:grant:write', dir, conversationId ?? null),
+    revokeWriteDir: (dir: string, conversationId?: string | null) =>
+      invoke<{ fsWrite: string[]; scope: 'conversation' | 'global' }>('agent:grant:revoke', dir, conversationId ?? null),
+    grantCommand: (command: string, conversationId?: string | null) =>
+      invoke<{ commands: string[]; scope: 'conversation' | 'global' }>(
+        'agent:grant:command',
+        command,
+        conversationId ?? null
+      ),
+    revokeCommand: (command: string, conversationId?: string | null) =>
+      invoke<{ commands: string[]; scope: 'conversation' | 'global' }>(
+        'agent:grant:command:revoke',
+        command,
+        conversationId ?? null
+      ),
+    grantOnce: (kind: 'write' | 'command', target: string, conversationId?: string | null) =>
+      invoke<{ write: string[]; command: string[] }>('agent:grant:once', kind, target, conversationId ?? null),
+    dismissDenial: (conversationId: string, filter: { code?: string; path?: string; command?: string }) =>
+      invoke('agent:denial:dismiss', conversationId, filter),
     start: (
       task: string,
       doc?: string,
@@ -127,7 +158,21 @@ const api: MdPadApi = {
       conversationId?: string | null,
       conversationContext?: string,
       attachments?: import('../shared/types').AgentAttachment[],
-      activeDocPath?: string | null
+      activeDocPath?: string | null,
+      overrides?: {
+        skills?: string[]
+        tools?: string[]
+        hostRuntime?: {
+          model?: string
+          balance?: {
+            ok: boolean
+            vendor?: string
+            total?: number
+            currency?: string
+            message?: string
+          } | null
+        }
+      }
     ) =>
       invoke(
         'agent:start',
@@ -137,7 +182,8 @@ const api: MdPadApi = {
         conversationId ?? null,
         conversationContext ?? '',
         attachments ?? [],
-        activeDocPath ?? null
+        activeDocPath ?? null,
+        overrides ?? null
       ),
     pickAttachments: () => invoke('agent:attachment:pick'),
     inspectAttachment: (filePath: string) => invoke('agent:attachment:inspect', filePath),
@@ -161,6 +207,12 @@ const api: MdPadApi = {
     listVendors: () => invoke('agent:vendor:list'),
     listModels: (profile) => invoke('agent:model:list', profile),
     cancel: (conversationId?: string | null) => invoke<boolean>('agent:cancel', conversationId ?? null),
+    updateRuntime: (
+      conversationId: string | null,
+      update: import('../shared/types').AgentRuntimeUpdate
+    ) => invoke<boolean>('agent:runtime', conversationId, update),
+    steer: (conversationId: string | null, text: string) =>
+      invoke<boolean>('agent:steer', conversationId, text),
     approve: (id: string, allow: boolean, conversationId?: string | null) =>
       invoke<boolean>('agent:approve', id, allow, conversationId ?? null),
     answerUiAction: (
@@ -169,6 +221,7 @@ const api: MdPadApi = {
       result: import('../shared/types').AgentUiActionResult
     ) => invoke<boolean>('agent:ui-action-result', conversationId, id, result),
     listTools: (all?: boolean) => invoke('agent:tools', all === true),
+    capabilities: () => invoke('agent:capabilities'),
     testModel: (profile) => invoke('agent:model:test', profile),
     testMcp: (server) => invoke('agent:mcp:test', server),
     readSkill: (file: string) => invoke('agent:skill:read', file),
@@ -177,6 +230,7 @@ const api: MdPadApi = {
     importSkill: () => invoke('agent:skill:import'),
     importSkillFolder: () => invoke<number>('agent:skill:import-folder'),
     createSkill: () => invoke<string>('agent:skill:create'),
+    addSkillScript: (skillPath: string) => invoke<string>('agent:skill:add-script', skillPath),
     discoverEcosystem: () => invoke('agent:ecosystem:discover'),
     importEcosystemSkills: (sourcePath?: string) => invoke('agent:ecosystem:import-skills', sourcePath),
     importEcosystemMcp: (input?: { filePath?: string; rawText?: string }) =>

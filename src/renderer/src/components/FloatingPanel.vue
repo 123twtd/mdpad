@@ -4,6 +4,9 @@ import AppIcon from './AppIcon.vue'
 import AiChatPane from './AiChatPane.vue'
 import type { FloatingPanelState } from '../../../shared/types'
 import {
+  DOCK_EDITOR_MIN_WIDTH,
+  DOCK_PANEL_MAX_WIDTH,
+  DOCK_PANEL_MIN_WIDTH,
   FLOATING_PANEL_MAX_HEIGHT,
   FLOATING_PANEL_MAX_WIDTH,
   FLOATING_PANEL_MIN_HEIGHT,
@@ -69,6 +72,10 @@ const live = reactive({
 })
 
 let workspaceObserver: ResizeObserver | null = null
+let workspaceMeasured = false
+let workspaceResizeTimer: ReturnType<typeof setTimeout> | null = null
+let dockResizeFromAvailable = 0
+let dockResizeFromWidth = 0
 let pointerFrame = 0
 let pendingPointer: { x: number; y: number } | null = null
 
@@ -93,12 +100,25 @@ const floatingHeight = computed(() =>
 )
 const dockWidth = computed(() => (resizing.value ? live.width : props.panel.width))
 const dockHeight = computed(() => (resizing.value ? live.height : props.panel.height))
-// 停靠尺寸不能无条件吃掉整个工作区：窗口变窄或侧栏变宽时，给编辑区至少留下
-// 可读空间；这里只做显示层夹取，不改用户保存的原始尺寸，窗口放大后会恢复。
-const effectiveDockWidth = computed(() => {
+
+/**
+ * 停靠宽度不是“窗口的固定百分比”，而是按当前可用宽度求一组硬边界：
+ * - 三栏都在：AI 至少 460，文档至少 420，避免任一侧被压成细条；
+ * - 侧栏关闭：可用宽度变大，AI 上限跟着长，允许把 AI 拉成主界面；
+ * - 窗口极窄：优先保 AI 可读，再让文档退让，但绝不低于 360。
+ */
+function dockBounds(): { min: number; max: number } {
   const available = workspaceRect.value.right - workspaceRect.value.left
-  if (available <= 0) return dockWidth.value
-  return Math.min(dockWidth.value, Math.max(280, available - 320))
+  if (available <= 0) return { min: FLOATING_PANEL_MIN_WIDTH, max: FLOATING_PANEL_MAX_WIDTH }
+  const min = Math.min(DOCK_PANEL_MIN_WIDTH, Math.max(FLOATING_PANEL_MIN_WIDTH, available - DOCK_EDITOR_MIN_WIDTH))
+  const editorMin = Math.min(560, Math.max(DOCK_EDITOR_MIN_WIDTH, available * 0.34))
+  const max = Math.max(min, Math.min(DOCK_PANEL_MAX_WIDTH, available - editorMin))
+  return { min, max }
+}
+
+const effectiveDockWidth = computed(() => {
+  const { min, max } = dockBounds()
+  return clamp(dockWidth.value, min, max)
 })
 const effectiveDockHeight = computed(() => {
   const available = workspaceRect.value.bottom - workspaceRect.value.top
@@ -195,20 +215,42 @@ function syncViewport(): void {
 function syncWorkspaceRect(): void {
   const shell = document.querySelector('.workspace-shell') as HTMLElement | null
   const rect = shell?.getBoundingClientRect()
-  if (rect && rect.width > 0 && rect.height > 0) {
-    workspaceRect.value = {
-      left: rect.left,
-      top: rect.top,
-      right: rect.right,
-      bottom: rect.bottom
+  const next = rect && rect.width > 0 && rect.height > 0
+    ? { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }
+    : { left: 0, top: 98, right: window.innerWidth, bottom: window.innerHeight - 24 }
+  const prevAvailable = workspaceRect.value.right - workspaceRect.value.left
+  const nextAvailable = next.right - next.left
+  const hadMeasurement = workspaceMeasured
+  workspaceMeasured = true
+  workspaceRect.value = next
+
+  // 侧栏开合 / 窗口缩放会改变可用宽度：停靠面板按原比例跟随，
+  // 避免“三栏时被压到 460，关掉侧栏后仍停在 460”的假主界面。
+  // 侧栏有 240ms 过渡，必须等布局稳定后只结算一次；逐帧缩放会因回包延迟停在半路。
+  if (
+    hadMeasurement &&
+    isDocked.value &&
+    !resizing.value &&
+    !dragging.value &&
+    prevAvailable > 0 &&
+    Math.abs(nextAvailable - prevAvailable) > 12
+  ) {
+    if (!workspaceResizeTimer) {
+      dockResizeFromAvailable = prevAvailable
+      dockResizeFromWidth = effectiveDockWidth.value
     }
-  } else {
-    workspaceRect.value = {
-      left: 0,
-      top: 98,
-      right: window.innerWidth,
-      bottom: window.innerHeight - 24
-    }
+    if (workspaceResizeTimer) clearTimeout(workspaceResizeTimer)
+    workspaceResizeTimer = setTimeout(() => {
+      workspaceResizeTimer = null
+      const shellRect = document.querySelector('.workspace-shell')?.getBoundingClientRect()
+      const available = shellRect?.width || workspaceRect.value.right - workspaceRect.value.left
+      if (!isDocked.value || resizing.value || dragging.value || dockResizeFromAvailable <= 0) return
+      const { min, max } = dockBounds()
+      const target = Math.round(
+        clamp(dockResizeFromWidth * (available / dockResizeFromAvailable), min, max)
+      )
+      if (Math.abs(target - props.panel.width) >= 8) emit('update', { width: target })
+    }, 320)
   }
 }
 
@@ -271,10 +313,11 @@ function applyPointerPosition(clientX: number, clientY: number): void {
 
   if (resizing.value) {
     if (isDocked.value) {
+      const { min, max } = dockBounds()
       if (props.panel.dock === 'left') {
-        live.width = clamp(dragBaseWidth + dx, FLOATING_PANEL_MIN_WIDTH, dockMaxWidth())
+        live.width = clamp(dragBaseWidth + dx, min, max)
       } else if (props.panel.dock === 'right') {
-        live.width = clamp(dragBaseWidth - dx, FLOATING_PANEL_MIN_WIDTH, dockMaxWidth())
+        live.width = clamp(dragBaseWidth - dx, min, max)
       } else if (props.panel.dock === 'top') {
         live.height = clamp(dragBaseHeight + dy, FLOATING_PANEL_MIN_HEIGHT, dockMaxHeight())
       } else if (props.panel.dock === 'bottom') {
@@ -314,8 +357,19 @@ function applyPointerPosition(clientX: number, clientY: number): void {
   }
 }
 
-function dockMaxWidth(): number {
-  return Math.min(FLOATING_PANEL_MAX_WIDTH, Math.max(FLOATING_PANEL_MIN_WIDTH, viewportWidth.value * 0.6))
+function expandedDockWidth(): number {
+  const available = workspaceRect.value.right - workspaceRect.value.left
+  const { max } = dockBounds()
+  return Math.round(Math.min(max, Math.max(720, available * 0.62)))
+}
+
+/** 拖拽分隔条仍是自由调整；双击则在“辅栏宽度 / 主栏宽度”之间切换。 */
+function toggleDockedWidth(): void {
+  if (props.panel.dock !== 'left' && props.panel.dock !== 'right') return
+  const { min } = dockBounds()
+  const expanded = expandedDockWidth()
+  const next = effectiveDockWidth.value >= expanded * 0.86 ? min : expanded
+  if (next !== props.panel.width) emit('update', { width: next })
 }
 
 function dockMaxHeight(): number {
@@ -491,6 +545,8 @@ onBeforeUnmount(() => {
   window.removeEventListener('pointerup', endPointerAction)
   window.removeEventListener('pointercancel', endPointerAction)
   workspaceObserver?.disconnect()
+  if (workspaceResizeTimer) clearTimeout(workspaceResizeTimer)
+  workspaceResizeTimer = null
   if (pointerFrame) cancelAnimationFrame(pointerFrame)
   pointerFrame = 0
   pendingPointer = null
@@ -514,13 +570,12 @@ onBeforeUnmount(() => {
     :aria-label="`AI 对话窗口：${dockLabel}`"
     @pointerdown="emit('focus')"
   >
-    <header v-if="!isDocked" class="fp-header" @pointerdown="beginDrag">
+    <header v-if="!isDocked" class="fp-header" title="拖动标题栏移动窗口" @pointerdown="beginDrag">
       <span class="fp-mark"><AppIcon name="message" :size="15" :stroke-width="1.8" /></span>
       <span class="fp-heading">
         <strong>AI 对话</strong>
         <small>{{ dockLabel }}</small>
       </span>
-      <span class="fp-drag-dots" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span>
       <span class="fp-actions">
         <button
           v-if="!isDocked"
@@ -571,8 +626,9 @@ onBeforeUnmount(() => {
       v-if="isDocked"
       class="fp-dock-splitter"
       :class="`split-${panel.dock}`"
-      title="拖动边缘调整停靠宽度或高度"
+      title="拖动调整宽度；双击切换主栏 / 辅栏宽度"
       @pointerdown.stop="beginDockResize"
+      @dblclick.stop="toggleDockedWidth"
     ></span>
   </aside>
 
@@ -594,7 +650,7 @@ onBeforeUnmount(() => {
   position: absolute;
   display: flex;
   flex-direction: column;
-  min-width: 280px;
+  min-width: 360px;
   min-height: 220px;
   overflow: hidden;
   border: 1px solid color-mix(in srgb, var(--md-border) 82%, transparent);
@@ -640,6 +696,10 @@ onBeforeUnmount(() => {
   box-shadow: none;
   backdrop-filter: none;
   animation: none;
+  transition: width 0.22s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.floating-panel.docked.resizing {
   transition: none;
 }
 
@@ -698,6 +758,7 @@ onBeforeUnmount(() => {
 
 .fp-heading {
   display: flex;
+  flex: 1;
   flex-direction: column;
   min-width: 0;
   gap: 1px;
@@ -721,26 +782,11 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
-.fp-drag-dots {
-  display: grid;
-  grid-template-columns: repeat(3, 3px);
-  gap: 3px;
-  margin-left: auto;
-  opacity: 0.42;
-}
-
-.fp-drag-dots i {
-  width: 3px;
-  height: 3px;
-  border-radius: 50%;
-  background: var(--el-text-color-placeholder);
-}
-
 .fp-actions {
   display: flex;
   align-items: center;
   gap: 2px;
-  margin-left: 4px;
+  margin-left: auto;
 }
 
 .fp-action {
@@ -751,7 +797,7 @@ onBeforeUnmount(() => {
   height: 27px;
   padding: 0;
   border: none;
-  border-radius: 7px;
+  border-radius: 6px;
   background: transparent;
   color: var(--el-text-color-secondary);
   cursor: pointer;
@@ -932,24 +978,12 @@ onBeforeUnmount(() => {
 .fp-resize-se,
 .fp-resize-sw {
   bottom: 0;
-  width: 18px;
-  height: 18px;
+  width: 14px;
+  height: 14px;
   cursor: nwse-resize;
 }
 .fp-resize-se { right: 0; }
 .fp-resize-sw { left: 0; cursor: nesw-resize; }
-.fp-resize-se::after,
-.fp-resize-sw::after {
-  position: absolute;
-  bottom: 4px;
-  width: 10px;
-  height: 10px;
-  border-bottom: 1px solid var(--el-text-color-secondary);
-  opacity: 0.9;
-  content: '';
-}
-.fp-resize-se::after { right: 4px; border-right: 1px solid var(--el-text-color-secondary); }
-.fp-resize-sw::after { left: 4px; border-left: 1px solid var(--el-text-color-secondary); }
 
 .fp-dock-splitter {
   position: absolute;

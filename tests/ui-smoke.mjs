@@ -88,7 +88,7 @@ try {
     return `${look.text} / 米白底 / ${look.weight}`
   })
 
-  await check('侧栏模块标题：同一平面分区带，分类展开/收起标题不位移', async () => {
+  await check('侧栏模块标题：同一平面分区带，折叠后由相邻模块补满且展开可复位', async () => {
     const categoryHead = page.locator('.category-tree > .categorized-head')
     await categoryHead.waitFor({ state: 'visible', timeout: 8000 })
     const before = await categoryHead.boundingBox()
@@ -98,11 +98,16 @@ try {
     await page.locator('.category-collapse-btn').click()
     await page.locator('.category-compact').waitFor({ state: 'visible', timeout: 5000 })
     const collapsed = await page.locator('.category-compact').boundingBox()
-    if (!collapsed || Math.abs(collapsed.y - before.y) > 1) throw new Error(`收起后标题位移 ${collapsed?.y} → ${before.y}`)
+    if (!collapsed) throw new Error('分类收起标题不可见')
+    const sidebar = await page.locator('.sidebar').boundingBox()
+    const lastModule = await page.locator('.sidebar-module').last().boundingBox()
+    if (!sidebar || !lastModule || Math.abs(lastModule.y + lastModule.height - (sidebar.y + sidebar.height)) > 2) {
+      throw new Error(`折叠后底部留白 ${JSON.stringify({ sidebar, lastModule })}`)
+    }
     await page.locator('.category-compact .compact-toggle').click()
     await categoryHead.waitFor({ state: 'visible', timeout: 5000 })
     const after = await categoryHead.boundingBox()
-    if (!after || Math.abs(after.y - before.y) > 1) throw new Error(`展开后标题位移 ${after?.y} → ${before.y}`)
+    if (!after || Math.abs(after.y - before.y) > 1) throw new Error(`展开后标题未复位 ${after?.y} → ${before.y}`)
     const looks = await page
       .locator('.ai-side .compact-head, .category-tree > .categorized-head, .history-head')
       .evaluateAll((els) =>
@@ -114,11 +119,10 @@ try {
     if (looks.some((item) => item.radius !== '0px' || item.height !== 34)) {
       throw new Error(`模块标题样式不一致：${JSON.stringify(looks)}`)
     }
-    const edges = looks.map((item) => parseFloat(item.edge))
-    if (edges.some((edge) => !(edge > 1)) || Math.max(...edges) - Math.min(...edges) > 0.01) {
-      throw new Error(`模块标题强调线不一致：${JSON.stringify(looks)}`)
+    if (looks.some((item) => parseFloat(item.edge) > 0.01)) {
+      throw new Error(`模块标题仍带左侧强调线：${JSON.stringify(looks)}`)
     }
-    return `标题 y=${Math.round(before.y)} / 工具栏在下方 / 3 个模块 ${looks.length} 条一致`
+    return `标题 y=${Math.round(before.y)} / 工具栏在下方 / 3 个模块纯平面标题`
   })
 
   await check('设置 → 外观：6 枚图标可选，点击立即改变标题栏品牌标识', async () => {
@@ -142,33 +146,30 @@ try {
     return '6 枚可选 / A ↔ E 生效 / 已持久化'
   })
 
-  await check('奶油主题：设置层仍有独立导航与内容边界', async () => {
+  await check('奶油主题：设置层用细分隔线区分导航与内容', async () => {
     await openSettingsFromMenu()
     await sleep(400)
     let detail = ''
     try {
       // 主题画廊只显示当前明暗模式；测试先固定浅色，避免跟随系统时落到深色 10 套
-      await page.locator('.theme-mode-row .el-radio-button', { hasText: '浅色' }).click()
+      await page.locator('.appearance-segment button', { hasText: '浅色' }).click()
       await sleep(350)
       await page.locator('.theme-card', { hasText: '奶油柔光' }).click()
       await sleep(500)
       const layers = await page.locator('.settings-nav').evaluate((nav) => {
-        const dialog = nav.closest('.settings-dialog')
         const navStyle = getComputedStyle(nav)
         return {
-          navBg: navStyle.backgroundColor,
-          navBorder: navStyle.borderTopColor,
-          navBorderWidth: navStyle.borderTopWidth,
-          dialogBg: dialog ? getComputedStyle(dialog).backgroundColor : ''
+          navBorder: navStyle.borderRightColor,
+          navBorderWidth: navStyle.borderRightWidth
         }
       })
-      if (parseFloat(layers.navBorderWidth) < 0.5) throw new Error(`导航边界=${layers.navBorderWidth}`)
-      if (layers.navBg === layers.dialogBg) throw new Error(`导航与内容粘连：${layers.navBg}`)
+      if (parseFloat(layers.navBorderWidth) < 0.5) throw new Error(`导航分隔线=${layers.navBorderWidth}`)
+      if (!layers.navBorder || layers.navBorder.includes('rgba(0, 0, 0, 0)')) throw new Error(`导航分隔线颜色=${layers.navBorder}`)
       fs.mkdirSync(path.join(root, 'tests', '.artifacts'), { recursive: true })
       await page.locator('.settings-dialog').screenshot({
         path: path.join(root, 'tests', '.artifacts', 'settings-cream.png')
       })
-      detail = `奶油底 ${layers.dialogBg} / 导航 ${layers.navBg}`
+      detail = `分隔线 ${layers.navBorderWidth} / ${layers.navBorder}`
       return detail
     } finally {
       const plain = page.locator('.theme-card', { hasText: '极简留白' })
@@ -187,39 +188,41 @@ try {
         const box = el.getBoundingClientRect()
         return { top: box.top, height: box.height, bottom: box.bottom }
       })
-    const before = await readFrame()
-    const cards = await page.locator('.theme-card').count()
-    if (cards !== 6) throw new Error(`外观主题卡=${cards}，应只显示当前模式 6 套`)
-    const scroll = await page.locator('.settings-panel').evaluate((el) => ({
-      client: el.clientHeight,
-      scroll: el.scrollHeight,
-      overflow: getComputedStyle(el).overflowY
-    }))
-    if (scroll.overflow !== 'auto') throw new Error(`内容区 overflow=${scroll.overflow}`)
-    if (scroll.scroll > scroll.client + 1) {
-      throw new Error(`外观页仍可上下滚动：${scroll.scroll} > ${scroll.client}`)
-    }
-    await page.locator('.nav-item', { hasText: '启动' }).click()
-    await sleep(250)
-    const middle = await readFrame()
-    await page.locator('.nav-item', { hasText: 'AI' }).click()
-    await sleep(600)
-    const ai = await readFrame()
-    await page.locator('.nav-item', { hasText: '外观' }).click()
-    await sleep(300)
-    const after = await readFrame()
-    for (const [label, box] of [['启动', middle], ['AI', ai], ['返回外观', after]]) {
-      if (Math.abs(box.top - before.top) > 1 || Math.abs(box.height - before.height) > 1) {
-        throw new Error(`${label}后窗口位移/变高：${JSON.stringify({ before, box })}`)
+    try {
+      const before = await readFrame()
+      const cards = await page.locator('.theme-card').count()
+      if (cards !== 6) throw new Error(`外观主题卡=${cards}，应只显示当前模式 6 套`)
+      const scroll = await page.locator('.settings-panel').evaluate((el) => ({
+        client: el.clientHeight,
+        scroll: el.scrollHeight,
+        overflow: getComputedStyle(el).overflowY
+      }))
+      if (scroll.overflow !== 'auto') throw new Error(`内容区 overflow=${scroll.overflow}`)
+      // 固定外壳约束的是窗口，不是内容高度：外观页新增图标/主题/AI 面板样式后允许在面板内滚动。
+      await page.locator('.nav-item', { hasText: '启动' }).click()
+      await sleep(250)
+      const middle = await readFrame()
+      await page.locator('.nav-item', { hasText: '历史记录' }).click()
+      await sleep(600)
+      const history = await readFrame()
+      await page.locator('.nav-item', { hasText: '外观' }).click()
+      await sleep(300)
+      const after = await readFrame()
+      for (const [label, box] of [['启动', middle], ['历史记录', history], ['返回外观', after]]) {
+        if (Math.abs(box.top - before.top) > 1 || Math.abs(box.height - before.height) > 1) {
+          throw new Error(`${label}后窗口位移/变高：${JSON.stringify({ before, box })}`)
+        }
       }
+      fs.mkdirSync(path.join(root, 'tests', '.artifacts'), { recursive: true })
+      await page.locator('.settings-dialog').screenshot({
+        path: path.join(root, 'tests', '.artifacts', 'settings-fixed.png')
+      })
+      return `固定 ${Math.round(before.height)}px / 主题 ${cards} 套 / 内容 ${scroll.scroll}→${scroll.client}`
+    } finally {
+      // 单项失败也必须关掉弹窗，否则后续检查全部被遮罩挡住，形成假性连锁失败。
+      await page.keyboard.press('Escape')
+      await sleep(300)
     }
-    fs.mkdirSync(path.join(root, 'tests', '.artifacts'), { recursive: true })
-    await page.locator('.settings-dialog').screenshot({
-      path: path.join(root, 'tests', '.artifacts', 'settings-fixed.png')
-    })
-    await page.keyboard.press('Escape')
-    await sleep(300)
-    return `固定 ${Math.round(before.height)}px / 主题 ${cards} 套 / 内容 ${scroll.scroll}→${scroll.client}`
   })
 
   await check('设置 → 布局：侧栏选项独立分组，窗口保持同一高度', async () => {
@@ -229,7 +232,8 @@ try {
     await page.locator('.nav-item', { hasText: '布局' }).click()
     await sleep(250)
     const rows = await page.locator('.settings-panel .row').count()
-    if (rows !== 5) throw new Error(`布局选项=${rows}`)
+    const orderBlocks = await page.locator('.settings-panel .module-order-block').count()
+    if (rows + orderBlocks !== 5) throw new Error(`布局选项=${rows}+${orderBlocks}`)
     const after = await page.locator('.settings-dialog').evaluate((el) => el.getBoundingClientRect().height)
     if (Math.abs(after - before) > 1) throw new Error(`布局页窗口高度 ${before}→${after}`)
     fs.mkdirSync(path.join(root, 'tests', '.artifacts'), { recursive: true })
@@ -378,24 +382,28 @@ try {
   await check('弹窗隔离全局快捷键：设置打开时 Ctrl+N 无效', async () => {
     await openSettingsFromMenu()
     await sleep(400)
-    const settingsHead = String(await page.locator('.settings-head-copy').textContent())
-    if (!settingsHead.includes('设置') || !settingsHead.includes('AI')) {
-      throw new Error(`设置页眉=${settingsHead}`)
+    try {
+      // AI 已迁到独立工作台，设置页只保留工作台 / 编辑器 / 历史。
+      const settingsHead = String(await page.locator('.settings-head-copy').textContent())
+      if (!settingsHead.includes('设置') || !settingsHead.includes('工作台')) {
+        throw new Error(`设置页眉=${settingsHead}`)
+      }
+      const navWidth = await page.locator('.settings-nav').evaluate((el) => el.getBoundingClientRect().width)
+      if (navWidth < 140) throw new Error(`设置导航宽度=${navWidth}`)
+      fs.mkdirSync(path.join(root, 'tests', '.artifacts'), { recursive: true })
+      await page.locator('.settings-dialog').screenshot({
+        path: path.join(root, 'tests', '.artifacts', 'settings-page.png')
+      })
+      const before = await page.locator('.tab-item').count()
+      await page.keyboard.press('Control+n')
+      await sleep(300)
+      const after = await page.locator('.tab-item').count()
+      if (after !== before) throw new Error(`标签数 ${before}→${after}`)
+      return `页眉存在 / 导航 ${Math.round(navWidth)}px / 快捷键被隔离`
+    } finally {
+      await page.keyboard.press('Escape')
+      await sleep(300)
     }
-    const navWidth = await page.locator('.settings-nav').evaluate((el) => el.getBoundingClientRect().width)
-    if (navWidth < 140) throw new Error(`设置导航宽度=${navWidth}`)
-    fs.mkdirSync(path.join(root, 'tests', '.artifacts'), { recursive: true })
-    await page.locator('.settings-dialog').screenshot({
-      path: path.join(root, 'tests', '.artifacts', 'settings-page.png')
-    })
-    const before = await page.locator('.tab-item').count()
-    await page.keyboard.press('Control+n')
-    await sleep(300)
-    const after = await page.locator('.tab-item').count()
-    if (after !== before) throw new Error(`标签数 ${before}→${after}`)
-    await page.keyboard.press('Escape')
-    await sleep(300)
-    return `页眉存在 / 导航 ${Math.round(navWidth)}px / 快捷键被隔离`
   })
 
   await check('Ctrl+W 关闭标签', async () => {

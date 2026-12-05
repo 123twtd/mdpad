@@ -3,12 +3,11 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import {
   activeTab,
   sidebarWidth,
-  sidebarHistoryHeight,
-  sidebarAiHeight,
   sidebarHistoryOpen,
   sidebarCategoryOpen,
   sidebarAiOpen,
   sidebarModuleOrder,
+  sidebarModuleWeights,
   categoryData,
   historyList,
   updateSettings,
@@ -18,6 +17,7 @@ import HistoryList from './HistoryList.vue'
 import CategoryTree from './CategoryTree.vue'
 import AiSidebar from './AiSidebar.vue'
 import AppIcon from './AppIcon.vue'
+import type { SidebarModuleKey } from '../../../shared/types'
 
 /**
  * 侧栏保持 1.0.10 的骨架：分类是主工作区，历史记录是底部抽屉。
@@ -30,25 +30,51 @@ const emit = defineEmits<{
   'create-project': [payload: { name: string; categoryId: string; files: string[] }]
 }>()
 
-type SidebarModuleKey = 'category' | 'history'
-
 const categoryCount = computed(() => categoryData.value.roots.length)
 const historyCount = computed(() => historyList.value.length)
-const bothOpen = computed(() => sidebarCategoryOpen.value && sidebarHistoryOpen.value)
-const bothCollapsed = computed(() => !sidebarCategoryOpen.value && !sidebarHistoryOpen.value)
-
-const orderedModules = computed<SidebarModuleKey[]>(() =>
-  sidebarModuleOrder.value === 'history-category'
-    ? ['history', 'category']
-    : ['category', 'history']
+const allCollapsed = computed(
+  () => !sidebarCategoryOpen.value && !sidebarHistoryOpen.value && !sidebarAiOpen.value
 )
-const historyAtTop = computed(() => orderedModules.value[0] === 'history')
 
-const historyPanelStyle = computed<Record<string, string>>(() => {
-  if (!sidebarHistoryOpen.value) return { flex: '0 0 auto' }
-  if (bothOpen.value) return { flex: `0 0 ${sidebarHistoryHeight.value}px` }
-  return { flex: '1 1 0%' }
+const orderedModules = computed<SidebarModuleKey[]>(() => {
+  const parsed = String(sidebarModuleOrder.value || '').split('-') as SidebarModuleKey[]
+  if (
+    parsed.length === 3 &&
+    parsed.every((key) => key === 'ai' || key === 'category' || key === 'history') &&
+    new Set(parsed).size === 3
+  ) {
+    return parsed
+  }
+  return ['ai', 'category', 'history']
 })
+
+function isModuleOpen(key: SidebarModuleKey): boolean {
+  if (key === 'ai') return sidebarAiOpen.value
+  if (key === 'category') return sidebarCategoryOpen.value
+  return sidebarHistoryOpen.value
+}
+
+/**
+ * 展开模块按权重分完整可用高度；折叠模块只保留 34px 标题。
+ * 这保证无论 AI 在中间还是末尾，只要还有展开模块，最后一段一定吸底，不留大块空白。
+ */
+function moduleStyle(key: SidebarModuleKey): Record<string, string> {
+  if (!isModuleOpen(key)) return { flex: '0 0 34px', minHeight: '0' }
+  const weight = Math.max(20, Number(sidebarModuleWeights.value[key]) || 1)
+  return { flex: `${weight} 1 0%`, minHeight: '96px' }
+}
+
+/**
+ * 折叠模块不参与比例分配，因此分隔条挂在“当前展开模块”的末尾。
+ * 它调整的是当前模块与下一个仍然展开的模块；中间折叠的模块保持 34px 标题，不被挤动。
+ */
+function resizeTarget(index: number): SidebarModuleKey | null {
+  if (!isModuleOpen(orderedModules.value[index])) return null
+  for (let i = index + 1; i < orderedModules.value.length; i += 1) {
+    if (isModuleOpen(orderedModules.value[i])) return orderedModules.value[i]
+  }
+  return null
+}
 
 async function toggleCategory(): Promise<void> {
   sidebarCategoryOpen.value = !sidebarCategoryOpen.value
@@ -142,127 +168,97 @@ function stopResize(): void {
   void setSidebarWidth(sidebarWidth.value)
 }
 
-/* ---------- 拖拽调整历史记录高度（仅两个模块都展开时） ---------- */
-let historyDragging = false
-let historyStartY = 0
-let historyStartHeight = 0
-let latestHistoryY = 0
-let historyFrame = 0
+/* ---------- 任意相邻展开模块之间拖拽比例 ---------- */
+type ModulePair = [SidebarModuleKey, SidebarModuleKey]
+let moduleDragging = false
+let modulePair: ModulePair | null = null
+let moduleStartY = 0
+let moduleLatestY = 0
+let moduleStartHeights: Partial<Record<SidebarModuleKey, number>> = {}
+let moduleFrame = 0
 
-function historyMaxHeight(): number {
-  const mainHeight = sidebarMainEl.value?.clientHeight ?? 0
-  if (mainHeight <= 0) return 420
-  // 历史抽屉不能把分类区压到只剩标题栏；至少给分类区留 150px。
-  return Math.min(420, Math.max(120, Math.round(mainHeight - 150)))
+function moduleElement(key: SidebarModuleKey): HTMLElement | null {
+  return (sidebarMainEl.value?.querySelector(`[data-sidebar-module="${key}"]`) as HTMLElement | null) ?? null
 }
 
-function applyHistoryHeight(): void {
-  const delta = latestHistoryY - historyStartY
-  // 分隔条跟着鼠标走：历史在上时向下拖是增高，历史在下时向上拖是增高
-  const next = historyAtTop.value
-    ? historyStartHeight + delta
-    : historyStartHeight - delta
-  const max = historyMaxHeight()
-  sidebarHistoryHeight.value = Math.min(max, Math.max(120, Math.round(next)))
+function captureOpenHeights(): Partial<Record<SidebarModuleKey, number>> {
+  const heights: Partial<Record<SidebarModuleKey, number>> = {}
+  for (const key of orderedModules.value) {
+    if (!isModuleOpen(key)) continue
+    const height = moduleElement(key)?.getBoundingClientRect().height ?? 0
+    if (height > 0) heights[key] = height
+  }
+  return heights
 }
 
-function startHistoryResize(e: MouseEvent): void {
-  if (!bothOpen.value || e.button !== 0) return
-  historyDragging = true
+function applyModuleResize(): void {
+  if (!modulePair) return
+  const [first, second] = modulePair
+  const firstHeight = moduleStartHeights[first] ?? 0
+  const secondHeight = moduleStartHeights[second] ?? 0
+  const pairTotal = firstHeight + secondHeight
+  if (pairTotal <= 0) return
+  const min = 96
+  const delta = moduleLatestY - moduleStartY
+  const nextFirst = Math.min(pairTotal - min, Math.max(min, Math.round(firstHeight + delta)))
+  const firstWeight = Math.max(20, Number(sidebarModuleWeights.value[first]) || firstHeight)
+  const secondWeight = Math.max(20, Number(sidebarModuleWeights.value[second]) || secondHeight)
+  const pairWeight = firstWeight + secondWeight
+  const firstRatio = nextFirst / pairTotal
+  const next = { ...sidebarModuleWeights.value }
+  next[first] = Math.round(pairWeight * firstRatio * 100) / 100
+  next[second] = Math.round((pairWeight - next[first]) * 100) / 100
+  sidebarModuleWeights.value = next
+}
+
+function startModuleResize(e: MouseEvent, first: SidebarModuleKey, second: SidebarModuleKey): void {
+  if (e.button !== 0 || !isModuleOpen(first) || !isModuleOpen(second)) return
+  const firstHeight = moduleElement(first)?.getBoundingClientRect().height ?? 0
+  const secondHeight = moduleElement(second)?.getBoundingClientRect().height ?? 0
+  if (firstHeight <= 0 || secondHeight <= 0) return
+  moduleDragging = true
+  modulePair = [first, second]
+  moduleStartY = e.clientY
+  moduleLatestY = e.clientY
+  moduleStartHeights = captureOpenHeights()
+  moduleStartHeights[first] = firstHeight
+  moduleStartHeights[second] = secondHeight
   guardMode.value = 'row'
-  historyStartY = e.clientY
-  latestHistoryY = e.clientY
-  historyStartHeight = Math.min(historyMaxHeight(), Math.max(120, sidebarHistoryHeight.value))
   e.preventDefault()
 }
 
-function onHistoryMouseMove(e: MouseEvent): void {
-  if (!historyDragging) return
-  latestHistoryY = e.clientY
-  if (historyFrame) return
-  historyFrame = requestAnimationFrame(() => {
-    historyFrame = 0
-    applyHistoryHeight()
+function startModuleResizeAt(e: MouseEvent, index: number): void {
+  const first = orderedModules.value[index]
+  const second = resizeTarget(index)
+  if (!first || !second) return
+  startModuleResize(e, first, second)
+}
+
+function onModuleMouseMove(e: MouseEvent): void {
+  if (!moduleDragging) return
+  moduleLatestY = e.clientY
+  if (moduleFrame) return
+  moduleFrame = requestAnimationFrame(() => {
+    moduleFrame = 0
+    applyModuleResize()
   })
 }
 
-function stopHistoryResize(): void {
-  if (!historyDragging) return
-  if (historyFrame) {
-    cancelAnimationFrame(historyFrame)
-    historyFrame = 0
-    applyHistoryHeight()
+function stopModuleResize(): void {
+  if (!moduleDragging) return
+  if (moduleFrame) {
+    cancelAnimationFrame(moduleFrame)
+    moduleFrame = 0
+    applyModuleResize()
   }
-  historyDragging = false
+  moduleDragging = false
+  modulePair = null
   guardMode.value = null
-  void updateSettings({ sidebarHistoryHeight: Math.round(sidebarHistoryHeight.value) })
-}
-
-/* ---------- 拖拽调整 AI 对话区高度（三段中的第一段） ---------- */
-const aiPanelStyle = computed<Record<string, string>>(() => {
-  if (!sidebarAiOpen.value) return { flex: '0 0 auto', minHeight: '0' }
-  return { flex: `0 0 ${sidebarAiHeight.value}px`, minHeight: '0' }
-})
-let aiDragging = false
-let aiStartY = 0
-let aiStartHeight = 0
-let latestAiY = 0
-let aiFrame = 0
-
-function aiMaxHeight(): number {
-  const total = sidebarEl.value?.clientHeight ?? 0
-  if (total <= 0) return 520
-  return Math.min(520, Math.max(160, Math.round(total - 240)))
-}
-
-function applyAiHeight(): void {
-  const delta = latestAiY - aiStartY
-  const max = aiMaxHeight()
-  sidebarAiHeight.value = Math.min(max, Math.max(160, Math.round(aiStartHeight + delta)))
-}
-
-function startAiResize(e: MouseEvent): void {
-  if (!sidebarAiOpen.value || e.button !== 0) return
-  aiDragging = true
-  guardMode.value = 'row'
-  aiStartY = e.clientY
-  latestAiY = e.clientY
-  aiStartHeight = Math.min(aiMaxHeight(), Math.max(160, sidebarAiHeight.value))
-  e.preventDefault()
-}
-
-function onAiMouseMove(e: MouseEvent): void {
-  if (!aiDragging) return
-  latestAiY = e.clientY
-  if (aiFrame) return
-  aiFrame = requestAnimationFrame(() => {
-    aiFrame = 0
-    applyAiHeight()
-  })
-}
-
-function stopAiResize(): void {
-  if (!aiDragging) return
-  if (aiFrame) {
-    cancelAnimationFrame(aiFrame)
-    aiFrame = 0
-    applyAiHeight()
-  }
-  aiDragging = false
-  guardMode.value = null
-  void updateSettings({ sidebarAiHeight: Math.round(sidebarAiHeight.value) })
+  void updateSettings({ sidebarModuleWeights: { ...sidebarModuleWeights.value } })
 }
 
 function clampLocalWidths(): void {
   if (!dragging) sidebarWidth.value = clampWidthForViewport(sidebarWidth.value)
-  if (sidebarAiOpen.value) {
-    const maxAi = aiMaxHeight()
-    if (sidebarAiHeight.value > maxAi) sidebarAiHeight.value = maxAi
-  }
-  if (bothOpen.value) {
-    const max = historyMaxHeight()
-    if (sidebarHistoryHeight.value > max) sidebarHistoryHeight.value = max
-  }
 }
 
 onMounted(() => {
@@ -272,128 +268,114 @@ onMounted(() => {
 
 window.addEventListener('mousemove', onMouseMove)
 window.addEventListener('mouseup', stopResize)
-window.addEventListener('mousemove', onHistoryMouseMove)
-window.addEventListener('mouseup', stopHistoryResize)
-window.addEventListener('mousemove', onAiMouseMove)
-window.addEventListener('mouseup', stopAiResize)
+window.addEventListener('mousemove', onModuleMouseMove)
+window.addEventListener('mouseup', stopModuleResize)
 
 onUnmounted(() => {
   window.removeEventListener('resize', clampLocalWidths)
   window.removeEventListener('mousemove', onMouseMove)
   window.removeEventListener('mouseup', stopResize)
-  window.removeEventListener('mousemove', onHistoryMouseMove)
-  window.removeEventListener('mouseup', stopHistoryResize)
-  window.removeEventListener('mousemove', onAiMouseMove)
-  window.removeEventListener('mouseup', stopAiResize)
+  window.removeEventListener('mousemove', onModuleMouseMove)
+  window.removeEventListener('mouseup', stopModuleResize)
   if (widthFrame) cancelAnimationFrame(widthFrame)
-  if (historyFrame) cancelAnimationFrame(historyFrame)
+  if (moduleFrame) cancelAnimationFrame(moduleFrame)
 })
 </script>
 
 <template>
   <aside ref="sidebarEl" class="sidebar" :style="{ width: sidebarWidth + 'px' }">
-    <AiSidebar :style="aiPanelStyle" />
-    <div
-      v-if="sidebarAiOpen"
-      class="history-resizer ai-section-resizer"
-      role="separator"
-      tabindex="0"
-      aria-label="调整 AI 对话高度"
-      aria-orientation="horizontal"
-      :aria-valuenow="sidebarAiHeight"
-      aria-valuemin="160"
-      :aria-valuemax="aiMaxHeight()"
-      title="拖动调整 AI 对话高度"
-      @mousedown="startAiResize"
-    >
-      <span></span>
-    </div>
     <div ref="sidebarMainEl" class="sidebar-main">
       <template v-for="(module, index) in orderedModules" :key="module">
-        <template v-if="module === 'category'">
-          <!-- 收起态：只保留一行紧凑标题，点击展开 -->
-          <div v-show="!sidebarCategoryOpen" class="compact-head category-compact">
-            <button
-              class="compact-toggle"
-              type="button"
-              title="展开分类面板"
-              aria-label="展开分类面板"
-              @click="toggleCategory"
-            >
-              <span class="compact-icon">
-                <AppIcon name="folder" :size="14" />
-              </span>
-              <span class="compact-title">分类</span>
-              <span class="compact-count">{{ categoryCount }}</span>
-              <span class="compact-spacer"></span>
-              <span class="compact-action">展开分类</span>
-              <AppIcon name="chevron-down" :size="13" :stroke-width="2" class="compact-chevron" />
-            </button>
-          </div>
+        <div
+          class="sidebar-module"
+          :class="{ 'is-collapsed': !isModuleOpen(module) }"
+          :style="moduleStyle(module)"
+          :data-sidebar-module="module"
+        >
+          <AiSidebar v-if="module === 'ai'" />
 
-          <!-- 展开态：1.0.10 的分类主区，工具栏右端多一个收起箭头 -->
-          <div v-show="sidebarCategoryOpen" class="category-main">
-            <CategoryTree
-              @toggle-collapse="toggleCategory"
-              @add-to-category="(path: string, name?: string) => emit('add-to-category', path, name)"
-              @rename-file="(path: string) => emit('rename-file', path)"
-              @create-project="(payload) => emit('create-project', payload)"
-            />
-          </div>
-        </template>
+          <template v-else-if="module === 'category'">
+            <!-- 收起态：只保留一行紧凑标题，点击展开 -->
+            <div v-show="!sidebarCategoryOpen" class="compact-head category-compact">
+              <button
+                class="compact-toggle"
+                type="button"
+                title="展开分类面板"
+                aria-label="展开分类面板"
+                @click="toggleCategory"
+              >
+                <span class="compact-icon">
+                  <AppIcon name="folder" :size="14" />
+                </span>
+                <span class="compact-title">分类</span>
+                <span class="compact-count">{{ categoryCount }}</span>
+                <span class="compact-spacer"></span>
+                <span class="compact-action">展开分类</span>
+                <AppIcon name="chevron-down" :size="13" :stroke-width="2" class="compact-chevron" />
+              </button>
+            </div>
 
-        <section v-else class="history-panel" :style="historyPanelStyle">
-          <div class="compact-head history-head">
-            <button
-              class="compact-toggle"
-              type="button"
-              title="历史记录：最近打开与固定的文档"
-              :aria-expanded="sidebarHistoryOpen"
-              @click="toggleHistory"
-            >
-              <span class="compact-icon">
-                <AppIcon name="clock" :size="14" />
-              </span>
-              <span class="compact-title">历史记录</span>
-              <span class="compact-count">{{ historyCount }}</span>
-              <span class="compact-spacer"></span>
-              <span class="compact-action">{{ sidebarHistoryOpen ? '收起历史' : '展开历史' }}</span>
-              <AppIcon
-                :name="sidebarHistoryOpen ? 'chevron-up' : 'chevron-down'"
-                :size="13"
-                :stroke-width="2"
-                class="compact-chevron"
+            <!-- 展开态：1.0.10 的分类主区，工具栏右端多一个收起箭头 -->
+            <div v-show="sidebarCategoryOpen" class="category-main">
+              <CategoryTree
+                @toggle-collapse="toggleCategory"
+                @add-to-category="(path: string, name?: string) => emit('add-to-category', path, name)"
+                @rename-file="(path: string) => emit('rename-file', path)"
+                @create-project="(payload) => emit('create-project', payload)"
               />
-            </button>
-          </div>
+            </div>
+          </template>
 
-          <div v-show="sidebarHistoryOpen" class="history-body">
-            <HistoryList
-              @add-to-category="(path: string) => emit('add-to-category', path)"
-              @rename-file="(path: string) => emit('rename-file', path)"
-            />
-          </div>
-        </section>
+          <section v-else class="history-panel">
+            <div class="compact-head history-head">
+              <button
+                class="compact-toggle"
+                type="button"
+                title="历史记录：最近打开与固定的文档"
+                :aria-expanded="sidebarHistoryOpen"
+                @click="toggleHistory"
+              >
+                <span class="compact-icon">
+                  <AppIcon name="clock" :size="14" />
+                </span>
+                <span class="compact-title">历史记录</span>
+                <span class="compact-count">{{ historyCount }}</span>
+                <span class="compact-spacer"></span>
+                <span class="compact-action">{{ sidebarHistoryOpen ? '收起历史' : '展开历史' }}</span>
+                <AppIcon
+                  :name="sidebarHistoryOpen ? 'chevron-up' : 'chevron-down'"
+                  :size="13"
+                  :stroke-width="2"
+                  class="compact-chevron"
+                />
+              </button>
+            </div>
+
+            <div v-show="sidebarHistoryOpen" class="history-body">
+              <HistoryList
+                @add-to-category="(path: string) => emit('add-to-category', path)"
+                @rename-file="(path: string) => emit('rename-file', path)"
+              />
+            </div>
+          </section>
+        </div>
 
         <div
-          v-if="bothOpen && index === 0"
-          class="history-resizer"
+          v-if="resizeTarget(index)"
+          class="history-resizer module-resizer"
           role="separator"
           tabindex="0"
-          aria-label="调整历史记录高度"
+          aria-label="拖动调整本模块与下一个展开模块的高度"
           aria-orientation="horizontal"
-          :aria-valuenow="sidebarHistoryHeight"
-          aria-valuemin="120"
-          :aria-valuemax="historyMaxHeight()"
-          title="拖动调整历史记录高度"
-          @mousedown="startHistoryResize"
+          title="拖动调整上下比例；折叠的模块保持标题高度"
+          @mousedown="startModuleResizeAt($event, index)"
         >
           <span></span>
         </div>
       </template>
 
-      <!-- 两个都收起：不铺大空状态，只留一行解释 -->
-      <div v-if="bothCollapsed" class="sidebar-collapsed-hint">点击上方标题展开</div>
+      <!-- 三段全部收起：不铺大空状态，只留一行解释 -->
+      <div v-if="allCollapsed" class="sidebar-collapsed-hint">点击上方标题展开</div>
     </div>
 
     <div
@@ -416,7 +398,7 @@ onUnmounted(() => {
   position: relative;
   min-width: 240px;
   max-width: 420px;
-  border-right: 1px solid var(--md-border);
+  border-right: 1px solid var(--md-line);
   display: flex;
   flex-direction: column;
   background: var(--md-sidebar-bg);
@@ -431,6 +413,24 @@ onUnmounted(() => {
   overflow: hidden;
 }
 
+/* 三个模块统一用 flex 权重分配高度；折叠态固定 34px 标题，不参与分配。 */
+.sidebar-module {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.sidebar-module.is-collapsed {
+  flex: 0 0 34px !important;
+}
+
+.sidebar-module :deep(.ai-side) {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+}
+
 .category-main {
   flex: 1;
   min-height: 0;
@@ -440,29 +440,28 @@ onUnmounted(() => {
 }
 
 .compact-head {
-  flex: 0 0 38px;
-  height: 38px;
+  flex: 0 0 34px;
+  height: 34px;
   display: flex;
   align-items: center;
-  border-bottom: 1px solid var(--md-border);
-  background: var(--md-sidebar-bg);
+  border-bottom: 1px solid var(--md-line);
+  background: transparent;
 }
 
 /*
  * 历史 / 收起态分类的模块标题与分类吸顶标题统一为同一条平面分区带。
- * 奶油、水墨等主题原本会给 compact-head 加胶囊圆角、外阴影或浮卡边框，
- * 放在列表上方会像一张独立贴纸；这里只保留软底、底分隔线和左侧强调线。
+ * 主题可能给 compact-head 加胶囊圆角、外阴影或浮卡边框；侧栏分区只保留
+ * 一条极浅底线和留白，不再用灰块或左侧强调线把标题做成贴纸。
  */
 .sidebar-main .compact-head.history-head,
 .sidebar-main .compact-head.category-compact {
   flex-basis: 34px;
   height: 34px;
   border: 0;
-  border-left: 2px solid color-mix(in srgb, var(--el-color-primary) 56%, transparent);
-  border-bottom: 1px solid var(--md-border);
+  border-bottom: 1px solid var(--md-line);
   border-radius: 0;
-  background: var(--md-soft-bg);
-  box-shadow: inset 0 1px 0 color-mix(in srgb, #ffffff 34%, transparent);
+  background: transparent;
+  box-shadow: none;
 }
 
 .compact-toggle {
@@ -477,7 +476,7 @@ onUnmounted(() => {
   background: transparent;
   color: var(--el-text-color-secondary);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--md-font-body);
   text-align: left;
   cursor: pointer;
   transition: background 0.15s, color 0.15s;
@@ -492,17 +491,17 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
   border-radius: 5px;
   background: transparent;
   flex-shrink: 0;
 }
 
 .compact-title {
-  font-weight: 500;
+  font-weight: 600;
   color: var(--el-text-color-regular);
-  letter-spacing: 0.015em;
+  letter-spacing: 0;
   flex-shrink: 0;
 }
 
@@ -510,14 +509,14 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 17px;
-  height: 17px;
-  padding: 0 4px;
-  border: 1px solid color-mix(in srgb, var(--md-border) 70%, transparent);
-  border-radius: 9px;
-  background: transparent;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: var(--md-soft-bg);
   color: var(--el-text-color-secondary);
-  font-size: 9.5px;
+  font-size: var(--md-font-caption);
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
 }
@@ -542,11 +541,12 @@ html.dark .compact-icon {
 }
 
 .history-panel {
+  flex: 1 1 auto;
   display: flex;
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
-  border-top: 1px solid var(--md-border);
+  border-top: 1px solid var(--md-line);
   background: var(--md-sidebar-bg);
 }
 
@@ -560,7 +560,7 @@ html.dark .compact-icon {
 
 .history-resizer {
   position: relative;
-  flex: 0 0 7px;
+  flex: 0 0 9px;
   cursor: row-resize;
   display: flex;
   align-items: center;
@@ -570,7 +570,7 @@ html.dark .compact-icon {
 }
 
 .history-resizer span {
-  width: 34px;
+  width: 44px;
   height: 3px;
   border-radius: 2px;
   background: var(--md-border);

@@ -5,6 +5,7 @@ import { historyList, loadHistory, openFileInTab, settings, updateSettings } fro
 import TypeBadge from './TypeBadge.vue'
 import AppIcon from './AppIcon.vue'
 import { formatBytes } from '../lib/imageEmbed'
+import { isOfficeFile } from '../lib/officePreview'
 import { matchSearchText } from '../../../shared/searchMatch'
 import { fitContextMenuPosition } from '../utils/contextMenuPosition'
 import { bindContextMenuDismiss } from '../utils/contextMenuDismiss'
@@ -302,7 +303,7 @@ function formatTime(isoStr: string): string {
 async function openEntry(entry: HistoryEntry): Promise<void> {
   // 不直接按旧路径拦截：文件可能被外部移动，先让 openFileInTab 尝试重定位
   const tab = await openFileInTab(entry.filePath)
-  if (!tab) ElMessage.error('打开文件失败，文件可能已被移动或删除')
+  if (!tab && !isOfficeFile(entry.filePath)) ElMessage.error('打开文件失败，文件可能已被移动或删除')
 }
 
 /** 历史行可拖到分类管理中的分类行，等价于加入该分类；不改变原文件位置 */
@@ -579,24 +580,26 @@ function renameCurrent(): void {
   align-items: center;
   gap: 6px;
   padding: 8px 10px;
-  border-bottom: 1px solid var(--el-border-color-extra-light);
+  border-bottom: 1px solid var(--md-line);
 }
 
 .search-box {
   flex: 1;
   display: flex;
   align-items: center;
-  gap: 5px;
-  height: 28px;
-  padding: 0 8px;
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 5px;
-  background: var(--el-fill-color-blank);
-  transition: border-color 0.15s;
+  gap: 6px;
+  height: var(--md-control-h);
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: var(--md-radius-sm);
+  background: var(--md-soft-bg);
+  transition: border-color 0.15s, box-shadow 0.15s, background 0.15s;
 }
 
 .search-box:focus-within {
-  border-color: var(--el-color-primary);
+  border-color: color-mix(in srgb, var(--el-color-primary) 45%, transparent);
+  background: var(--md-surface);
+  box-shadow: var(--md-focus-ring);
 }
 
 .search-icon {

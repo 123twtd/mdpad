@@ -351,7 +351,7 @@ onUnmounted(() => {
   width: 25px;
   height: 25px;
   border: 1px solid currentColor;
-  border-radius: 7px;
+  border-radius: 6px;
   font-weight: 700;
   letter-spacing: -0.08em;
 }

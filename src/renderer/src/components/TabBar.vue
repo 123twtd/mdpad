@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { activeTab, activeTabId, setTabViewMode, settings, tabs, toggleSplitDirection, toggleSplitOrder, moveTab, moveTabByOffset } from '../store'
 import TypeBadge from './TypeBadge.vue'
 import AppIcon from './AppIcon.vue'
@@ -16,6 +16,10 @@ const emit = defineEmits<{
   'rename-file': [filePath: string]
   'save': []
 }>()
+
+const props = withDefaults(defineProps<{ placement?: 'editor' | 'global' }>(), {
+  placement: 'editor'
+})
 
 const currentViewMode = computed(() => activeTab.value?.viewMode ?? 'edit')
 const splitDirection = computed(() => settings.value.splitDirection)
@@ -56,6 +60,51 @@ function handleTabWheel(event: WheelEvent): void {
   event.preventDefault()
   scroller.scrollLeft = Math.min(maxScroll, Math.max(0, scroller.scrollLeft + delta))
 }
+
+const canScrollLeft = ref(false)
+const canScrollRight = ref(false)
+let tabResizeObserver: ResizeObserver | null = null
+
+function updateScrollHints(): void {
+  const scroller = tabScrollRef.value
+  if (!scroller) {
+    canScrollLeft.value = false
+    canScrollRight.value = false
+    return
+  }
+  canScrollLeft.value = scroller.scrollLeft > 1
+  canScrollRight.value = scroller.scrollLeft + scroller.clientWidth < scroller.scrollWidth - 1
+}
+
+function scrollTabs(direction: -1 | 1): void {
+  const scroller = tabScrollRef.value
+  if (!scroller) return
+  const step = Math.max(160, Math.round(scroller.clientWidth * 0.6))
+  scroller.scrollBy({ left: direction * step, behavior: 'smooth' })
+  window.setTimeout(updateScrollHints, 220)
+}
+
+onMounted(() => {
+  void nextTick(updateScrollHints)
+  if (typeof ResizeObserver !== 'undefined' && tabScrollRef.value) {
+    tabResizeObserver = new ResizeObserver(() => updateScrollHints())
+    tabResizeObserver.observe(tabScrollRef.value)
+  }
+  window.addEventListener('resize', updateScrollHints)
+})
+
+onBeforeUnmount(() => {
+  tabResizeObserver?.disconnect()
+  tabResizeObserver = null
+  window.removeEventListener('resize', updateScrollHints)
+})
+
+watch(
+  [() => tabs.value.length, activeTabId],
+  () => {
+    void nextTick(updateScrollHints)
+  }
+)
 const draggingTabId = ref<string | null>(null)
 const dragOverTabId = ref<string | null>(null)
 const dragOverSide = ref<'before' | 'after' | null>(null)
@@ -243,8 +292,19 @@ async function handleCtxShowInFolder(): Promise<void> {
 </script>
 
 <template>
-  <div class="tab-bar">
-    <div ref="tabScrollRef" class="tab-scroll" title="滚轮 / 触控板可横向滚动标签" @wheel="handleTabWheel">
+  <div class="tab-bar" :class="{ 'is-classic': settings.tabLayout === 'classic', 'is-global': props.placement === 'global' }">
+    <button
+      v-if="tabs.length > 1 && canScrollLeft"
+      class="tab-scroll-btn"
+      type="button"
+      :disabled="!canScrollLeft"
+      title="向左滚动标签"
+      aria-label="向左滚动标签"
+      @click="scrollTabs(-1)"
+    >
+      <AppIcon name="chevron-left" :size="13" :stroke-width="2" />
+    </button>
+    <div ref="tabScrollRef" class="tab-scroll" title="滚轮 / 触控板可横向滚动标签" @wheel="handleTabWheel" @scroll="updateScrollHints">
       <div class="tab-list" role="tablist" aria-label="打开的文档">
         <div
           v-for="tab in tabs"
@@ -289,13 +349,25 @@ async function handleCtxShowInFolder(): Promise<void> {
           </button>
         </div>
       </div>
-      <button class="tab-add" @click="emit('new-tab')" title="新建标签 (Ctrl+N)">
-        <AppIcon name="plus" :size="14" />
-      </button>
     </div>
+    <button
+      v-if="tabs.length > 1 && canScrollRight"
+      class="tab-scroll-btn"
+      type="button"
+      :disabled="!canScrollRight"
+      title="向右滚动标签"
+      aria-label="向右滚动标签"
+      @click="scrollTabs(1)"
+    >
+      <AppIcon name="chevron-right" :size="13" :stroke-width="2" />
+    </button>
+    <button class="tab-add" @click="emit('new-tab')" title="新建标签 (Ctrl+N)">
+      <AppIcon name="plus" :size="14" />
+    </button>
+    <span v-if="tabs.length > 1 && (canScrollLeft || canScrollRight)" class="tab-count" :title="`共 ${tabs.length} 个标签；标签栏可横向滚动`">{{ tabs.length }}</span>
 
     <div v-if="activeTab" class="workspace-actions">
-      <div class="view-switch" aria-label="视图模式">
+      <div v-if="activeTab.kind !== 'office'" class="view-switch" aria-label="视图模式">
         <button
           v-for="mode in (['edit', 'preview', 'split'] as ViewMode[])"
           :key="mode"
@@ -327,6 +399,7 @@ async function handleCtxShowInFolder(): Promise<void> {
         <span>交换</span>
       </button>
       <button
+        v-if="activeTab.kind !== 'office'"
         class="save-action"
         :class="{ dirty: activeTab?.isModified }"
         title="保存 (Ctrl+S)"
@@ -393,12 +466,12 @@ async function handleCtxShowInFolder(): Promise<void> {
 <style scoped>
 .tab-bar {
   display: flex;
-  align-items: flex-end;
-  gap: 12px;
-  height: 46px;
-  padding: 6px 12px 0;
-  background: var(--md-chrome-bg);
-  border-bottom: 1px solid var(--md-border);
+  align-items: center;
+  gap: 10px;
+  height: 44px;
+  padding: 6px 12px;
+  background: transparent;
+  border-bottom: 1px solid var(--md-line);
   user-select: none;
   flex-shrink: 0;
   min-width: 0;
@@ -407,8 +480,9 @@ async function handleCtxShowInFolder(): Promise<void> {
 
 .tab-scroll {
   display: flex;
-  align-items: flex-end;
-  flex: 1;
+  align-items: center;
+  flex: 1 1 0;
+  width: 0;
   min-width: 0;
   height: 100%;
   gap: 3px;
@@ -426,28 +500,27 @@ async function handleCtxShowInFolder(): Promise<void> {
 
 .tab-list {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   gap: 3px;
-  min-width: max-content;
+  min-width: 100%;
   height: 100%;
 }
 
 .tab-item {
   display: flex;
   align-items: center;
-  gap: 7px;
-  min-width: 124px;
-  max-width: 224px;
-  height: 34px;
-  padding: 0 10px;
-  border: 1px solid transparent;
-  border-bottom: 0;
-  border-radius: 8px 8px 0 0;
+  gap: 5px;
+  flex: 0 1 150px;
+  min-width: 84px;
+  max-width: 216px;
+  height: var(--md-control-h);
+  padding: 0 9px;
+  border: 0;
+  border-radius: var(--md-radius-sm);
   color: var(--el-text-color-secondary);
-  font-size: 12px;
+  font-size: var(--md-font-body);
   cursor: pointer;
-  transition: background 0.14s, color 0.14s, border-color 0.14s, opacity 0.14s;
-  flex-shrink: 0;
+  transition: background 0.14s, color 0.14s, opacity 0.14s;
 }
 
 .tab-item.dragging {
@@ -465,10 +538,10 @@ async function handleCtxShowInFolder(): Promise<void> {
 .tab-item:hover { background: var(--md-hover); color: var(--el-text-color-primary); }
 
 .tab-item.active {
-  background: var(--md-editor-bg);
-  border-color: var(--md-border);
+  background: var(--md-soft-bg);
   color: var(--el-text-color-primary);
-  box-shadow: inset 0 2px 0 var(--el-color-primary);
+  font-weight: 500;
+  box-shadow: none;
 }
 
 .tab-name {
@@ -486,28 +559,29 @@ async function handleCtxShowInFolder(): Promise<void> {
 }
 
 .tab-close {
-  display: flex;
+  display: none;
   align-items: center;
   justify-content: center;
   width: 18px;
   height: 18px;
   padding: 0;
   border: 0;
-  border-radius: 4px;
+  border-radius: 6px;
   background: transparent;
   color: inherit;
   cursor: pointer;
-  opacity: 0;
-  pointer-events: none;
+  pointer-events: auto;
   transition: all 0.14s;
   flex-shrink: 0;
 }
 
 .tab-item:hover .tab-close,
-.tab-item.active .tab-close,
 .tab-close.always-show {
-  opacity: 0.62;
-  pointer-events: auto;
+  display: flex;
+}
+
+.tab-item > .type-badge {
+  display: none;
 }
 
 .tab-close:hover {
@@ -516,29 +590,62 @@ async function handleCtxShowInFolder(): Promise<void> {
   color: var(--el-color-danger);
 }
 
+.tab-count {
+  flex: 0 0 auto;
+  min-width: 18px;
+  height: 18px;
+  margin: 0 2px;
+  padding: 0 5px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--el-color-primary) 10%, transparent);
+  color: var(--el-color-primary);
+  font-size: var(--md-font-caption);
+  line-height: 18px;
+  text-align: center;
+  align-self: center;
+}
+.tab-scroll-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: var(--md-control-h-sm);
+  align-self: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: color-mix(in srgb, var(--el-text-color-primary) 55%, transparent);
+  cursor: pointer;
+  padding: 0;
+}
+.tab-scroll-btn:hover:not(:disabled) {
+  background: var(--md-hover);
+  color: var(--el-text-color-primary);
+}
+.tab-scroll-btn:disabled { opacity: 0.25; cursor: default; }
 .tab-add {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
-  margin: 0 0 3px 2px;
-  border: 1px solid transparent;
-  border-radius: 7px;
+  width: var(--md-control-h);
+  height: var(--md-control-h);
+  margin-left: 2px;
+  border: 0;
+  border-radius: var(--md-radius-sm);
   background: transparent;
   color: var(--el-text-color-secondary);
   cursor: pointer;
   flex-shrink: 0;
 }
 
-.tab-add:hover { background: var(--md-hover); border-color: var(--md-border); color: var(--el-color-primary); }
+.tab-add:hover { background: var(--md-hover); color: var(--el-text-color-primary); }
 
 .workspace-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
-  height: 34px;
-  padding-bottom: 5px;
+  gap: 6px;
+  height: var(--md-control-h);
   flex-shrink: 0;
 }
 
@@ -546,9 +653,11 @@ async function handleCtxShowInFolder(): Promise<void> {
   display: flex;
   align-items: center;
   gap: 2px;
-  height: 32px;
-  padding-right: 9px;
-  border-right: 1px solid var(--md-border);
+  height: var(--md-control-h);
+  padding: 2px;
+  border: 0;
+  border-radius: var(--md-radius-sm);
+  background: var(--md-soft-bg);
 }
 
 .view-button {
@@ -557,26 +666,27 @@ async function handleCtxShowInFolder(): Promise<void> {
   align-items: center;
   justify-content: center;
   gap: 5px;
-  height: 32px;
+  height: var(--md-control-h-sm);
   padding: 0 9px;
   border: 0;
-  border-bottom: 2px solid transparent;
+  border-radius: 6px;
   background: transparent;
   color: var(--el-text-color-secondary);
-  font-size: 11px;
+  font-size: var(--md-font-meta);
   cursor: pointer;
-  transition: color 0.14s, border-color 0.14s, background 0.14s;
+  transition: color 0.14s, background 0.14s, box-shadow 0.14s;
 }
 
 .view-button:hover {
   color: var(--el-text-color-primary);
-  background: var(--md-hover);
+  background: color-mix(in srgb, var(--md-surface) 55%, transparent);
 }
 
 .view-button.active {
-  border-bottom-color: var(--el-color-primary);
-  color: var(--el-color-primary);
+  background: var(--md-surface);
+  color: var(--el-text-color-primary);
   font-weight: 600;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.07);
 }
 
 .view-button:disabled { opacity: 0.4; cursor: default; }
@@ -586,13 +696,14 @@ async function handleCtxShowInFolder(): Promise<void> {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 29px;
-  padding: 0 11px;
-  border: 1px solid var(--md-border);
-  border-radius: 7px;
-  background: var(--md-surface);
+  height: var(--md-control-h);
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: var(--md-radius-sm);
+  background: var(--md-soft-bg);
   color: var(--el-text-color-secondary);
-  font-size: 11px;
+  font-size: var(--md-font-meta);
+  font-weight: 500;
   cursor: pointer;
   transition: background 0.14s, color 0.14s, border-color 0.14s;
 }
@@ -601,26 +712,157 @@ async function handleCtxShowInFolder(): Promise<void> {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 29px;
-  padding: 0 8px;
-  border: 1px dashed var(--md-border);
-  border-radius: 7px;
+  height: var(--md-control-h);
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: var(--md-radius-sm);
   background: transparent;
   color: var(--el-text-color-secondary);
-  font-size: 11px;
+  font-size: var(--md-font-meta);
   cursor: pointer;
-  transition: background 0.14s, color 0.14s, border-color 0.14s;
+  transition: background 0.14s, color 0.14s;
 }
 
 .split-direction:hover {
-  border-color: var(--el-color-primary-light-5);
   background: var(--md-hover);
-  color: var(--el-color-primary);
+  color: var(--el-text-color-primary);
 }
 
-.save-action:hover:not(:disabled) { border-color: var(--el-color-primary-light-5); color: var(--el-color-primary); }
-.save-action.dirty { border-color: var(--el-color-primary-light-5); background: var(--el-color-primary-light-9); color: var(--el-color-primary); }
+.save-action:hover:not(:disabled) { background: var(--md-hover); color: var(--el-text-color-primary); }
+.save-action.dirty {
+  background: var(--md-action-bg);
+  color: var(--md-action-fg);
+}
+.save-action.dirty:hover:not(:disabled) { background: var(--md-action-hover); color: var(--md-action-fg); }
 .save-action:disabled { opacity: 0.4; cursor: default; }
+
+/* 经典标签栏：标签独占一条整行，工具栏收成图标，给多文档留出宽度。 */
+.tab-bar.is-classic {
+  gap: 6px;
+  height: 46px;
+  padding: 0 10px;
+  background: var(--md-chrome-bg);
+}
+
+.tab-bar.is-classic .tab-scroll {
+  align-items: flex-end;
+  gap: 0;
+}
+
+.tab-bar.is-classic .tab-list {
+  align-items: flex-end;
+  gap: 2px;
+  min-width: 100%;
+}
+
+.tab-bar.is-classic .tab-item {
+  flex: 1 1 150px;
+  min-width: 64px;
+  max-width: 260px;
+  gap: 4px;
+  height: 38px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: 8px 8px 0 0;
+  background: transparent;
+}
+
+.tab-bar.is-classic .tab-item.active {
+  border-color: var(--md-line);
+  background: var(--md-editor-bg);
+  box-shadow: 0 1px 0 var(--md-editor-bg);
+}
+
+.tab-bar.is-classic .tab-count {
+  display: none;
+}
+
+.tab-bar.is-classic .workspace-actions {
+  gap: 4px;
+}
+
+.tab-bar.is-classic .workspace-actions .view-button,
+.tab-bar.is-classic .workspace-actions .split-direction {
+  gap: 0;
+  padding: 0 8px;
+}
+
+.tab-bar.is-classic .workspace-actions .view-button span,
+.tab-bar.is-classic .workspace-actions .split-direction span,
+.tab-bar.is-classic .workspace-actions .save-label {
+  display: none;
+}
+
+.tab-bar.is-classic .workspace-actions .save-action {
+  width: 30px;
+  padding: 0;
+}
+
+/* 经典标签栏的全局形态：标签独占标题栏下方一整行，侧栏、编辑区与 AI 面板都在它下面。 */
+.tab-bar.is-classic.is-global {
+  height: 46px;
+  padding: 6px 12px;
+  background: var(--md-chrome-bg);
+}
+
+.tab-bar.is-classic.is-global .tab-scroll,
+.tab-bar.is-classic.is-global .tab-list {
+  align-items: center;
+}
+
+.tab-bar.is-classic.is-global .tab-item {
+  height: 32px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+}
+
+.tab-bar.is-classic.is-global .tab-item.active {
+  border-color: var(--md-line);
+  background: var(--md-surface);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.07);
+}
+
+.tab-bar.is-classic.is-global .tab-count {
+  display: inline-block;
+}
+
+.tab-bar.is-classic.is-global .workspace-actions .view-button,
+.tab-bar.is-classic.is-global .workspace-actions .split-direction {
+  gap: 5px;
+  padding: 0 9px;
+}
+
+.tab-bar.is-classic.is-global .workspace-actions .view-button span,
+.tab-bar.is-classic.is-global .workspace-actions .split-direction span,
+.tab-bar.is-classic.is-global .workspace-actions .save-label {
+  display: inline;
+}
+
+.tab-bar.is-classic.is-global .workspace-actions .save-action {
+  width: auto;
+  padding: 0 12px;
+}
+
+/* 紧凑标签栏（无论紧凑还是经典样式、只要收在编辑区内）一律只保留图标。
+   经典整行标签栏才显示“编辑 / 预览 / 分栏 / 保存”文字。 */
+.tab-bar:not(.is-global) .workspace-actions .view-button,
+.tab-bar:not(.is-global) .workspace-actions .split-direction {
+  gap: 0;
+  padding: 0 8px;
+}
+
+.tab-bar:not(.is-global) .workspace-actions .view-button span,
+.tab-bar:not(.is-global) .workspace-actions .split-direction span,
+.tab-bar:not(.is-global) .workspace-actions .save-label {
+  display: none;
+}
+
+.tab-bar:not(.is-global) .workspace-actions .save-action {
+  width: 30px;
+  padding: 0;
+}
 
 @media (max-width: 980px) {
   .save-label { display: none; }

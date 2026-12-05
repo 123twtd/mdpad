@@ -7,6 +7,8 @@ import { initSettingsStore, getSettings, setSettings } from './settingsStore'
 import { initAgentBridge } from './agentBridge'
 import { initAgentStore } from './agentProjects'
 import { resolveIconPath } from './appIcon'
+import { cleanupWpsPreviewHosts } from './officePdf'
+import { OFFICE_EXTENSIONS } from '../shared/officeExtensions'
 import fs from 'node:fs'
 
 /**
@@ -25,21 +27,24 @@ if (!fs.existsSync(userDataDir)) {
 }
 
 // 初始化各存储模块
+let mainWindow: BrowserWindow | null = null
+
 initSettingsStore(userDataDir)
 initHistoryStore(userDataDir)
-initCategoryStore(userDataDir)
+initCategoryStore(userDataDir, () => {
+  mainWindow?.webContents.send('category:changed')
+})
 initAgentBridge(userDataDir)
 // 项目、对话与默认工作区落在应用数据目录，跟内核数据目录/工作区设置解耦
 initAgentStore(path.join(userDataDir, 'agent-workspace'))
-
-let mainWindow: BrowserWindow | null = null
 
 /** 可直接从命令行 / 右键关联打开的文件扩展名（与打开对话框的过滤器保持一致） */
 const OPENABLE_EXTENSIONS = new Set([
   '.md', '.markdown', '.txt', '.json', '.yaml', '.yml', '.xml', '.svg',
   '.html', '.htm', '.css', '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx',
   '.py', '.log', '.ini', '.cfg', '.conf', '.csv', '.sh', '.bat', '.ps1',
-  '.sql', '.toml', '.properties'
+  '.sql', '.toml', '.properties',
+  ...OFFICE_EXTENSIONS.map((ext) => `.${ext}`)
 ])
 
 /** 从命令行参数中提取待打开的文件绝对路径（没有则返回 null） */
@@ -89,6 +94,8 @@ if (!gotLock) {
   app.whenReady().then(() => {
     setupMenu()
     setupContentSecurityPolicy()
+    // 清掉上一次预览/导出可能残留的隐藏 WPS/Office 自动化宿主
+    cleanupWpsPreviewHosts()
     createWindow()
 
     app.on('activate', () => {
@@ -126,11 +133,12 @@ function setupContentSecurityPolicy(): void {
   const csp = [
     "default-src 'self'",
     "script-src 'self'",
+    "worker-src 'self' blob:",
     "style-src 'self' 'unsafe-inline'",
     // file: 允许预览当前文档旁边的相对路径图片；https: 允许常见远程图片
     "img-src 'self' data: file: https:",
     "font-src 'self' data:",
-    "connect-src 'self'"
+    "connect-src 'self' blob:"
   ].join('; ')
   session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
     callback({

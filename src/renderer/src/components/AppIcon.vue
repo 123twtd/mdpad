@@ -14,7 +14,7 @@ export type IconName =
   | 'pin' | 'search' | 'folder' | 'folder-plus' | 'plus' | 'inbox'
   | 'chevron-left' | 'chevron-right' | 'chevron-down' | 'chevron-up' | 'trash' | 'file'
   | 'external' | 'copy' | 'clock' | 'tag' | 'alert' | 'refresh'
-  | 'check' | 'more' | 'sun' | 'monitor'
+  | 'check' | 'more' | 'sun' | 'moon' | 'monitor'
   | 'dot' | 'markdown' | 'image' | 'layers'
   | 'message' | 'send' | 'spark' | 'stop'
   | 'shield' | 'tool' | 'zap' | 'list' | 'download' | 'archive'
@@ -57,6 +57,7 @@ const ICONS: Record<IconName, string[]> = {
   'check': ['M20 6L9 17l-5-5'],
   'more': ['M12 13a1 1 0 1 0 0-2 1 1 0 0 0 0 2z', 'M19 13a1 1 0 1 0 0-2 1 1 0 0 0 0 2z', 'M5 13a1 1 0 1 0 0-2 1 1 0 0 0 0 2z'],
   'sun': ['M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10z', 'M12 1v2', 'M12 21v2', 'M4.22 4.22l1.42 1.42', 'M18.36 18.36l1.42 1.42', 'M1 12h2', 'M21 12h2', 'M4.22 19.78l1.42-1.42', 'M18.36 5.64l1.42-1.42'],
+  'moon': ['M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z'],
   'monitor': ['M20 3H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2z', 'M8 21h8', 'M12 17v4'],
   'dot': ['M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10z'],
   'markdown': ['M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z', 'M6 16V8l3 4 3-4v8', 'M17 8v5', 'M15 11.5l2 2 2-2'],

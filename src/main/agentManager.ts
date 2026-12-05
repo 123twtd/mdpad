@@ -7,11 +7,14 @@ import {
   resolvedMemoryDir,
   effectiveKernelRoot,
   effectivePython,
-  kernelRunner
+  kernelRunner,
+  setAgentConfig
 } from './agentBridge'
-import { defaultWorkspace, resolveRunScope } from './agentProjects'
+import { defaultWorkspace, readConversation, resolveRunScope, saveConversation } from './agentProjects'
+import { workModeOf } from './agentProtocol'
 import type {
   AgentBalance,
+  AgentCapabilitySnapshot,
   AgentConfig,
   AgentMemoryItem,
   AgentMcpServer,
@@ -24,7 +27,7 @@ import type {
 function requireConfig() {
   const config = getAgentConfig()
   const kernelRoot = config.kernelRoot.trim() || effectiveKernelRoot()
-  if (!kernelRoot) throw new Error('未找到智能体内核：请在设置 > AI 指定 agent-kernel 工程目录')
+  if (!kernelRoot) throw new Error('未找到智能体内核：请在 AI 工作台指定 agent-kernel 工程目录')
   // 没设工作区时落到应用数据目录里的默认对话工作区：
   // 用户不配路径也能查工具、预览提示，不必先填一个本地目录。
   return { ...config, kernelRoot, workspaceRoot: config.workspaceRoot || defaultWorkspace() }
@@ -78,6 +81,171 @@ function inferToolCategory(name: string, explicit?: string): string {
   return 'other'
 }
 
+/**
+ * 对话里「允许写入此目录」的一步式授权。
+ *
+ * 目标目录不存在时先建出来：用户说的是"把结果放到这个分类下面"，
+ * 内核的 fs_write 不会替他建父级，缺目录会让 --grant 直接报"授权路径不存在"，
+ * 整个运行起不来。这里把目录补上，再写进 capabilityGrants.fsWrite，并按需打开写权限。
+ */
+export function grantAgentWriteDir(target: string, conversationId?: string | null): { fsWrite: string[]; scope: 'conversation' | 'global' } {
+  const raw = String(target || '').trim().replace(/[\\/]+$/, '')
+  if (!raw) throw new Error('没有取到要授权的目录')
+  const dir = path.resolve(raw)
+  if (/^[a-zA-Z]:$/.test(dir) || dir === path.parse(dir).root) {
+    throw new Error('不能把整个磁盘根目录作为可写范围，请指定具体目录')
+  }
+  fs.mkdirSync(dir, { recursive: true })
+  const config = getAgentConfig()
+  const same = (item: string) =>
+    process.platform === 'win32' ? path.resolve(item).toLowerCase() === dir.toLowerCase() : path.resolve(item) === dir
+  const convId = String(conversationId || '').trim()
+  // 有对话就只授权给它：在 A 对话点「允许写入」，B 对话不该跟着变成可写
+  if (convId) {
+    const conv = readConversation(convId)
+    const grants = Array.isArray(conv.writeGrants) ? [...conv.writeGrants] : []
+    if (!grants.some(same)) grants.push(dir)
+    if (!config.allowWrite) setAgentConfig({ allowWrite: true })
+    saveConversation(convId, { writeGrants: grants.slice(0, 40) })
+    return { fsWrite: grants.slice(0, 40), scope: 'conversation' }
+  }
+  const fsRead = [...(config.capabilityGrants?.fsRead ?? [])]
+  const fsWrite = [...(config.capabilityGrants?.fsWrite ?? [])]
+  if (!fsWrite.some(same)) fsWrite.push(dir)
+  const next = setAgentConfig({ allowWrite: true, capabilityGrants: { fsRead, fsWrite: fsWrite.slice(0, 40) } })
+  return { fsWrite: next.capabilityGrants?.fsWrite ?? [], scope: 'global' }
+}
+
+/** 撤销对话级或全局的外部可写目录：只改授权表，不碰磁盘 */
+export function revokeAgentWriteDir(target: string, conversationId?: string | null): { fsWrite: string[]; scope: 'conversation' | 'global' } {
+  const raw = String(target || '').trim().replace(/[\\/]+$/, '')
+  if (!raw) throw new Error('没有取到要撤销的目录')
+  const dir = path.resolve(raw)
+  const same = (item: string) =>
+    process.platform === 'win32' ? path.resolve(item).toLowerCase() === dir.toLowerCase() : path.resolve(item) === dir
+  const convId = String(conversationId || '').trim()
+  if (convId) {
+    const conv = readConversation(convId)
+    const grants = (Array.isArray(conv.writeGrants) ? conv.writeGrants : []).filter((item) => !same(item))
+    saveConversation(convId, { writeGrants: grants })
+    return { fsWrite: grants, scope: 'conversation' }
+  }
+  const config = getAgentConfig()
+  const fsWrite = (config.capabilityGrants?.fsWrite ?? []).filter((item) => !same(item))
+  const next = setAgentConfig({
+    capabilityGrants: { fsRead: [...(config.capabilityGrants?.fsRead ?? [])], fsWrite }
+  })
+  return { fsWrite: next.capabilityGrants?.fsWrite ?? [], scope: 'global' }
+}
+
+/** 命令名归一：内核按 argv[0] 的 basename 匹配，宿主不能把整条命令行当白名单项 */
+function normalizeCommandName(target: string): string {
+  const raw = String(target || '').trim().replace(/^["']|["']$/g, '')
+  if (!raw) throw new Error('没有取到要授权的命令')
+  const base = raw.split(/[\\/]/).filter(Boolean).pop() || raw
+  const name = base.replace(/\.(exe|cmd|bat|com)$/i, '').toLowerCase()
+  if (!name || /[\s,，。;；]/.test(name)) throw new Error(`命令名不合法：${raw}`)
+  return name
+}
+
+/**
+ * 命令白名单授权：对话级只写进这条对话，全局才进设置。
+ *
+ * 注意这里不顺手把 allowShell 打开：命令白名单回答的是"允许哪些命令"，
+ * 档位回答的是"允不允许命令"。替用户跨档位升级会把 L0/L1 静默变成 L4。
+ */
+export function grantAgentCommand(
+  target: string,
+  conversationId?: string | null
+): { commands: string[]; scope: 'conversation' | 'global' } {
+  const name = normalizeCommandName(target)
+  const convId = String(conversationId || '').trim()
+  if (convId) {
+    const conv = readConversation(convId)
+    const grants = (Array.isArray(conv.commandGrants) ? [...conv.commandGrants] : []).map((item) => String(item).toLowerCase())
+    if (!grants.includes(name)) grants.push(name)
+    const next = grants.slice(0, 40)
+    saveConversation(convId, { commandGrants: next })
+    return { commands: next, scope: 'conversation' }
+  }
+  const config = getAgentConfig()
+  const commands = [...config.shellAllowlist]
+  if (!commands.map((item) => item.toLowerCase()).includes(name)) commands.push(name)
+  const next = setAgentConfig({ shellAllowlist: commands.slice(0, 40) })
+  return { commands: next.shellAllowlist, scope: 'global' }
+}
+
+/** 撤销命令授权；对话级撤销只影响当前对话，全局撤销进设置 */
+export function revokeAgentCommand(
+  target: string,
+  conversationId?: string | null
+): { commands: string[]; scope: 'conversation' | 'global' } {
+  const name = normalizeCommandName(target)
+  const convId = String(conversationId || '').trim()
+  if (convId) {
+    const conv = readConversation(convId)
+    const grants = (Array.isArray(conv.commandGrants) ? conv.commandGrants : []).filter(
+      (item) => String(item).toLowerCase() !== name
+    )
+    saveConversation(convId, { commandGrants: grants })
+    return { commands: grants, scope: 'conversation' }
+  }
+  const config = getAgentConfig()
+  const next = setAgentConfig({
+    shellAllowlist: config.shellAllowlist.filter((item) => String(item).toLowerCase() !== name)
+  })
+  return { commands: next.shellAllowlist, scope: 'global' }
+}
+
+/**
+ * 「仅本次」授权：只对下一次运行有效，进程内存，绝不落盘。
+ *
+ * key 用对话 id；无对话的运行归到 `__global__`。运行成功启动后由 ipc 消费，
+ * 启动失败则保留——用户点的是"这一次可以试"，不该因为内核没起来就作废。
+ */
+const onceGrants = new Map<string, { write: string[]; command: string[] }>()
+
+function onceKey(conversationId?: string | null): string {
+  return String(conversationId || '').trim() || '__global__'
+}
+
+export function grantAgentOnce(
+  kind: 'write' | 'command',
+  target: string,
+  conversationId?: string | null
+): { write: string[]; command: string[] } {
+  const key = onceKey(conversationId)
+  const slot = onceGrants.get(key) ?? { write: [], command: [] }
+  if (kind === 'write') {
+    const raw = String(target || '').trim().replace(/[\\/]+$/, '')
+    if (!raw) throw new Error('没有取到要授权的目录')
+    const dir = path.resolve(raw)
+    if (/^[a-zA-Z]:$/.test(dir) || dir === path.parse(dir).root) {
+      throw new Error('不能把整个磁盘根目录作为可写范围，请指定具体目录')
+    }
+    // 一次性写入也必须先建目录：内核的 --grant 对不存在的路径直接抛错
+    fs.mkdirSync(dir, { recursive: true })
+    const same = (item: string) => item.toLowerCase() === dir.toLowerCase()
+    if (!slot.write.some(same)) slot.write.push(dir)
+  } else {
+    const name = normalizeCommandName(target)
+    if (!slot.command.includes(name)) slot.command.push(name)
+  }
+  onceGrants.set(key, slot)
+  return slot
+}
+
+/** 读一次性授权但不消费：参数要在 spawn 前组装 */
+export function peekAgentOnceGrants(conversationId?: string | null): { write: string[]; command: string[] } {
+  const slot = onceGrants.get(onceKey(conversationId))
+  return slot ? { write: [...slot.write], command: [...slot.command] } : { write: [], command: [] }
+}
+
+/** 运行成功启动后消费，保证"仅本次"真的只有一次 */
+export function consumeAgentOnceGrants(conversationId?: string | null): void {
+  onceGrants.delete(onceKey(conversationId))
+}
+
 export async function listAgentTools(all = false): Promise<AgentToolInfo[]> {
   const config = requireConfig()
   const dataDir = resolvedAgentDataDir()
@@ -85,7 +253,7 @@ export async function listAgentTools(all = false): Promise<AgentToolInfo[]> {
     '--workspace', config.workspaceRoot,
     '--data-dir', dataDir,
     '--global-memory-dir', resolvedMemoryDir(null, dataDir),
-    '--work-mode', all ? 'full-auto' : config.allowShell ? 'full-auto' : config.allowWrite ? 'auto-edit' : 'suggest',
+    '--work-mode', all ? 'full-access' : workModeOf(config),
     '--host-ui',
     '--list-tools'
   ]
@@ -101,12 +269,20 @@ export async function listAgentTools(all = false): Promise<AgentToolInfo[]> {
   const raw = JSON.parse(result.stdout) as Array<{
     category?: string
     permission?: string
+    title?: string
+    domain?: string
+    summary?: string
+    boundaries?: string
     function?: { name?: string; description?: string; parameters?: Record<string, unknown> }
   }>
   return raw.map((item) => {
     const name = item.function?.name || ''
     return {
       name,
+      title: item.title || name,
+      domain: item.domain || (name.startsWith('mcp_') ? 'mcp' : inferToolCategory(name, item.category)),
+      summary: item.summary || '',
+      boundaries: item.boundaries || '',
       description: item.function?.description || '',
       parameters: item.function?.parameters || {},
       source: name.startsWith('mcp_') ? 'mcp' : 'builtin',
@@ -115,6 +291,55 @@ export async function listAgentTools(all = false): Promise<AgentToolInfo[]> {
       enabled: !config.disabledTools.includes(name)
     }
   })
+}
+
+export async function readAgentCapabilities(): Promise<AgentCapabilitySnapshot> {
+  const config = requireConfig()
+  const dataDir = resolvedAgentDataDir()
+  const skillRoot = path.join(dataDir, 'skills')
+  const args = [
+    '--workspace', config.workspaceRoot,
+    '--data-dir', dataDir,
+    '--global-memory-dir', resolvedMemoryDir(null, dataDir),
+    '--work-mode', workModeOf(config),
+    '--print-capabilities'
+  ]
+  if (config.allowUi !== false) args.push('--host-ui')
+  if (config.delegate) args.push('--delegate')
+  if (config.allowWeb !== false) args.push('--allow-web')
+  if (fs.existsSync(skillRoot)) args.push('--allow-write-dir', skillRoot)
+  if (config.shellAllowlist.length) args.push('--shell-allow', config.shellAllowlist.join(','))
+  for (const target of config.capabilityGrants?.fsRead ?? []) {
+    if (target.trim()) args.push('--grant', `fs.read=${target.trim()}`)
+  }
+  for (const target of config.capabilityGrants?.fsWrite ?? []) {
+    if (target.trim()) args.push('--grant', `fs.write=${target.trim()}`)
+  }
+  const result = await runAgentCli(args)
+  if (result.code !== 0) {
+    // 内核把原因写成最后一行（如 ValueError: 授权路径不存在），不要把整段 traceback 甩给界面
+    const detail = result.stderr
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .pop() || '权限矩阵读取失败'
+    throw new Error(detail.replace(/^[A-Za-z]*Error:\s*/, ''))
+  }
+  return JSON.parse(result.stdout) as AgentCapabilitySnapshot
+}
+
+function profileHeaders(raw: string): Record<string, string> {
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    const out: Record<string, string> = {}
+    for (const [key, value] of Object.entries(parsed)) {
+      if (typeof value === 'string' && key.trim()) out[key.trim()] = value
+    }
+    return out
+  } catch {
+    return {}
+  }
 }
 
 export async function testAgentModel(profile: AgentModelProfile): Promise<AgentProbeResult> {
@@ -128,6 +353,46 @@ export async function testAgentModel(profile: AgentModelProfile): Promise<AgentP
     }
   } catch {
     return { ok: false, message: '自定义请求头不是合法 JSON 对象' }
+  }
+  const base = profile.baseUrl.replace(/\/$/, '')
+  const vendor = (profile.vendor || '').toLowerCase()
+  if (vendor === 'anthropic' || /anthropic\.com/i.test(base)) {
+    const endpoint = base.endsWith('/messages') ? base : base.endsWith('/v1') ? `${base}/messages` : `${base}/v1/messages`
+    try {
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          ...profileHeaders(profile.headers),
+          'x-api-key': profile.apiKey.trim(),
+          'anthropic-version': '2023-06-01',
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ model: profile.model, max_tokens: 1, messages: [{ role: 'user', content: 'ping' }] }),
+        signal: AbortSignal.timeout(20_000)
+      })
+      const text = await response.text()
+      if (!response.ok) return { ok: false, message: `HTTP ${response.status} · ${text.slice(0, 240)}` }
+      return { ok: true, message: `连接成功 · HTTP ${response.status}（Anthropic Messages）` }
+    } catch (error) {
+      return { ok: false, message: (error as Error).message }
+    }
+  }
+  if (vendor === 'gemini' || /generativelanguage\.googleapis\.com/i.test(base)) {
+    const root = base.endsWith('/v1beta') || base.endsWith('/v1') ? base : `${base}/v1beta`
+    const endpoint = `${root}/models/${encodeURIComponent(profile.model)}:generateContent?key=${encodeURIComponent(profile.apiKey.trim())}`
+    try {
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: { ...profileHeaders(profile.headers), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'ping' }] }], generationConfig: { maxOutputTokens: 1 } }),
+        signal: AbortSignal.timeout(20_000)
+      })
+      const text = await response.text()
+      if (!response.ok) return { ok: false, message: `HTTP ${response.status} · ${text.slice(0, 240)}` }
+      return { ok: true, message: `连接成功 · HTTP ${response.status}（Gemini generateContent）` }
+    } catch (error) {
+      return { ok: false, message: (error as Error).message }
+    }
   }
   const endpoint = profile.baseUrl.endsWith('/chat/completions')
     ? profile.baseUrl
@@ -159,7 +424,7 @@ export async function getAgentBalance(): Promise<AgentBalance> {
     return {
       ok: false,
       vendor,
-      consoleUrl: 'https://bigmodel.cn/finance-center/overview',
+      consoleUrl: 'https://bigmodel.cn/finance-center/finance/overview',
       message: '智谱国内开放平台没有公开的余额查询 API；点此打开后台查看余额与资源包'
     }
   }
@@ -345,8 +610,73 @@ export function createAgentSkill(): string {
   const dir = path.join(root, `new-skill-${index}`)
   const file = path.join(dir, 'SKILL.md')
   fs.mkdirSync(dir, { recursive: true })
-  fs.writeFileSync(file, '# 新技能\n\ndescription: 描述这个技能何时使用。\n\n## 操作说明\n\n在这里写清楚步骤、约束和输出格式。\n', 'utf8')
+  fs.writeFileSync(
+    file,
+    `description: 描述这个技能何时使用。\n\n# 新技能\n\n## 何时使用\n\n写清楚触发条件：用户问什么、上下文满足什么时应由这个技能接手。\n\n## 操作步骤\n\n1. 先确认目标与边界。\n2. 按固定流程处理，约束写在这里。\n3. 给出可直接引用的结果或文件。\n\n## 可选脚本 / 工作流\n\n如需脚本，在本目录新建 \`scripts/\`，例如 \`scripts/main.py\`；在下面写清调用时机、入参、输出和失败处理。纯说明型技能可以保留这一节为空。\n`,
+    'utf8'
+  )
   return file
+}
+
+const SCRIPT_WORKFLOW_SCAFFOLD = `#!/usr/bin/env python3
+"""脚本工作流入口：按技能需要修改参数、步骤和输出格式。"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="技能脚本工作流")
+    parser.add_argument("--input", default="", help="输入内容或输入文件路径")
+    parser.add_argument("--output", default="", help="输出文件路径，留空则打印到标准输出")
+    return parser.parse_args()
+
+
+def run(args: argparse.Namespace) -> dict[str, object]:
+    # TODO: 1. 读取输入；2. 执行技能步骤；3. 校验并写出结果。
+    input_path = Path(args.input) if args.input else None
+    output_path = Path(args.output) if args.output else None
+    return {
+        "ok": True,
+        "input": str(input_path) if input_path else args.input,
+        "output": str(output_path) if output_path else "",
+        "message": "脚本工作流已就位，按 SKILL.md 中的步骤补充处理逻辑。",
+    }
+
+
+def main() -> int:
+    args = parse_args()
+    try:
+        result = run(args)
+    except Exception as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 1
+
+    if args.output:
+        Path(args.output).write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+    else:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+`
+
+export function addAgentSkillScript(skillFile: string): string {
+  readAgentSkill(skillFile)
+  const skillDir = path.dirname(path.resolve(skillFile))
+  const scriptsDir = path.join(skillDir, 'scripts')
+  fs.mkdirSync(scriptsDir, { recursive: true })
+  const script = path.join(scriptsDir, 'main.py')
+  assertInside(skillDir, script)
+  if (!fs.existsSync(script)) {
+    fs.writeFileSync(script, SCRIPT_WORKFLOW_SCAFFOLD, 'utf8')
+  }
+  return script
 }
 
 export async function previewAgentMemory(query: string, projectId?: string | null): Promise<string> {

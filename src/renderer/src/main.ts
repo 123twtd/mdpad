@@ -2,6 +2,7 @@ import { createApp } from 'vue'
 import {
   ElButton,
   ElDialog,
+  ElDrawer,
   ElInput,
   ElInputNumber,
   ElOption,
@@ -22,6 +23,7 @@ const app = createApp(App)
 for (const component of [
   ElButton,
   ElDialog,
+  ElDrawer,
   ElInput,
   ElInputNumber,
   ElOption,

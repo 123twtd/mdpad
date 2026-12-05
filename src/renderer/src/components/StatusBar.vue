@@ -14,8 +14,10 @@ const props = defineProps<{
 
 const tab = activeTab
 
+const isOffice = computed(() => tab.value?.kind === 'office')
+
 const fileTypeInfo = computed(() => {
-  if (!tab.value) return null
+  if (!tab.value || isOffice.value) return null
   const stats = analyzeTextStats(tab.value.content)
   return {
     label: getFileCategoryLabel(tab.value.fileCategory),
@@ -31,6 +33,7 @@ const fileTypeInfo = computed(() => {
 
 const modifiedText = computed(() => {
   if (!tab.value) return ''
+  if (isOffice.value) return '只读预览'
   if (tab.value.isModified) return '未保存'
   if (!tab.value.filePath) return tab.value.content.length > 0 ? '未保存' : '新文件'
   return props.saveHint ?? '已保存'
@@ -41,17 +44,23 @@ const embeddedStats = computed(() => {
   const stats = countEmbeddedImages(tab.value.content)
   return stats.count > 0 ? stats : null
 })
+
+const statusLabel = computed(() => {
+  if (!tab.value) return ''
+  if (isOffice.value) return 'Office 文档'
+  return getFileCategoryLabel(tab.value.fileCategory)
+})
 </script>
 
 <template>
   <footer class="status-bar">
     <div class="status-left">
       <span
-        v-if="tab && fileTypeInfo"
+        v-if="tab && (fileTypeInfo || isOffice)"
         class="status-item status-file-type"
         :title="tab.filePath || '未保存的新文件'"
       >
-        {{ fileTypeInfo.label }}
+        {{ statusLabel }}
       </span>
       <span v-else class="status-item">MdPad · Markdown 工作区</span>
     </div>
@@ -64,6 +73,12 @@ const embeddedStats = computed(() => {
         <AppIcon :name="tab.isModified ? 'dot' : 'check'" :size="11" :filled="tab.isModified" />
         <span>{{ modifiedText }}</span>
       </span>
+      <template v-if="tab && isOffice">
+        <span class="status-divider">|</span>
+        <span class="status-item" title="文件字节大小">{{ formatBytes(tab.fileSize ?? 0) }}</span>
+        <span class="status-divider">|</span>
+        <span class="status-item">在 WPS / Office 中编辑</span>
+      </template>
       <template v-if="tab && fileTypeInfo">
         <span class="status-divider">|</span>
         <span class="status-item" title="文件编码">{{ fileTypeInfo.encoding }}</span>
@@ -99,12 +114,12 @@ const embeddedStats = computed(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 24px;
-  padding: 0 16px;
-  background: var(--md-chrome-bg);
-  border-top: 1px solid var(--md-border);
+  height: 26px;
+  padding: 0 12px;
+  background: transparent;
+  border-top: 1px solid var(--md-line);
   color: var(--el-text-color-secondary);
-  font-size: 10.5px;
+  font-size: var(--md-font-caption);
   user-select: none;
   flex-shrink: 0;
 }
@@ -134,7 +149,7 @@ const embeddedStats = computed(() => {
   display: inline-block;
   width: 1px;
   height: 10px;
-  background: var(--md-border);
+  background: var(--md-line);
   font-size: 0;
   flex-shrink: 0;
 }

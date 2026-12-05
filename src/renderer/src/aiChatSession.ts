@@ -9,7 +9,14 @@ import {
 } from './aiWorkspace'
 import { executeAgentUiAction } from './agentUiBridge'
 import { registerDiffReviews } from './lib/diffReview'
-import type { AgentAttachment, AgentEvent, AgentLog, AgentSkill } from '../../shared/types'
+import type {
+  AgentAttachment,
+  AgentDenialRecord,
+  AgentEvent,
+  AgentLog,
+  AgentSkill,
+  AgentWorkspaceFile
+} from '../../shared/types'
 
 /**
  * 一次 AI 对话的共享状态。
@@ -59,6 +66,8 @@ export interface Activity {
   durationMs?: number
   args?: string
   output?: string
+  /** 内核给出的结构化拒绝：提示条与授权按钮只认这个，不再解析 output 文案 */
+  denial?: AgentDenialRecord
   /** 单步指标：只在本步模型响应事件里出现，用于说明这一步实际送了多少上下文 */
   usage?: ChatTurnUsage
   /** 结构化计划步骤 */
@@ -78,6 +87,25 @@ export interface ChatTurnUsage {
   cacheHitRate?: number
 }
 
+export interface ChatRunSnapshot {
+  /** 本轮开始时的权限档位（L0/L2/L3/L4） */
+  preset?: string
+  model?: string
+  workspace?: string
+  delegate?: boolean
+  /** 演示模式不请求真实模型 */
+  demo?: boolean
+  /** 本轮开始时可用的团队成员 id */
+  team?: string[]
+}
+
+export interface ChatCacheStep {
+  step: number
+  promptTokens: number
+  cachedTokens: number
+  rate: number
+}
+
 export interface ChatTurn {
   id: string
   role: 'user' | 'assistant'
@@ -87,6 +115,10 @@ export interface ChatTurn {
   activity: Activity[]
   /** 用户这一轮的附件；必须随 turn 落盘，刷新/重开对话后仍可点开 */
   attachments?: AgentAttachment[]
+  /** 运行中插入的指令，不占新一轮任务入口 */
+  steered?: boolean
+  /** 回答里提到、且在工作区真实存在的文件；渲染成可点击文件卡 */
+  files?: AgentAttachment[]
   /** 本次运行装配的技能（不是声称“已调用”，只如实展示可用集合） */
   skills?: string[]
   meta?: string
@@ -98,6 +130,19 @@ export interface ChatTurn {
   contextTokens?: number
   contextLimit?: number
   costUsd?: number
+  /** 开工前的条件快照；旧会话没有，运行视图会标注“未记录” */
+  run?: ChatRunSnapshot
+  /** 本轮 Agent 内部路由到的任务模式；只用于诊断，不是用户开关 */
+  taskMode?: string
+  /** 本轮 system / 前缀指纹，用于判断缓存为什么失效 */
+  systemHash?: string
+  prefixHash?: string
+  /** 与上一条运行的指纹对比结论 */
+  cacheBreak?: string
+  /** 每一步模型调用的缓存命中率 */
+  cacheSteps?: ChatCacheStep[]
+  /** 最近一次请求的估算分布（system/tools/conversation/mcp/skills） */
+  contextBreakdown?: Record<string, number>
 }
 
 export interface ApprovalCard {
@@ -105,9 +150,16 @@ export interface ApprovalCard {
   tool: string
   permission: string
   summary: string
+  scope?: string
+  code?: string
+  path?: string
+  command?: string
+  grant?: { kind?: string; path?: string; argv?: string[] } | null
 }
 
 const STORAGE_KEY = 'mdpad.aiChat.v2'
+/** 每个对话最近一次的 system / 前缀指纹，用来解释缓存命中率变化 */
+const lastRunHashes = new Map<string, { system?: string; prefix?: string }>()
 export const MAX_TURNS = 30
 
 export function nowLabel(): string {
@@ -131,6 +183,25 @@ export function asRecord(value: unknown): Record<string, unknown> {
 
 export function textOf(value: unknown): string {
   return typeof value === 'string' ? value : ''
+}
+
+/** 内核 denial → 界面记录；字段不合法时返回 undefined，旧内核仍然走正则回退 */
+export function parseDenial(result: Record<string, unknown>): AgentDenialRecord | undefined {
+  const meta = asRecord(result.meta)
+  const denial = asRecord(meta.denial)
+  const code = textOf(denial.code)
+  if (!code) return undefined
+  const argv = Array.isArray(denial.argv) ? denial.argv.map((item) => String(item)) : undefined
+  return {
+    code,
+    tool: textOf(denial.tool) || textOf(meta.tool),
+    permission: textOf(denial.permission) || textOf(meta.permission),
+    message: textOf(denial.reason) || textOf(result.error) || '权限不足',
+    path: textOf(denial.path) || undefined,
+    argv,
+    command: textOf(denial.command) || argv?.[0] || undefined,
+    at: Date.now()
+  }
 }
 
 export function prettyArgs(value: unknown): string {
@@ -172,7 +243,7 @@ export function introTurn(): ChatTurn {
     id: 'ai-intro',
     role: 'assistant',
     text: '在这个窗口里直接说要做的事：它会在工作区里读写文件、跑命令、查记忆，并把每一步显示在气泡上方。',
-    hint: '左侧栏选项目（挂目录）或主对话；模型与内核在「设置 > AI」里配置。',
+    hint: '左侧栏选项目（挂目录）或主对话；模型、权限与团队在标题栏「AI」工作台里配置。',
     time: nowLabel(),
     status: 'done',
     activity: []
@@ -439,7 +510,10 @@ export async function openConversation(id: string, force = false): Promise<void>
     activeTurnId.value = activeTurnsByConversation.get(id) || ''
     conversationLoading.value = false
     // 正在运行的对话以内存实时流为准，不从磁盘回读覆盖。
-    if (!force || isConversationRunning(id)) return
+    if (!force || isConversationRunning(id)) {
+      void hydrateConversationFiles(id)
+      return
+    }
     // 强制重读期间先摘掉 loaded id，防止用户此刻发送的正文被盘上的旧版本覆盖。
     loadedConversationId.value = ''
   } else {
@@ -466,6 +540,7 @@ export async function openConversation(id: string, force = false): Promise<void>
       // 立刻把补回的内容写回磁盘，避免下一次启动又只剩旧文件。
       persistConversation(id, recovered.turns)
     }
+    void hydrateConversationFiles(id)
   } catch (error) {
     if (token === conversationLoadToken && aiActiveConversationId.value === id) {
       loadedConversationId.value = ''
@@ -506,6 +581,73 @@ function closeRunningTools(turn: ChatTurn | null, status: 'error' | 'stopped'): 
   }
 }
 
+/**
+ * 把回答里提到的真实工作区文件收成文件卡。
+ * 只认工作区清单里存在的文件，避免把 URL 或幻觉路径渲染成可点击入口。
+ */
+type WorkspaceFile = AgentWorkspaceFile
+
+async function loadWorkspaceFiles(conversationId: string): Promise<WorkspaceFile[]> {
+  const projectId = aiConversations.value.find((item) => item.id === conversationId)?.projectId || null
+  return window.mdpad.agent.listWorkspaceFiles(projectId, conversationId)
+}
+
+async function hydrateGeneratedFiles(
+  turn: ChatTurn | null,
+  conversationId: string,
+  force = false,
+  workspaceFiles?: WorkspaceFile[]
+): Promise<boolean> {
+  if (!turn || turn.role !== 'assistant') return false
+  if (!force && turn.files?.length) return false
+  const text = turn.text.trim()
+  if (!text) return false
+  try {
+    const files = workspaceFiles ?? (await loadWorkspaceFiles(conversationId))
+    if (!files.length) return false
+    const written = new Set<string>()
+    for (const item of turn.activity) {
+      if (item.kind !== 'tool' || !['fs_write', 'fs_edit', 'fs_move', 'doc_create', 'xlsx_create', 'pptx_create'].includes(item.toolName || '')) continue
+      const args = item.args || ''
+      for (const file of files) {
+        if (args.includes(file.name)) written.add(file.path)
+      }
+    }
+    const picked = new Map<string, AgentAttachment>()
+    const add = (file: WorkspaceFile): void => {
+      if (picked.size >= 6 || picked.has(file.path)) return
+      picked.set(file.path, { path: file.path, name: file.name, kind: file.kind, size: file.size })
+    }
+    // 工具实际写入的文件优先；其次是正文明确提到的文件。
+    for (const file of files) if (written.has(file.path)) add(file)
+    for (const file of files) if (text.includes(file.name)) add(file)
+    if (!picked.size) return false
+    turn.files = [...picked.values()]
+    return true
+  } catch {
+    /* 工作区读不到时只是没有文件卡，不影响正文 */
+    return false
+  }
+}
+
+async function hydrateConversationFiles(conversationId: string): Promise<void> {
+  const turns = conversationCache.get(conversationId) || messages.value
+  const targets = turns.filter((turn) => turn.role === 'assistant' && turn.text.trim() && !turn.files?.length)
+  if (!targets.length) return
+  try {
+    // 一轮对话只扫一次工作区，避免历史里每条回答都重复读盘。
+    const workspaceFiles = await loadWorkspaceFiles(conversationId)
+    if (!workspaceFiles.length) return
+    let changed = false
+    for (const turn of targets) {
+      if (await hydrateGeneratedFiles(turn, conversationId, false, workspaceFiles)) changed = true
+    }
+    if (changed) persistConversation(conversationId, turns)
+  } catch {
+    /* 同上：历史里的文件卡失败不影响正文 */
+  }
+}
+
 function note(kind: Activity['kind'], text: string, ok?: boolean, conversationId?: string): Activity | null {
   const turn = activeTurn(conversationId)
   if (!turn) return null
@@ -541,6 +683,12 @@ function summarizeToolCall(name: string, rawArgs: unknown): string {
       return target ? `局部编辑 ${target}` : '局部编辑文件'
     case 'fs_write':
       return target ? `写入 ${target}` : '写入文件'
+    case 'doc_create':
+      return target ? `生成 Word ${target}` : '生成 Word 文档'
+    case 'xlsx_create':
+      return target ? `生成 Excel ${target}` : '生成 Excel 工作簿'
+    case 'pptx_create':
+      return target ? `生成 PPT ${target}` : '生成 PowerPoint'
     case 'fs_delete':
       return target ? `删除 ${target}` : '删除文件'
     case 'fs_move':
@@ -626,11 +774,6 @@ function readUsage(raw: unknown): ChatTurnUsage | null {
   return { promptTokens, completionTokens, totalTokens, cachedTokens, cacheHitRate }
 }
 
-function formatTokens(value: number): string {
-  if (!value) return '0'
-  return value >= 1000 ? `${(value / 1000).toFixed(1)}k` : String(value)
-}
-
 export function handleEvent(event: AgentEvent): void {
   const name = event.event
   const convId = textOf(event.conversationId) || loadedConversationId.value || aiActiveConversationId.value || 'default'
@@ -661,6 +804,39 @@ export function handleEvent(event: AgentEvent): void {
       }
       break
     }
+    case 'context_usage': {
+      const turn = activeTurn(convId)
+      if (!turn) break
+      const breakdown = asRecord(event.breakdown)
+      const values: Record<string, number> = {}
+      for (const [key, value] of Object.entries(breakdown)) {
+        const number = Number(value)
+        if (Number.isFinite(number) && number > 0) values[key] = number
+      }
+      if (Object.keys(values).length) turn.contextBreakdown = values
+      const limit = Number(event.limit)
+      if (Number.isFinite(limit) && limit > 0) turn.contextLimit = limit
+      break
+    }
+    case 'run_start': {
+      const turn = activeTurn(convId)
+      if (!turn) break
+      const systemHash = textOf(event.system_hash)
+      const prefixHash = textOf(event.prefix_hash)
+      const previous = lastRunHashes.get(convId)
+      turn.taskMode = textOf(event.task_mode) || undefined
+      turn.systemHash = systemHash || undefined
+      turn.prefixHash = prefixHash || undefined
+      turn.cacheBreak = !previous
+        ? '首次运行，没有上轮指纹可比较'
+        : previous.system && systemHash && previous.system !== systemHash
+          ? 'system prompt 变了（模式/指令/团队配置变化）'
+          : previous.prefix && prefixHash && previous.prefix !== prefixHash
+            ? '前缀变了（工具定义/历史消息/模型变化）'
+            : '指纹未变；低命中更可能是服务商缓存过期或网关未报告缓存'
+      lastRunHashes.set(convId, { system: systemHash, prefix: prefixHash })
+      break
+    }
     case 'model_response': {
       const content = textOf(event.content)
       const reasoning = textOf(event.reasoning)
@@ -677,6 +853,11 @@ export function handleEvent(event: AgentEvent): void {
         }
         if (usage?.promptTokens) {
           turn.contextTokens = usage.promptTokens
+        }
+        if (usage?.promptTokens) {
+          const step = Number(event.step) || (turn.cacheSteps?.length || 0) + 1
+          const rate = Math.max(0, Math.min(100, Math.round((usage.cacheHitRate || 0) * 100)))
+          turn.cacheSteps = [...(turn.cacheSteps || []), { step, promptTokens: usage.promptTokens, cachedTokens: usage.cachedTokens || 0, rate }].slice(-20)
         }
       }
       // 非流式 provider 不会先发 model_delta：有工具调用时把 content 当中间说明
@@ -720,6 +901,7 @@ export function handleEvent(event: AgentEvent): void {
       const turn = activeTurn(convId)
       const result = asRecord(event.result)
       const ok = result.ok !== false
+      const denial = ok ? undefined : parseDenial(result)
       const output = truncateOutput(textOf(result.error) || textOf(result.content) || '（无输出）')
       const tool = toolName(event.call)
       const callId = textOf(asRecord(event.call).id)
@@ -741,6 +923,7 @@ export function handleEvent(event: AgentEvent): void {
         block.status = ok ? 'ok' : 'error'
         block.ok = ok
         block.output = output
+        block.denial = denial
         block.durationMs = block.startedAt ? Date.now() - block.startedAt : undefined
       } else if (turn) {
         turn.activity.push({
@@ -752,6 +935,7 @@ export function handleEvent(event: AgentEvent): void {
           status: ok ? 'ok' : 'error',
           ok,
           output,
+          denial,
           durationMs: undefined
         })
       }
@@ -774,7 +958,12 @@ export function handleEvent(event: AgentEvent): void {
         id: textOf(event.id),
         tool: textOf(event.tool) || '工具',
         permission: textOf(event.permission),
-        summary: textOf(event.summary)
+        summary: textOf(event.summary),
+        scope: textOf(event.scope),
+        code: textOf(event.code),
+        path: textOf(event.path),
+        command: textOf(event.command),
+        grant: (event.grant && typeof event.grant === 'object' ? event.grant : null) as ApprovalCard['grant']
       }
       approvalsByConversation.value = { ...approvalsByConversation.value, [convId]: card }
       note('info', `等待批准 · ${card.tool}`, undefined, convId)
@@ -961,6 +1150,20 @@ export function handleEvent(event: AgentEvent): void {
         turn.meta = `已停止 · ${textOf(event.reason) || '手动取消'}`
         closeRunningTools(turn, 'stopped')
       }
+      setConversationRunning(convId, false)
+      break
+    }
+    case 'error': {
+      const turn = activeTurn(convId)
+      const message = textOf(event.message) || textOf(event.error) || '模型调用失败'
+      if (turn && turn.status === 'running') {
+        turn.status = 'error'
+        turn.meta = message.slice(0, 160)
+        closeRunningTools(turn, 'error')
+      }
+      // provider 报错后内核不一定还能发出 run_end；这里先解除输入锁。
+      setConversationRunning(convId, false)
+      note('warn', message.slice(0, 160), false, convId)
       break
     }
     case 'result': {
@@ -990,6 +1193,10 @@ export function handleEvent(event: AgentEvent): void {
         .filter(Boolean)
         .join(' · ')
       closeRunningTools(turn, 'error')
+      setConversationRunning(convId, false)
+      void hydrateGeneratedFiles(turn, convId).then((changed) => {
+        if (changed) persistForConversation(convId)
+      })
       break
     }
     case 'run_end': {
@@ -1005,7 +1212,12 @@ export function handleEvent(event: AgentEvent): void {
         if (Number.isFinite(duration) && duration > 0) turn.durationS = duration
         const steps = Number(event.steps) || 0
         if (steps) turn.steps = steps
+        void hydrateGeneratedFiles(turn, convId).then((changed) => {
+          if (changed) persistForConversation(convId)
+        })
       }
+      // 只要内核报告本轮结束，就先解锁输入；进程退出事件可能晚到或丢失。
+      setConversationRunning(convId, false)
       break
     }
     default:

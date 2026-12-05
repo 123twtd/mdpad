@@ -21,7 +21,7 @@ import {
   findProgressBlock,
   parseProgressSpec,
   updateProgressFields
-} from '../lib/progressDirective'
+} from '../../../shared/progressDirective'
 
 const props = defineProps<{
   content: string
@@ -47,6 +47,8 @@ let progressClock: ReturnType<typeof setInterval> | null = null
 const PREVIEW_IMMEDIATE_LIMIT = 16000
 const PREVIEW_DEBOUNCE_MS = 200
 const previewContent = ref(props.content)
+/** HTML 预览默认不执行脚本；用户显式打开后才允许沙箱内脚本。 */
+const allowHtmlScripts = ref(false)
 let previewTimer: ReturnType<typeof setTimeout> | null = null
 
 function cancelPreviewTimer(): void {
@@ -76,6 +78,7 @@ watch(
 watch(
   () => props.filePath,
   () => {
+    allowHtmlScripts.value = false
     cancelPreviewTimer()
     previewContent.value = props.content
   }
@@ -702,6 +705,26 @@ function normalizeLatexDelimiters(source: string): string {
   }).join('\n')
 }
 
+/** HTML 文件用 sandbox iframe 真正渲染：脚本禁用，CSS/图片可显示；编辑态仍看源码。 */
+const htmlPreviewDoc = computed(() => {
+  if (props.fileCategory !== 'html') return ''
+  const source = previewContent.value
+  let base = ''
+  if (props.filePath && !/<base\s/i.test(source)) {
+    const normalized = props.filePath.replace(/\\/g, '/')
+    const dir = normalized.slice(0, normalized.lastIndexOf('/') + 1)
+    const url = encodeURI(`file:///${dir}`)
+    base = `<base href="${url}">`
+  }
+  if (/<head[^>]*>/i.test(source)) {
+    return source.replace(/<head([^>]*)>/i, `<head$1>${base}<meta charset="utf-8">`)
+  }
+  if (/<html[^>]*>/i.test(source)) {
+    return source.replace(/<html([^>]*)>/i, `<html$1><head>${base}<meta charset="utf-8"></head>`)
+  }
+  return `<!doctype html><html><head><meta charset="utf-8">${base}</head><body>${source}</body></html>`
+})
+
 const renderedHtml = computed(() => {
   if (props.fileCategory === 'markdown') {
     const tabSize = normalizeTabSize(settings.value.tabSize)
@@ -933,7 +956,12 @@ onUnmounted(() => {
       </div>
       <div class="preview-tools">
         <span v-if="copyNotice" class="preview-copy-notice">{{ copyNotice }}</span>
-        <button class="preview-copy-all" title="复制当前文档的 Markdown 原文" @click="copyAll">
+        <label v-if="fileCategory === 'html'" class="preview-script-toggle" title="允许 HTML 预览执行脚本；关闭时只渲染静态内容和原生 HTML 交互">
+          <input v-model="allowHtmlScripts" type="checkbox" />
+          <AppIcon name="shield" :size="12" :stroke-width="1.7" />
+          <span>执行脚本</span>
+        </label>
+        <button v-else class="preview-copy-all" title="复制当前文档的 Markdown 原文" @click="copyAll">
           <AppIcon name="copy" :size="13" />
           <span>复制全文</span>
         </button>
@@ -963,8 +991,17 @@ onUnmounted(() => {
         <AppIcon name="close" :size="13" />
       </button>
     </div>
-    <div class="preview-scroll">
+    <div class="preview-scroll" :class="{ 'preview-scroll-html': fileCategory === 'html' }">
+      <div v-if="fileCategory === 'html'" class="preview-html-frame">
+        <iframe
+          :srcdoc="htmlPreviewDoc"
+          :sandbox="fileCategory === 'html' && allowHtmlScripts ? 'allow-scripts' : 'allow-same-origin'"
+          title="HTML 预览"
+          referrerpolicy="no-referrer"
+        ></iframe>
+      </div>
       <div
+        v-else
         class="preview-content markdown-body"
         v-html="renderedHtml"
         @click="handleContentClick"
@@ -983,7 +1020,10 @@ onUnmounted(() => {
       <div class="ctx-item" :class="{ disabled: !pctxSelection }" @click="pctxCopySelection">
         <AppIcon name="copy" :size="13" /><span>复制选中文本</span>
       </div>
-      <div class="ctx-item" @click="copyAll(); closePctx()">
+      <div v-if="fileCategory === 'html'" class="ctx-item" @click="allowHtmlScripts = !allowHtmlScripts; closePctx()">
+        <AppIcon name="shield" :size="13" /><span>{{ allowHtmlScripts ? '关闭脚本执行' : '允许脚本执行' }}</span>
+      </div>
+      <div v-else class="ctx-item" @click="copyAll(); closePctx()">
         <AppIcon name="markdown" :size="13" /><span>复制全文 Markdown</span>
       </div>
       <div class="ctx-item" @click="pctxFind">
@@ -1041,11 +1081,11 @@ onUnmounted(() => {
   justify-content: space-between;
   gap: 8px;
   flex: 0 0 auto;
-  height: 38px;
+  height: 36px;
   min-width: 0;
   padding: 0 clamp(10px, 2%, 18px);
-  border-bottom: 1px solid var(--md-border);
-  background: color-mix(in srgb, var(--md-editor-bg) 88%, var(--md-surface));
+  border-bottom: 1px solid var(--md-line);
+  background: transparent;
 }
 
 .preview-caption {
@@ -1056,8 +1096,8 @@ onUnmounted(() => {
   overflow: hidden;
   white-space: nowrap;
   color: var(--el-text-color-secondary);
-  font-size: 11px;
-  letter-spacing: 0.08em;
+  font-size: var(--md-font-meta);
+  letter-spacing: 0;
 }
 
 .preview-dot {
@@ -1077,6 +1117,22 @@ onUnmounted(() => {
   letter-spacing: 0;
 }
 
+.preview-script-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: var(--md-soft-bg);
+  color: var(--el-text-color-secondary);
+  font-size: var(--md-font-caption);
+  cursor: pointer;
+  user-select: none;
+}
+.preview-script-toggle input { margin: 0; }
+.preview-script-toggle:has(input:checked) { border-color: color-mix(in srgb, var(--el-color-warning) 35%, transparent); color: var(--el-color-warning); }
 .preview-tools {
   display: inline-flex;
   align-items: center;
@@ -1095,15 +1151,16 @@ onUnmounted(() => {
   align-items: center;
   gap: 5px;
   flex: 0 0 auto;
-  height: 26px;
+  height: 28px;
   padding: 0 9px;
-  border: 1px solid var(--md-border);
-  border-radius: 5px;
-  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--md-radius-sm);
+  background: var(--md-soft-bg);
   color: var(--el-text-color-secondary);
-  font-size: 11px;
+  font-size: var(--md-font-meta);
   white-space: nowrap;
   cursor: pointer;
+  transition: background 0.14s, color 0.14s;
 }
 
 @container (max-width: 360px) {
@@ -1114,8 +1171,7 @@ onUnmounted(() => {
 }
 
 .preview-copy-all:hover {
-  border-color: var(--el-color-primary-light-5);
-  color: var(--el-color-primary);
+  color: var(--el-text-color-primary);
   background: var(--md-hover);
 }
 
@@ -1127,6 +1183,23 @@ onUnmounted(() => {
   padding: 48px clamp(16px, 5%, 64px) 80px;
 }
 
+.preview-scroll-html {
+  padding: 0;
+  overflow: hidden;
+}
+.preview-html-frame {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  background: #fff;
+}
+.preview-html-frame iframe {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #fff;
+}
 .preview-content {
   max-width: 780px;
   min-width: 0;

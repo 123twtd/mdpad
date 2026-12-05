@@ -1,7 +1,7 @@
 {
   "name": "mdpad",
   "productName": "MdPad",
-  "version": "1.7.0",
+  "version": "1.7.36",
   "description": "MdPad — 结构化本地 Markdown 工作台",
   "author": "123twtd",
   "license": "MIT",
@@ -15,6 +15,10 @@
   },
   "main": "./out/main/index.js",
   "private": true,
+  "overrides": {
+    "katex": "$katex",
+    "source-map-js": "^1.2.2"
+  },
   "scripts": {
     "dev": "electron-vite dev",
     "start": "electron out/main/index.js",
@@ -98,12 +102,6 @@
           "name": "Markdown",
           "description": "Markdown 文件",
           "mimeType": "text/markdown"
-        },
-        {
-          "ext": "txt",
-          "name": "Text",
-          "description": "文本文件",
-          "mimeType": "text/plain"
         }
       ]
     },
@@ -144,14 +142,18 @@
     "@codemirror/state": "^6.5.2",
     "@codemirror/view": "^6.36.5",
     "@vscode/markdown-it-katex": "^1.1.2",
+    "@vue-office/docx": "^1.6.3",
+    "@vue-office/excel": "^1.7.14",
     "adm-zip": "^0.6.1",
     "codemirror": "^6.0.1",
     "element-plus": "^2.14.5",
     "highlight.js": "^11.12.0",
     "iconv-lite": "^0.6.3",
     "katex": "^0.18.11",
-    "markdown-it": "^15.0.1",
+    "markdown-it": "^15.0.3",
+    "pdfjs-dist": "^6.5.438",
     "pinyin-pro": "^3.29.5",
-    "vue": "^3.5.42"
+    "vue": "^3.5.42",
+    "vue-demi": "^0.14.6"
   }
 }

@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import AppIcon from './AppIcon.vue'
 import AiProjectDialog from './AiProjectDialog.vue'
-import { openSettings, sidebarAiOpen, updateSettings, updateFloatingPanel } from '../store'
+import { openAiWorkbench, sidebarAiOpen, updateSettings, updateFloatingPanel } from '../store'
 import { fitContextMenuPosition } from '../utils/contextMenuPosition'
 import { bindContextMenuDismiss } from '../utils/contextMenuDismiss'
 import {
@@ -298,7 +298,7 @@ function openPanelFromMenu(): void {
 
 function openAiSettingsFromMenu(): void {
   closeProjectMenu()
-  openSettings('ai')
+  openAiWorkbench()
 }
 
 function editProjectFromMenu(): void {
@@ -638,7 +638,7 @@ async function deleteConversationFromMenu(): Promise<void> {
             <AppIcon name="settings" :size="13" /><span>项目设置…</span>
           </div>
           <div class="ctx-item" role="menuitem" @click="openAiSettingsFromMenu">
-            <AppIcon name="settings" :size="13" /><span>AI 设置…</span>
+            <AppIcon name="settings" :size="13" /><span>AI 工作台…</span>
           </div>
           <div class="ctx-item" role="menuitem" @click="copyProjectPaths">
             <AppIcon name="copy" :size="13" />
@@ -712,16 +712,15 @@ async function deleteConversationFromMenu(): Promise<void> {
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
-  border-bottom: 1px solid var(--md-border);
+  border-bottom: 1px solid var(--md-line);
   background: var(--md-sidebar-bg);
 }
 .compact-head {
   display: flex;
   align-items: center;
   height: 34px;
-  border-bottom: 1px solid var(--md-border);
-  border-left: 2px solid color-mix(in srgb, var(--el-color-primary) 56%, transparent);
-  background: var(--md-soft-bg);
+  border-bottom: 1px solid var(--md-line);
+  background: transparent;
 }
 .compact-toggle {
   display: flex;
@@ -735,50 +734,49 @@ async function deleteConversationFromMenu(): Promise<void> {
   background: transparent;
   color: var(--el-text-color-secondary);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--md-font-body);
   text-align: left;
   cursor: pointer;
+  transition: background 0.14s, color 0.14s;
 }
 .compact-toggle:hover { color: var(--el-text-color-primary); }
-.compact-icon { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; flex-shrink: 0; }
-.compact-title { flex-shrink: 0; color: var(--el-text-color-regular); font-weight: 500; letter-spacing: 0.015em; }
-.compact-count { display: inline-flex; align-items: center; justify-content: center; min-width: 17px; height: 17px; padding: 0 4px; border: 1px solid color-mix(in srgb, var(--md-border) 70%, transparent); border-radius: 9px; color: var(--el-text-color-secondary); font-size: 9.5px; font-variant-numeric: tabular-nums; }
+.compact-icon { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; flex-shrink: 0; }
+.compact-title { flex-shrink: 0; color: var(--el-text-color-regular); font-weight: 600; letter-spacing: 0; }
+.compact-count { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 5px; border: 1px solid transparent; border-radius: 6px; background: var(--md-soft-bg); color: var(--el-text-color-secondary); font-size: var(--md-font-caption); font-variant-numeric: tabular-nums; }
 .compact-spacer { flex: 1; }
-.compact-action { flex-shrink: 0; color: var(--el-text-color-secondary); font-size: 10.5px; }
+.compact-action { flex-shrink: 0; color: var(--el-text-color-secondary); font-size: var(--md-font-caption); }
 .compact-chevron { flex-shrink: 0; color: var(--el-text-color-placeholder); }
 .ai-side-head { padding-right: 4px; }
 .ai-side-head .compact-toggle { flex: 1; }
 
 /*
- * AI 区标题与分类 / 历史共用同一套平面分区带。
- * 主题会给 .compact-head 加胶囊圆角和浮卡阴影，这里统一压回 34px 的方角标题，
- * 避免侧栏上半部分是圆角大卡、下半部分是直角横条。
+ * AI 区标题与分类 / 历史共用同一套平面分区带：透明底、一条极浅底线，
+ * 不再标题左缘加主题强调线或灰底贴纸。
  */
 .ai-side .compact-head.ai-side-head {
   flex-basis: 34px;
   height: 34px;
   border: 0;
-  border-left: 2px solid color-mix(in srgb, var(--el-color-primary) 56%, transparent);
-  border-bottom: 1px solid var(--md-border);
+  border-bottom: 1px solid var(--md-line);
   border-radius: 0;
-  background: var(--md-soft-bg);
-  box-shadow: inset 0 1px 0 color-mix(in srgb, #ffffff 34%, transparent);
+  background: transparent;
+  box-shadow: none;
 }
 
 .ai-side .compact-toggle { padding: 0 10px; }
 
 .ai-side-add {
-  flex: 0 0 28px;
+  flex: 0 0 var(--md-control-h-sm);
   display: grid;
   place-items: center;
-  height: 28px;
+  height: var(--md-control-h-sm);
   border: 0;
-  border-radius: 5px;
+  border-radius: 6px;
   background: transparent;
   color: var(--el-text-color-secondary);
   cursor: pointer;
 }
-.ai-side-add:hover { background: var(--md-soft-bg); color: var(--el-text-color-primary); }
+.ai-side-add:hover { background: var(--md-hover); color: var(--el-text-color-primary); }
 .ai-side-body {
   flex: 1 1 auto;
   min-height: 0;
@@ -792,39 +790,39 @@ async function deleteConversationFromMenu(): Promise<void> {
   align-items: center;
   gap: 6px;
   width: 100%;
-  height: 26px;
-  margin-bottom: 2px;
-  padding: 0 6px;
+  height: 28px;
+  margin-bottom: 1px;
+  padding: 0 7px;
   border: 0;
-  border-radius: 5px;
+  border-radius: 6px;
   background: transparent;
   color: var(--el-text-color-regular);
   font: inherit;
   text-align: left;
   cursor: pointer;
 }
-.ai-main-row:hover { background: var(--md-soft-bg); }
+.ai-main-row:hover { background: var(--md-hover); }
 .ai-main-row.active { background: color-mix(in srgb, var(--el-color-primary) 9%, transparent); }
 .ai-main-row:focus-visible { outline: 1px solid var(--el-color-primary); outline-offset: -1px; }
 .ai-main-icon { display: grid; place-items: center; color: var(--el-text-color-secondary); }
-.ai-main-name { flex: 1; min-width: 0; overflow: hidden; font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }
-.ai-main-turns { flex: 0 0 auto; font-size: 9px; opacity: 0.65; }
+.ai-main-name { flex: 1; min-width: 0; overflow: hidden; font-size: var(--md-font-meta); text-overflow: ellipsis; white-space: nowrap; }
+.ai-main-turns { flex: 0 0 auto; font-size: var(--md-font-caption); opacity: 0.65; }
 .ai-group-row {
   display: flex;
   align-items: center;
   gap: 5px;
   min-width: 0;
-  height: 26px;
-  padding: 0 4px 0 6px;
-  border-radius: 5px;
+  height: 28px;
+  padding: 0 5px 0 7px;
+  border-radius: 6px;
   color: var(--el-text-color-regular);
   cursor: pointer;
 }
-.ai-group-row:hover { background: var(--md-soft-bg); }
+.ai-group-row:hover { background: var(--md-hover); }
 .ai-group-row.active { background: color-mix(in srgb, var(--el-color-primary) 9%, transparent); }
 .ai-group-icon { display: grid; place-items: center; color: var(--el-text-color-secondary); }
-.ai-group-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; }
-.ai-group-paths { flex: 0 0 auto; color: var(--el-text-color-secondary); font-size: 9.5px; }
+.ai-group-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--md-font-meta); }
+.ai-group-paths { flex: 0 0 auto; color: var(--el-text-color-secondary); font-size: var(--md-font-caption); }
 .ai-group-action {
   flex: 0 0 18px;
   display: grid;

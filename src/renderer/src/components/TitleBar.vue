@@ -33,6 +33,7 @@ const emit = defineEmits<{
   'export-bundle': []
   'export-html': []
   'open-settings': []
+  'open-ai-workbench': []
   'open-shortcuts': []
   'open-guide': []
   'open-feature-guide': []
@@ -94,6 +95,7 @@ function runAction(
     | 'export-bundle'
     | 'export-html'
     | 'open-settings'
+    | 'open-ai-workbench'
     | 'open-shortcuts'
     | 'open-guide'
     | 'open-feature-guide'
@@ -118,6 +120,9 @@ function runAction(
       break
     case 'open-settings':
       emit('open-settings')
+      break
+    case 'open-ai-workbench':
+      emit('open-ai-workbench')
       break
     case 'open-shortcuts':
       emit('open-shortcuts')
@@ -183,7 +188,6 @@ function closeWindow(): void {
       >{{ iconLook.glyph }}</span>
       <span class="brand-copy">
         <strong>MdPad</strong>
-        <span>Markdown 工作区</span>
       </span>
     </div>
 
@@ -214,6 +218,10 @@ function closeWindow(): void {
     <div class="tb-drag tb-spacer" @dblclick="toggleMaximize"></div>
 
     <nav class="tb-menus" aria-label="应用菜单">
+      <button class="tb-menu-trigger tb-ai-button" type="button" title="AI 工作台" @click="runAction('open-ai-workbench')">
+        <AppIcon name="spark" :size="15" />
+        <span>AI</span>
+      </button>
       <button class="tb-menu-trigger tb-settings-button" type="button" title="设置" @click="runAction('open-settings')">
         <AppIcon name="settings" :size="15" />
         <span>设置</span>
@@ -322,9 +330,9 @@ function closeWindow(): void {
   display: flex;
   align-items: center;
   height: 48px;
-  padding-left: 10px;
+  padding-left: 12px;
   background: var(--md-chrome-bg);
-  border-bottom: 1px solid var(--md-border);
+  border-bottom: 1px solid var(--md-line);
   -webkit-app-region: no-drag;
   user-select: none;
   flex-shrink: 0;
@@ -335,48 +343,33 @@ function closeWindow(): void {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: var(--md-control-h);
+  height: var(--md-control-h);
   flex-shrink: 0;
-  border: 1px solid transparent;
-  border-radius: 6px;
+  border: 0;
+  border-radius: var(--md-radius-sm);
   background: transparent;
   color: var(--el-text-color-placeholder);
   cursor: pointer;
-  transition: background 0.14s, color 0.14s, border-color 0.14s;
+  transition: background 0.14s, color 0.14s;
 }
 
 .sidebar-toggle:hover {
   background: var(--md-hover);
-  border-color: var(--md-border);
   color: var(--el-text-color-primary);
 }
 
 .sidebar-toggle.active {
-  background: transparent;
-  border-color: transparent;
+  background: color-mix(in srgb, var(--el-color-primary) 8%, transparent);
   color: var(--el-color-primary);
-}
-
-.sidebar-toggle.active::after {
-  content: '';
-  position: absolute;
-  bottom: 4px;
-  left: 50%;
-  width: 10px;
-  height: 2px;
-  border-radius: 2px;
-  transform: translateX(-50%);
-  background: var(--el-color-primary);
-  opacity: 0.7;
 }
 
 .tb-divider {
   width: 1px;
-  height: 18px;
-  margin: 0 12px 0 7px;
+  height: 16px;
+  margin: 0 10px 0 6px;
   flex-shrink: 0;
-  background: var(--md-border);
+  background: var(--md-line);
 }
 
 .tb-drag { -webkit-app-region: drag; }
@@ -393,9 +386,9 @@ function closeWindow(): void {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 27px;
-  height: 27px;
-  border-radius: 8px;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
   /* 品牌标识独立于界面强调色：底色与字形跟随「设置 → 外观 → 程序图标」 */
   font-weight: 600;
   line-height: 1;
@@ -407,28 +400,21 @@ function closeWindow(): void {
 .brand-copy {
   display: flex;
   align-items: baseline;
-  gap: 8px;
   white-space: nowrap;
 }
 
 .brand-copy strong {
   color: var(--el-text-color-primary);
-  font-size: 14px;
-  font-weight: 700;
+  font-size: 13.5px;
+  font-weight: 650;
   letter-spacing: -0.02em;
-}
-
-.brand-copy span {
-  color: var(--el-text-color-placeholder);
-  font-size: 10px;
-  letter-spacing: 0.02em;
 }
 
 .file-actions {
   display: flex;
   align-items: center;
   gap: 2px;
-  margin-left: 18px;
+  margin-left: 14px;
 }
 
 .file-action,
@@ -437,22 +423,21 @@ function closeWindow(): void {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 30px;
-  border: 1px solid transparent;
-  border-radius: 7px;
+  height: var(--md-control-h);
+  border: 0;
+  border-radius: var(--md-radius-sm);
   background: transparent;
   color: var(--el-text-color-secondary);
-  font-size: 12px;
+  font-size: var(--md-font-meta);
   cursor: pointer;
-  transition: background 0.14s, color 0.14s, border-color 0.14s;
+  transition: background 0.14s, color 0.14s;
 }
 
-.file-action { padding: 0 10px; }
+.file-action { padding: 0 9px; }
 .file-action:hover,
 .more-button:hover,
 .more-button.active {
   background: var(--md-hover);
-  border-color: var(--md-border);
   color: var(--el-text-color-primary);
 }
 
@@ -475,7 +460,7 @@ function closeWindow(): void {
   height: 30px;
   padding: 0 9px;
   border: 1px solid transparent;
-  border-radius: 7px;
+  border-radius: var(--md-radius-sm);
   background: transparent;
   color: var(--el-text-color-secondary);
   font: inherit;
@@ -485,7 +470,7 @@ function closeWindow(): void {
 }
 .tb-menu-trigger:hover,
 .tb-menu:focus-within .tb-menu-trigger {
-  border-color: var(--md-border);
+  border-color: transparent;
   background: var(--md-hover);
   color: var(--el-text-color-primary);
 }
@@ -495,11 +480,11 @@ function closeWindow(): void {
   right: 0;
   z-index: 1000;
   width: 222px;
-  padding: 5px;
-  border: 1px solid var(--md-border);
-  border-radius: 10px;
+  padding: 6px;
+  border: 1px solid var(--md-line);
+  border-radius: 12px;
   background: var(--md-surface);
-  box-shadow: var(--md-shadow);
+  box-shadow: var(--md-pop-shadow);
   opacity: 0;
   visibility: hidden;
   transform: translateY(-3px);
@@ -518,14 +503,14 @@ function closeWindow(): void {
   align-items: center;
   gap: 9px;
   width: 100%;
-  min-height: 32px;
+  min-height: var(--md-control-h);
   padding: 0 9px;
   border: 0;
   border-radius: 6px;
   background: transparent;
   color: var(--el-text-color-regular);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--md-font-body);
   text-align: left;
   cursor: pointer;
 }
@@ -548,7 +533,7 @@ function closeWindow(): void {
   margin-right: 8px;
 }
 
-.more-button { width: 32px; padding: 0; }
+.more-button { width: var(--md-control-h); padding: 0; }
 
 .more-menu {
   position: absolute;
@@ -624,7 +609,6 @@ function closeWindow(): void {
 .win-btn.close:hover { background: #e81123; color: #fff; }
 
 @media (max-width: 900px) {
-  .brand-copy span { display: none; }
   .tb-brand { min-width: 100px; }
   .file-actions { margin-left: 8px; }
   .tb-menu-trigger span { display: none; }

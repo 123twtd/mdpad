@@ -19,7 +19,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   sidebarHistoryOpen: true,
   sidebarCategoryOpen: true,
   sidebarAiOpen: true,
-  sidebarModuleOrder: 'category-history',
+  aiCapPanelMode: 'app-drawer',
+  sidebarModuleOrder: 'ai-category-history',
+  sidebarModuleWeights: { ai: 270, category: 360, history: 230 },
+  tabLayout: 'classic',
+  workspaceSurface: 'flat',
   windowBounds: { width: 1280, height: 800 },
   maximized: false,
   maxHistoryItems: 200,
@@ -68,10 +72,15 @@ export const SIDEBAR_MIN_WIDTH = 240
 export const SIDEBAR_MAX_WIDTH = 420
 
 /** 悬浮组件尺寸边界；渲染层拖拽与主进程设置归一化共用 */
-export const FLOATING_PANEL_MIN_WIDTH = 280
+export const FLOATING_PANEL_MIN_WIDTH = 360
 export const FLOATING_PANEL_MAX_WIDTH = 640
 export const FLOATING_PANEL_MIN_HEIGHT = 220
 export const FLOATING_PANEL_MAX_HEIGHT = 720
+
+/** 停靠态单独一套边界：三栏时保底可读，关掉侧栏后可让 AI 成为主栏 */
+export const DOCK_PANEL_MIN_WIDTH = 460
+export const DOCK_PANEL_MAX_WIDTH = 1200
+export const DOCK_EDITOR_MIN_WIDTH = 420
 
 export function clampSidebarWidth(width: number): number {
   if (!Number.isFinite(width)) return DEFAULT_SETTINGS.sidebarWidth

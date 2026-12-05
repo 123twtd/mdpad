@@ -23,6 +23,7 @@ import TypeBadge from './TypeBadge.vue'
 import AppIcon from './AppIcon.vue'
 import { detectFileCategory } from '../utils/fileCategory'
 import { fileNameOf, normalizePathKey } from '../../../shared/pathUtils'
+import { isOfficeFile } from '../lib/officePreview'
 import { matchSearchText } from '../../../shared/searchMatch'
 import { fitContextMenuPosition } from '../utils/contextMenuPosition'
 import { bindContextMenuDismiss } from '../utils/contextMenuDismiss'
@@ -582,7 +583,7 @@ async function openFile(filePath: string): Promise<void> {
   // 不在这里直接按旧路径判“已失效”：文件可能只是被外部移动，
   // 交给 openFileInTab 先按文件身份 / 历史大小尝试重定位，再打开新路径。
   const tab = await openFileInTab(filePath)
-  if (!tab) ElMessage.error('打开文件失败，文件可能已被移动或删除')
+  if (!tab && !isOfficeFile(filePath)) ElMessage.error('打开文件失败，文件可能已被移动或删除')
 }
 
 async function removeFile(node: CategoryNode, filePath: string): Promise<void> {
@@ -1311,10 +1312,11 @@ function ctxRemove(): void {
     </div>
 
     <div v-if="visibleRows.length === 0 && uncategorizedEntries.length === 0" class="category-empty">
-      <AppIcon :name="searchText ? 'search' : 'tag'" :size="28" :stroke-width="1.3" />
-      <p>{{ searchText ? '没有匹配的分类或文件' : '暂无分类' }}</p>
-      <p class="empty-hint">分类只保存文件路径引用，不会移动或修改您的文件</p>
-      <button v-if="!searchText" class="empty-btn" @click="addRootCategory">
+      <span class="category-empty-copy">
+        <AppIcon :name="searchText ? 'search' : 'tag'" :size="15" :stroke-width="1.4" />
+        <span>{{ searchText ? '没有匹配的分类或文件' : '暂无分类' }}</span>
+      </span>
+      <button v-if="!searchText" class="empty-btn" type="button" @click="addRootCategory">
         <AppIcon name="folder-plus" :size="13" />
         <span>创建第一个分类</span>
       </button>
@@ -1454,18 +1456,20 @@ function ctxRemove(): void {
 .search-box {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   min-width: 0;
-  height: 28px;
-  padding: 0 8px;
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 5px;
-  background: var(--el-fill-color-blank);
-  transition: border-color 0.15s;
+  height: var(--md-control-h);
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: var(--md-radius-sm);
+  background: var(--md-soft-bg);
+  transition: border-color 0.15s, box-shadow 0.15s, background 0.15s;
 }
 
 .search-box:focus-within {
-  border-color: var(--el-color-primary);
+  border-color: color-mix(in srgb, var(--el-color-primary) 45%, transparent);
+  background: var(--md-surface);
+  box-shadow: var(--md-focus-ring);
 }
 
 .search-icon {
@@ -1515,21 +1519,22 @@ function ctxRemove(): void {
   gap: 4px;
   width: auto;
   height: 24px;
-  padding: 0 5px;
+  padding: 0 6px;
   border: none;
   background: transparent;
-  border-radius: 4px;
+  border-radius: 6px;
   cursor: pointer;
   color: var(--el-text-color-secondary);
   flex-shrink: 0;
-  font-size: 11.5px;
+  font-size: var(--md-font-meta);
   line-height: 1;
   white-space: nowrap;
+  transition: background 0.14s, color 0.14s;
 }
 
 .toolbar-btn:hover {
-  background: var(--el-fill-color);
-  color: var(--el-color-primary);
+  background: var(--md-hover);
+  color: var(--el-text-color-primary);
 }
 
 .toolbar-btn.disabled {
@@ -1557,11 +1562,12 @@ function ctxRemove(): void {
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
+  height: 24px;
   border: 0;
   background: transparent;
-  padding: 3px 5px;
-  border-radius: 4px;
-  font-size: 10.5px;
+  padding: 0 6px;
+  border-radius: 6px;
+  font-size: var(--md-font-caption);
   cursor: pointer;
   transition: color 0.15s, background 0.15s;
 }
@@ -1594,8 +1600,8 @@ function ctxRemove(): void {
   gap: 8px;
   min-height: 34px;
   padding: 0 10px;
-  border-bottom: 1px solid var(--md-border);
-  background: var(--md-soft-bg);
+  border-bottom: 1px solid var(--md-line);
+  background: transparent;
   color: var(--el-text-color-secondary);
 }
 
@@ -1608,16 +1614,15 @@ function ctxRemove(): void {
   min-height: 34px;
   padding: 0 10px;
   border: 0;
-  border-top: 1px solid var(--md-border);
-  border-bottom: 1px solid var(--md-border);
-  border-left: 2px solid color-mix(in srgb, var(--el-color-primary) 56%, transparent);
+  border-top: 1px solid var(--md-line);
+  border-bottom: 1px solid var(--md-line);
   border-radius: 0;
-  background: var(--md-soft-bg);
-  box-shadow: inset 0 1px 0 color-mix(in srgb, #ffffff 34%, transparent);
+  background: transparent;
+  box-shadow: none;
 }
 
 .uncategorized-section .section-heading.uncategorized-head:hover {
-  background: color-mix(in srgb, var(--el-color-primary) 5%, var(--md-soft-bg));
+  background: var(--md-hover);
 }
 
 .categorized-section .section-heading {
@@ -1634,11 +1639,10 @@ function ctxRemove(): void {
   margin: 0;
   padding: 0 8px 0 10px;
   border: 0;
-  border-left: 2px solid color-mix(in srgb, var(--el-color-primary) 56%, transparent);
-  border-bottom: 1px solid var(--md-border);
+  border-bottom: 1px solid var(--md-line);
   border-radius: 0;
-  background: var(--md-soft-bg);
-  box-shadow: inset 0 1px 0 color-mix(in srgb, #ffffff 34%, transparent);
+  background: transparent;
+  box-shadow: none;
 }
 
 .category-tree > .section-heading.categorized-head.root-drop-active {
@@ -1698,7 +1702,7 @@ function ctxRemove(): void {
   min-width: 20px;
   padding: 0 5px;
   border: 1px solid color-mix(in srgb, var(--md-border) 70%, transparent);
-  border-radius: 9px;
+  border-radius: 8px;
   background: transparent;
   color: var(--el-text-color-secondary);
   font-size: 10px;
@@ -2134,37 +2138,45 @@ function ctxRemove(): void {
 }
 
 .category-empty {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
-  padding: 36px 16px;
+  justify-content: center;
+  gap: 4px;
+  padding: 6px 12px;
   color: var(--el-text-color-placeholder);
-  font-size: 13px;
+  font-size: 12.5px;
   text-align: center;
 }
 
-.empty-hint {
-  font-size: 11px;
-  line-height: 1.5;
+.category-empty-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 18px;
 }
 
 .empty-btn {
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  margin-top: 6px;
-  padding: 5px 12px;
-  font-size: 12px;
-  color: var(--el-color-primary);
-  background: transparent;
-  border: 1px solid var(--el-color-primary);
-  border-radius: 4px;
+  height: var(--md-control-h);
+  margin-top: 0;
+  padding: 0 12px;
+  font-size: var(--md-font-meta);
+  color: var(--md-action-fg);
+  background: var(--md-action-bg);
+  border: 1px solid transparent;
+  border-radius: var(--md-radius-sm);
   cursor: pointer;
 }
 
 .empty-btn:hover {
-  background: var(--el-color-primary-light-9);
+  background: var(--md-action-hover);
 }
 
 .current-file-hint {
@@ -2190,16 +2202,17 @@ function ctxRemove(): void {
 
 .hint-action {
   flex-shrink: 0;
-  padding: 2px 6px;
-  border: 1px solid var(--el-color-primary-light-5);
-  border-radius: 4px;
-  background: var(--el-bg-color);
+  height: 22px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--md-soft-bg);
   color: var(--el-color-primary);
-  font-size: 11px;
+  font-size: var(--md-font-caption);
   cursor: pointer;
 }
 
 .hint-action:hover {
-  background: var(--el-color-primary-light-9);
+  background: var(--md-hover);
 }
 </style>
