@@ -420,8 +420,21 @@ async function handleWindowCloseRequest(): Promise<void> {
 
 async function finishClose(): Promise<void> {
   closing = true
-  await persistSession()
-  await window.mdpad.window.forceClose()
+  // 关闭不能无限等：持久化失败或 IPC 卡住时也必须让窗口退出，避免“点了关闭但应用不动”。
+  try {
+    await Promise.race([
+      persistSession(),
+      new Promise<void>((resolve) => setTimeout(resolve, 2000))
+    ])
+  } catch (error) {
+    console.error('关闭前保存会话失败:', error)
+  } finally {
+    try {
+      await window.mdpad.window.forceClose()
+    } catch (error) {
+      console.error('强制关闭窗口失败:', error)
+    }
+  }
 }
 
 /* ---------- 外部文件变更检测 ---------- */
@@ -836,7 +849,9 @@ async function handleCreateProjectFromCategory(payload: {
       `已从分类创建项目「${project.name}」，索引 ${project.fileIndex?.length ?? 0} 个文件`
     )
   } catch (error) {
-    ElMessage.error(`创建项目失败：${(error as Error).message}`)
+    const message = (error as Error).message
+    if (message.includes('该分类已经创建过项目')) ElMessage.warning(message)
+    else ElMessage.error(`创建项目失败：${message}`)
   }
 }
 

@@ -9,6 +9,10 @@ import { settings, updateSettings } from '../store'
 import type {
   AgentCapabilitySnapshot,
   AgentConfig,
+  AgentMemoryCatalog,
+  AgentMemoryEntry,
+  AgentMemoryEntryPatch,
+  AgentMemoryInjectionPreview,
   AgentMemoryItem,
   AgentMcpServer,
   AgentModelProfile,
@@ -56,7 +60,6 @@ const modelSection = ref<ModelSection>('providers')
 const form = reactive<AgentConfig>(JSON.parse(JSON.stringify(props.config)) as AgentConfig)
 if (!Array.isArray(form.teamMembers)) form.teamMembers = []
 if (!Array.isArray(form.hiddenModels)) form.hiddenModels = []
-if (!form.engine) form.engine = 'kernel'
 type RuntimeSection = 'kernel' | 'permissions' | 'loop' | 'team' | 'web' | 'behavior'
 const runtimeSection = ref<RuntimeSection>('kernel')
 watch(tab, (value) => {
@@ -72,29 +75,6 @@ function recommendedContextBudget(): number {
 
 function applyRecommendedContextBudget(): void {
   form.maxContextTokens = recommendedContextBudget()
-}
-
-const PI_TOOL_OPTIONS: Array<{ id: string; label: string }> = [
-  { id: 'read', label: '读取' },
-  { id: 'write', label: '写入' },
-  { id: 'edit', label: '编辑' },
-  { id: 'bash', label: '命令' },
-  { id: 'grep', label: '搜索' },
-  { id: 'find', label: '查找' },
-  { id: 'ls', label: '列目录' }
-]
-
-function piToolEnabled(name: string): boolean {
-  const list = form.piTools?.length ? form.piTools : PI_TOOL_OPTIONS.map((item) => item.id)
-  return list.includes(name)
-}
-
-function togglePiTool(name: string): void {
-  const current = form.piTools?.length ? [...form.piTools] : PI_TOOL_OPTIONS.map((item) => item.id)
-  const index = current.indexOf(name)
-  if (index >= 0) current.splice(index, 1)
-  else current.push(name)
-  form.piTools = current
 }
 
 const runtimeSections: Array<{ id: RuntimeSection; label: string }> = [
@@ -114,6 +94,35 @@ const toolSearch = ref<string>('')
 const memories = ref<AgentMemoryItem[]>([])
 const selectedMemory = ref('')
 const memoryDraft = ref('')
+const memoryCatalog = ref<{ global: AgentMemoryCatalog; project: AgentMemoryCatalog | null } | null>(null)
+const memoryCatalogScope = ref<'global' | 'project'>('global')
+const memoryCategoryFilter = ref('')
+const memoryMigrating = ref(false)
+const memoryEntryEditingId = ref('')
+const memoryEntryBusyId = ref('')
+const memoryEntryDraft = reactive<{
+  title: string
+  body: string
+  category: string
+  importance: 'high' | 'normal' | 'low'
+  tags: string
+}>({
+  title: '',
+  body: '',
+  category: '',
+  importance: 'normal',
+  tags: ''
+})
+const memorySourceEntry = ref<{ id: string; text: string } | null>(null)
+const memorySourceLoading = ref(false)
+const memoryInjection = ref<{
+  global?: AgentMemoryInjectionPreview
+  project?: AgentMemoryInjectionPreview
+} | null>(null)
+const memoryInjectionOpen = ref(false)
+const memoryInjectionLoading = ref(false)
+const memoryInjectionError = ref('')
+const memoryInjectionScopes = ['global', 'project'] as const
 const globalProfile = ref('')
 const projectProfiles = ref<Array<{ id: string; name: string; content: string }>>([])
 const expandedProjectProfileId = ref<string>('')
@@ -503,7 +512,10 @@ function addTeamMember(selectNew = true, runner: 'builtin' | 'cli' = 'builtin'):
     name: runner === 'cli' ? `CLI 工人 ${idx}` : `专员 ${idx}`,
     description: runner === 'cli' ? '外部命令按任务载入，产出回传主控。' : '负责特定子任务（如资料调研、文档审校、格式整理）',
     systemPrompt: '你是团队中的专业子代理，请专注完成交代的任务并给出清晰结构化的结论。',
-    tools: ['fs_list', 'fs_read', 'fs_search'],
+    tools: [],
+    specialTools: [],
+    baseTools: ['*'],
+    mainAgentEligible: true,
     maxSteps: 8,
     enabled: true,
     role: '',
@@ -607,7 +619,7 @@ function toggleMemberSkill(index: number, name: string): void {
 function memberPermSummary(member: AgentTeamMember): string {
   const preset = capability.value?.presetLabel || '工作区读写'
   const toolCount = member.tools?.length || 0
-  return `继承父级授权池（${preset}）；工具收窄为 ${toolCount} 个，子代理不能放大范围。`
+  return `继承父级授权池（${preset}）；基础工具自动可用，特殊工具追加 ${toolCount} 个，实际调用仍受运行与权限约束。`
 }
 
 const BUILTIN_TEAM_ROLES = [
@@ -671,6 +683,7 @@ const TEAM_TOOL_LABELS: Record<string, string> = {
   shell_run: '执行命令',
   memory_read: '读记忆',
   ui_list_tabs: '列标签页',
+  ui_scroll_tabs: '滚动标签页',
   ui_open_file: '打开文件'
 }
 
@@ -763,7 +776,10 @@ function duplicateBuiltinRole(roleId: string): void {
     name: `${role.name}（自定义）`,
     description: role.description,
     systemPrompt: `专注承担「${role.description}」职责，输出可直接引用的结构化中文结论。`,
-    tools: [...role.tools],
+    tools: [],
+    specialTools: [],
+    baseTools: ['*'],
+    mainAgentEligible: true,
     maxSteps: 8,
     enabled: true,
     role: role.description.slice(0, 40),
@@ -775,10 +791,17 @@ function duplicateBuiltinRole(roleId: string): void {
   void editTeamMember(teamMembers.length - 1)
 }
 
+function setMemberRunner(member: AgentTeamMember, runner: 'builtin' | 'cli'): void {
+  member.runner = runner
+  // 通用 cli-main 已接通：CLI 专家默认具备主代理资格，用户仍可在详情里关掉。
+  member.mainAgentEligible = true
+}
+
 function applyCliPreset(index: number, preset: 'codex' | 'deepseek' | 'claude' | 'qoder' | 'pi'): void {
   const member = form.teamMembers?.[index]
   if (!member) return
   member.runner = 'cli'
+  member.mainAgentEligible = true
   if (preset === 'codex') {
     member.cliCommand = 'codex'
     member.cliArgs = 'exec {task}'
@@ -809,9 +832,9 @@ function applyCliPreset(index: number, preset: 'codex' | 'deepseek' | 'claude' |
     member.cliCommand = 'pi'
     member.cliArgs = '--print {task}'
     if (/^agent-\d+$/.test(member.id)) member.id = 'pi-worker'
-    if (/^专员 \d+$/.test(member.name)) member.name = 'Pi worker'
+    if (/^专员 \d+$/.test(member.name)) member.name = 'Pi 专家'
     if (!member.description || member.description.includes('负责特定子任务')) {
-      member.description = '调用本机 Pi CLI 作为代码工人：接收自包含 brief，返回补丁/测试/摘要'
+      member.description = '可选外部 Pi CLI 专家：既可由 cli-main 当主代理，也可作为子代理接收自包含 brief'
     }
   }
 }
@@ -827,6 +850,25 @@ const memoryEmptyText = computed(() => {
 const filteredMemories = computed(() => {
   if (memoryScopeFilter.value === 'all') return memories.value
   return memories.value.filter((item) => (item.scope || 'global') === memoryScopeFilter.value)
+})
+
+const currentMemoryCatalog = computed<AgentMemoryCatalog | null>(() => {
+  if (!memoryCatalog.value) return null
+  if (memoryCatalogScope.value === 'project') return memoryCatalog.value.project
+  return memoryCatalog.value.global
+})
+const memoryCatalogEntries = computed<AgentMemoryEntry[]>(() => {
+  const catalog = currentMemoryCatalog.value
+  if (!catalog) return []
+  if (!memoryCategoryFilter.value) return catalog.entries
+  return catalog.entries.filter((entry) => entry.category === memoryCategoryFilter.value)
+})
+const memoryCatalogHint = computed(() => {
+  const catalog = currentMemoryCatalog.value
+  if (!catalog) return '正在读取记忆目录…'
+  if (!catalog.total) return '还没有记忆条目；可以先迁移旧画像，或在对话中让 AI 记住一条稳定事实。'
+  if (!catalog.migrated) return `当前展示的是旧画像解析出的 ${catalog.total} 条虚拟条目，尚未落成 entries/*.md。`
+  return `${catalog.categories.length} 个分类 · ${catalog.total} 条稳定条目 · 最近更新 ${catalog.updated || '未知'}`
 })
 
 const filteredProfiles = computed(() => {  const keyword = providerQuery.value.trim().toLowerCase()
@@ -1186,13 +1228,23 @@ function openTeamTab(): void {
 
 async function loadMemory(): Promise<void> {
   try {
-    const [list, gProf, projects] = await Promise.all([
+    const firstLoad = memoryCatalog.value === null
+    const [list, gProf, projects, catalog] = await Promise.all([
       window.mdpad.agent.listMemory(props.projectId ?? null),
       window.mdpad.agent.readMemoryProfile('global', null),
-      window.mdpad.agent.listProjects()
+      window.mdpad.agent.listProjects(),
+      window.mdpad.agent.memoryCatalog(props.projectId ?? null).catch(() => null)
     ])
     memories.value = list
     globalProfile.value = gProf
+    if (catalog) {
+      memoryCatalog.value = catalog
+      if (!catalog.project) memoryCatalogScope.value = 'global'
+      else if (firstLoad) memoryCatalogScope.value = 'project'
+      if (memoryCategoryFilter.value && !currentMemoryCatalog.value?.categories.some((item) => item.name === memoryCategoryFilter.value)) {
+        memoryCategoryFilter.value = ''
+      }
+    }
     const loadedProfiles = await Promise.all(
       projects.map(async (p) => ({
         id: p.id,
@@ -1202,8 +1254,172 @@ async function loadMemory(): Promise<void> {
     )
     projectProfiles.value = loadedProfiles
     if (!selectedMemory.value && memories.value[0]) selectMemory(memories.value[0].path)
+    if (memoryInjectionOpen.value) await loadMemoryInjection()
   } catch (error) {
     status.value = friendlyError(error)
+  }
+}
+
+async function migrateMemoryToEntries(): Promise<void> {
+  if (memoryMigrating.value) return
+  memoryMigrating.value = true
+  try {
+    const scope = memoryCatalogScope.value
+    const res = await window.mdpad.agent.migrateMemory(scope, props.projectId ?? null)
+    status.value = res.message
+    await loadMemory()
+  } catch (error) {
+    status.value = friendlyError(error)
+  } finally {
+    memoryMigrating.value = false
+  }
+}
+
+function beginMemoryEdit(entry: AgentMemoryEntry): void {
+  memoryEntryEditingId.value = entry.id
+  memorySourceEntry.value = null
+  memoryEntryDraft.title = entry.title
+  memoryEntryDraft.body = entry.body
+  memoryEntryDraft.category = entry.category
+  memoryEntryDraft.importance =
+    entry.importance === 'high' || entry.importance === 'low' ? entry.importance : 'normal'
+  memoryEntryDraft.tags = (entry.tags || []).join('、')
+}
+
+function cancelMemoryEdit(): void {
+  memoryEntryEditingId.value = ''
+}
+
+async function saveMemoryEdit(entry: AgentMemoryEntry): Promise<void> {
+  if (memoryEntryBusyId.value) return
+  memoryEntryBusyId.value = entry.id
+  try {
+    const tags = memoryEntryDraft.tags
+      .split(/[,，、]/)
+      .map((item) => item.trim())
+      .filter(Boolean)
+    const patch: AgentMemoryEntryPatch = {
+      title: memoryEntryDraft.title.trim(),
+      body: memoryEntryDraft.body.trim(),
+      category: memoryEntryDraft.category,
+      importance: memoryEntryDraft.importance,
+      tags
+    }
+    const res = await window.mdpad.agent.updateMemoryEntry(
+      memoryCatalogScope.value,
+      entry.id,
+      patch,
+      props.projectId ?? null
+    )
+    status.value = res.message
+    memoryEntryEditingId.value = ''
+    await loadMemory()
+  } catch (error) {
+    status.value = friendlyError(error)
+  } finally {
+    memoryEntryBusyId.value = ''
+  }
+}
+
+async function toggleMemoryArchive(entry: AgentMemoryEntry): Promise<void> {
+  if (memoryEntryBusyId.value) return
+  memoryEntryBusyId.value = entry.id
+  try {
+    const archived = entry.status !== 'archived'
+    const res = await window.mdpad.agent.archiveMemoryEntry(
+      memoryCatalogScope.value,
+      entry.id,
+      archived,
+      props.projectId ?? null
+    )
+    status.value = res.message
+    await loadMemory()
+  } catch (error) {
+    status.value = friendlyError(error)
+  } finally {
+    memoryEntryBusyId.value = ''
+  }
+}
+
+async function deleteMemoryEntry(entry: AgentMemoryEntry): Promise<void> {
+  if (memoryEntryBusyId.value) return
+  if (!window.confirm(`永久删除记忆条目「${entry.title}」？\n\n删除不可恢复；如果只是不想再注入，请用“归档”。`)) return
+  memoryEntryBusyId.value = entry.id
+  try {
+    const res = await window.mdpad.agent.deleteMemoryEntry(
+      memoryCatalogScope.value,
+      entry.id,
+      props.projectId ?? null
+    )
+    status.value = res.message
+    if (memoryEntryEditingId.value === entry.id) memoryEntryEditingId.value = ''
+    await loadMemory()
+  } catch (error) {
+    status.value = friendlyError(error)
+  } finally {
+    memoryEntryBusyId.value = ''
+  }
+}
+
+async function rebuildMemoryProfile(): Promise<void> {
+  if (memoryEntryBusyId.value === '__profile__') return
+  memoryEntryBusyId.value = '__profile__'
+  try {
+    const res = await window.mdpad.agent.rebuildMemoryProfile(
+      memoryCatalogScope.value,
+      props.projectId ?? null
+    )
+    status.value = res.message
+    await loadMemory()
+  } catch (error) {
+    status.value = friendlyError(error)
+  } finally {
+    memoryEntryBusyId.value = ''
+  }
+}
+
+async function viewMemorySource(entry: AgentMemoryEntry): Promise<void> {
+  if (memorySourceEntry.value?.id === entry.id) {
+    memorySourceEntry.value = null
+    return
+  }
+  memorySourceLoading.value = true
+  try {
+    const text = await window.mdpad.agent.readMemoryEntry(
+      memoryCatalogScope.value,
+      entry.id,
+      props.projectId ?? null
+    )
+    memorySourceEntry.value = { id: entry.id, text }
+  } catch (error) {
+    status.value = friendlyError(error)
+  } finally {
+    memorySourceLoading.value = false
+  }
+}
+
+async function toggleMemoryInjection(): Promise<void> {
+  if (memoryInjectionOpen.value) {
+    memoryInjectionOpen.value = false
+    return
+  }
+  memoryInjectionOpen.value = true
+  if (memoryInjection.value || memoryInjectionLoading.value) return
+  await loadMemoryInjection()
+}
+
+async function loadMemoryInjection(): Promise<void> {
+  if (memoryInjectionLoading.value) return
+  memoryInjectionLoading.value = true
+  memoryInjectionError.value = ''
+  try {
+    memoryInjection.value = await window.mdpad.agent.memoryInjection('', props.projectId ?? null)
+  } catch (error) {
+    const message = friendlyError(error)
+    memoryInjectionError.value = message
+    status.value = message
+  } finally {
+    memoryInjectionLoading.value = false
   }
 }
 
@@ -1232,6 +1448,7 @@ async function distillProfile(scope: 'global' | 'project', targetProjectId?: str
     const pid = scope === 'project' ? (targetProjectId || props.projectId || null) : null
     const res = await window.mdpad.agent.distillMemories(scope, pid)
     status.value = res.message
+    if (res.ok) await loadMemory()
     if (res.ok && typeof res.content === 'string') {
       if (scope === 'global') {
         globalProfile.value = res.content
@@ -3147,6 +3364,156 @@ watch(
             <button type="button" @click="loadMemory">刷新记忆</button>
           </div>
 
+          <div class="ags-card memory-catalog-card">
+            <div class="memory-catalog-head">
+              <div>
+                <strong>记忆条目</strong>
+                <p class="ags-help">目录、分类与稳定 ID。可编辑、归档或删除条目；AI 需要细节时会用 memory_read 按 ID 取全文。</p>
+              </div>
+              <div class="memory-catalog-head-actions">
+                <div class="memory-scope-tabs" role="tablist" aria-label="记忆条目范围">
+                  <button
+                    type="button"
+                    :class="{ active: memoryCatalogScope === 'global' }"
+                    @click="memoryCatalogScope = 'global'; memoryCategoryFilter = ''; memoryEntryEditingId = ''; memorySourceEntry = null"
+                  >
+                    全局 {{ memoryCatalog?.global.total || 0 }}
+                  </button>
+                  <button
+                    v-if="memoryCatalog?.project"
+                    type="button"
+                    :class="{ active: memoryCatalogScope === 'project' }"
+                    @click="memoryCatalogScope = 'project'; memoryCategoryFilter = ''; memoryEntryEditingId = ''; memorySourceEntry = null"
+                  >
+                    项目 {{ memoryCatalog.project.total }}
+                  </button>
+                </div>
+                <button type="button" @click="toggleMemoryInjection">
+                  {{ memoryInjectionOpen ? '收起注入' : '查看注入' }}
+                </button>
+                <button type="button" :disabled="memoryEntryBusyId === '__profile__'" @click="rebuildMemoryProfile">
+                  重建画像
+                </button>
+                <button type="button" @click="loadMemory">刷新目录</button>
+              </div>
+            </div>
+
+            <div v-if="currentMemoryCatalog" class="memory-catalog-body">
+              <div class="memory-catalog-summary">
+                <span>{{ memoryCatalogHint }}</span>
+                <button
+                  v-if="!currentMemoryCatalog.migrated && currentMemoryCatalog.total > 0"
+                  type="button"
+                  class="primary"
+                  :disabled="memoryMigrating"
+                  @click="migrateMemoryToEntries"
+                >
+                  {{ memoryMigrating ? '迁移中…' : '迁移为条目' }}
+                </button>
+              </div>
+
+              <div v-if="currentMemoryCatalog.categories.length" class="memory-category-row">
+                <button
+                  type="button"
+                  class="memory-category-chip"
+                  :class="{ active: !memoryCategoryFilter }"
+                  @click="memoryCategoryFilter = ''"
+                >
+                  全部 <em>{{ currentMemoryCatalog.total }}</em>
+                </button>
+                <button
+                  v-for="category in currentMemoryCatalog.categories"
+                  :key="category.name"
+                  type="button"
+                  class="memory-category-chip"
+                  :class="{ active: memoryCategoryFilter === category.name }"
+                  @click="memoryCategoryFilter = memoryCategoryFilter === category.name ? '' : category.name"
+                >
+                  {{ category.name }} <em>{{ category.count }}</em>
+                </button>
+              </div>
+
+              <div v-if="memoryCatalogEntries.length" class="memory-entry-list">
+                <details v-for="entry in memoryCatalogEntries" :key="entry.id" class="memory-entry">
+                  <summary>
+                    <span class="memory-entry-id">{{ entry.id }}</span>
+                    <span class="memory-entry-title">{{ entry.title }}</span>
+                    <span class="memory-entry-meta">{{ entry.category }} · {{ entry.updated }}</span>
+                    <span v-if="entry.status === 'archived'" class="memory-archived-chip">已归档</span>
+                    <span v-if="entry.legacy" class="memory-legacy-chip">legacy</span>
+                  </summary>
+                  <div class="memory-entry-body">
+                    <div v-if="memoryEntryEditingId === entry.id" class="memory-entry-editor">
+                      <label>标题<input v-model="memoryEntryDraft.title" type="text" maxlength="60" /></label>
+                      <div class="memory-editor-row">
+                        <label>分类
+                          <select v-model="memoryEntryDraft.category">
+                            <option v-for="category in currentMemoryCatalog?.categories || []" :key="category.name" :value="category.name">
+                              {{ category.name }}
+                            </option>
+                          </select>
+                        </label>
+                        <label>重要度
+                          <select v-model="memoryEntryDraft.importance">
+                            <option value="high">high</option>
+                            <option value="normal">normal</option>
+                            <option value="low">low</option>
+                          </select>
+                        </label>
+                      </div>
+                      <label>正文<textarea v-model="memoryEntryDraft.body" rows="5" maxlength="2000" /></label>
+                      <label>标签<input v-model="memoryEntryDraft.tags" type="text" placeholder="用、分隔，可留空" /></label>
+                      <div class="memory-editor-actions">
+                        <button type="button" class="primary" :disabled="memoryEntryBusyId === entry.id" @click="saveMemoryEdit(entry)">
+                          {{ memoryEntryBusyId === entry.id ? '保存中…' : '保存' }}
+                        </button>
+                        <button type="button" :disabled="memoryEntryBusyId === entry.id" @click="cancelMemoryEdit">取消</button>
+                      </div>
+                    </div>
+                    <template v-else>
+                      <div class="memory-entry-content">{{ entry.body }}</div>
+                      <div v-if="entry.tags.length || entry.source.length" class="memory-entry-foot">
+                        <span v-if="entry.tags.length">标签：{{ entry.tags.join('、') }}</span>
+                        <span v-if="entry.source.length">来源：{{ entry.source.join('、') }}</span>
+                      </div>
+                      <div class="memory-entry-actions">
+                        <button type="button" :disabled="memoryEntryBusyId === entry.id" @click="beginMemoryEdit(entry)">编辑</button>
+                        <button type="button" :disabled="memoryEntryBusyId === entry.id" @click="toggleMemoryArchive(entry)">
+                          {{ entry.status === 'archived' ? '恢复' : '归档' }}
+                        </button>
+                        <button v-if="!entry.legacy" type="button" :disabled="memorySourceLoading" @click="viewMemorySource(entry)">
+                          {{ memorySourceEntry?.id === entry.id ? '收起源码' : 'View Source' }}
+                        </button>
+                        <button type="button" class="danger" :disabled="memoryEntryBusyId === entry.id" @click="deleteMemoryEntry(entry)">删除</button>
+                      </div>
+                      <pre v-if="memorySourceEntry?.id === entry.id" class="memory-source">{{ memorySourceEntry.text }}</pre>
+                    </template>
+                  </div>
+                </details>
+              </div>
+              <p v-else class="ags-help">该分类下还没有条目。</p>
+            </div>
+            <p v-else class="ags-help">正在读取记忆目录…</p>
+          </div>
+
+          <div v-if="memoryInjectionOpen" class="ags-card memory-injection-card">
+            <div class="memory-injection-head">
+              <strong>本轮注入预览</strong>
+              <span>{{ memoryInjectionLoading ? '读取中…' : '画像 + memory_map + 关键词召回' }}</span>
+            </div>
+            <div v-if="memoryInjection" class="memory-injection-body">
+              <div v-for="scope in memoryInjectionScopes" :key="scope">
+                <template v-if="memoryInjection[scope]">
+                  <h4>{{ scope === 'global' ? '全局' : '项目' }} · {{ memoryInjection[scope]?.map }}</h4>
+                  <pre>{{ memoryInjection[scope]?.profile || '（暂无画像）' }}</pre>
+                  <p v-if="memoryInjection[scope]?.recall" class="memory-injection-recall">{{ memoryInjection[scope]?.recall }}</p>
+                </template>
+              </div>
+            </div>
+            <p v-else-if="memoryInjectionError" class="ags-help memory-injection-error">{{ memoryInjectionError }}</p>
+            <p v-else class="ags-help">正在拼装注入内容…</p>
+          </div>
+
           <div class="memory-switch-grid">
             <label class="memory-switch">
               <input v-model="form.memoryRead" type="checkbox" />
@@ -3170,7 +3537,7 @@ watch(
             <label>自动沉淀间隔
               <span class="memory-inline-input"><input v-model.number="form.memoryAutoDistillInterval" type="number" min="1" max="50" /><em>条新溯源</em></span>
             </label>
-            <p>会话中也可直接让 AI 调用 <code>memory_read</code> / <code>memory_remember</code> / <code>memory_update_profile</code> / <code>memory_forget</code>，无需放开 AppData 沙箱。</p>
+            <p>会话中也可直接让 AI 调用 <code>memory_overview</code> / <code>memory_search</code> / <code>memory_read</code> / <code>memory_remember</code> / <code>memory_migrate</code>，无需放开 AppData 沙箱。</p>
           </div>
 
           <div class="ags-card profile-card">
@@ -3617,7 +3984,7 @@ watch(
                     <p>{{ member.role || member.description || '未填写职责' }}</p>
                     <div class="partner-tags">
                       <span v-for="label in teamModeLabels(member)" :key="label" class="partner-tag">{{ label }}</span>
-                      <span v-if="(member.tools || []).length" class="partner-tag">{{ member.tools.length }} 个工具</span>
+                      <span v-if="(member.tools || []).length" class="partner-tag">{{ member.tools.length }} 个特殊工具</span>
                     </div>
                   </div>
                   <div class="partner-side" @click.stop>
@@ -3755,9 +4122,20 @@ watch(
                   <span class="tse-avatar">{{ (selectedCustomMember.name || selectedCustomMember.id || '专').slice(0, 1) }}</span>
                   <div class="tse-head-copy">
                     <strong>{{ selectedCustomMember.name || selectedCustomMember.id }}</strong>
-                    <span>{{ selectedCustomMember.id }} · {{ (selectedCustomMember.runner || 'builtin') === 'cli' ? '外部 Agent CLI' : '内置子代理' }} · 可在对话输入 /agent 或由主 Agent 派发</span>
+                    <span>{{ selectedCustomMember.id }} · {{ (selectedCustomMember.runner || 'builtin') === 'cli' ? `外部 Agent CLI · ${selectedCustomMember.mainAgentEligible ? '可当主代理' : '仅子代理'}` : '内置专家 · 可当主代理，也可被派发' }}</span>
                   </div>
                   <div class="tse-head-acts">
+                    <button
+                      v-if="selectedCustomMember.runner === 'cli'"
+                      type="button"
+                      class="tse-toggle"
+                      :class="{ on: selectedCustomMember.mainAgentEligible }"
+                      :aria-pressed="!!selectedCustomMember.mainAgentEligible"
+                      title="允许这个 CLI 专家出现在对话的主代理选择器里"
+                      @click="selectedCustomMember.mainAgentEligible = !selectedCustomMember.mainAgentEligible"
+                    >
+                      <i></i>{{ selectedCustomMember.mainAgentEligible ? '可当主代理' : '仅子代理' }}
+                    </button>
                     <button
                       type="button"
                       class="tse-toggle"
@@ -3788,12 +4166,12 @@ watch(
                       <button
                         type="button"
                         :class="{ active: (selectedCustomMember.runner || 'builtin') === 'builtin' }"
-                        @click="selectedCustomMember.runner = 'builtin'"
+                        @click="setMemberRunner(selectedCustomMember, 'builtin')"
                       >内置子代理（同进程模型）</button>
                       <button
                         type="button"
                         :class="{ active: selectedCustomMember.runner === 'cli' }"
-                        @click="selectedCustomMember.runner = 'cli'"
+                        @click="setMemberRunner(selectedCustomMember, 'cli')"
                       >外部 Agent CLI</button>
                     </div>
                   </div>
@@ -3847,7 +4225,7 @@ watch(
                       <button type="button" @click="applyCliPreset(selectedCustomMemberIndex, 'deepseek')">DeepSeek Harness (dsh)</button>
                       <button type="button" @click="applyCliPreset(selectedCustomMemberIndex, 'claude')">Claude Code</button>
                       <button type="button" @click="applyCliPreset(selectedCustomMemberIndex, 'qoder')">Qoder CLI</button>
-                      <button type="button" @click="applyCliPreset(selectedCustomMemberIndex, 'pi')">Pi worker</button>
+                      <button type="button" @click="applyCliPreset(selectedCustomMemberIndex, 'pi')">Pi 专家</button>
                     </div>
                     <div class="tse-grid">
                       <label class="tse-field">CLI 可执行命令
@@ -3857,7 +4235,7 @@ watch(
                         <input v-model.number="selectedCustomMember.cliTimeoutS" class="tse-input" type="number" min="10" max="600" />
                       </label>
                     </div>
-                    <label class="tse-field">参数模板（用 <code>{task}</code> 代表派发任务文本；未写时自动追加在末尾）
+                    <label class="tse-field">参数模板（用 <code>{task}</code> 代表任务书；未写时任务书走 stdin，避免 Windows 命令行长度上限）
                       <input v-model="selectedCustomMember.cliArgs" class="tse-input" placeholder="例如 exec {task} 或 run {task}" />
                     </label>
                     <p class="tse-note">提示：请确保对应 CLI 已在本机安装、完成登录并位于系统 PATH 中；主 Agent 调用 <code>delegate_task(role="{{ selectedCustomMember.id }}", task="...")</code> 时会作为子进程编排执行并回收结论。</p>
@@ -3955,10 +4333,10 @@ watch(
                       <p class="tse-hint">跟随主会话当前模型与推理强度；切换主对话模型时子代理一起变。</p>
                     </template>
 
-                    <div class="tse-sec"><em>06</em>授权工具</div>
+                    <div class="tse-sec"><em>06</em>特殊工具</div>
                     <div class="tse-tools-head">
-                      <span>子代理工具集永远是父级的子集，实际调用仍受「运行与权限」约束</span>
-                      <b>已授权 {{ (selectedCustomMember.tools || []).length }} 个</b>
+                      <span>基础工具自动继承；这里只追加特殊工具（如 doc_create / xlsx_create），不是白名单</span>
+                      <b>已追加 {{ (selectedCustomMember.tools || []).length }} 个</b>
                     </div>
                     <div class="tse-tool-box">
                       <template v-if="selectedMemberTools.length">
@@ -3970,13 +4348,13 @@ watch(
                           :title="item.name"
                         >
                           {{ item.title }}
-                          <i role="button" tabindex="0" title="取消授权" @click.stop="toggleMemberTool(selectedCustomMemberIndex, item.name)" @keydown.enter.stop="toggleMemberTool(selectedCustomMemberIndex, item.name)">×</i>
+                          <i role="button" tabindex="0" title="取消追加" @click.stop="toggleMemberTool(selectedCustomMemberIndex, item.name)" @keydown.enter.stop="toggleMemberTool(selectedCustomMemberIndex, item.name)">×</i>
                         </span>
                       </template>
-                      <span v-else class="tse-tools-empty">还没有授权工具，点下面的按钮从工具清单里选。</span>
+                      <span v-else class="tse-tools-empty">还没有特殊工具；读文件、搜索、写文件等基础工具已经自动可用。</span>
                     </div>
                     <button type="button" class="tse-pick-btn" @click="openMemberPicker('tools')">
-                      <AppIcon name="plus" :size="13" />从工具清单选择
+                      <AppIcon name="plus" :size="13" />从工具清单追加
                     </button>
                     <p v-if="unknownMemberTools.length" class="tse-hint">
                       清单里已不存在、但配置里保留的工具：{{ unknownMemberTools.join('、') }}
@@ -4198,35 +4576,6 @@ watch(
         <div v-if="runtimeSection === 'kernel'" class="rt-section">
           <div class="rt-head">
             <div>
-              <h3>运行内核</h3>
-              <p>选择这套对话由哪个 Agent 运行时执行。默认 MdPad 内核；Pi RPC 为实验特性。</p>
-            </div>
-            <span class="cap-badge">{{ form.engine === 'pi' ? 'Pi RPC（实验）' : 'MdPad 内核' }}</span>
-          </div>
-          <div class="rt-card">
-            <label class="rt-field-block">执行引擎
-              <select v-model="form.engine">
-                <option value="kernel">MdPad 内核（默认）</option>
-                <option value="pi">Pi RPC 内核（实验）</option>
-              </select>
-            </label>
-            <p class="rt-footnote">Pi 内核使用 Pi 原生工具（read/write/edit/bash 等），模型来自当前 profile；MdPad 的文档/Office/UI 工具与审批桥尚未接入，实验阶段建议只用于代码对话。切回 MdPad 内核即可恢复完整能力。</p>
-            <div v-if="form.engine === 'pi'">
-              <div class="rt-block-title">Pi 原生工具</div>
-              <div class="subagent-pool-grid">
-                <label v-for="tool in PI_TOOL_OPTIONS" :key="tool.id" class="ags-check subagent-model-item">
-                  <input type="checkbox" :checked="piToolEnabled(tool.id)" @change="togglePiTool(tool.id)" />
-                  <span><b>{{ tool.label }}</b> <small>{{ tool.id }}</small></span>
-                </label>
-              </div>
-              <p class="rt-footnote">这里只能继续收窄；权限档仍会移除 write/edit/bash。清空全部 = 不限制（恢复默认）。</p>
-            </div>
-          </div>
-        </div>
-
-        <div v-if="runtimeSection === 'kernel'" class="rt-section">
-          <div class="rt-head">
-            <div>
               <h3>运行环境</h3>
               <p>默认工作区已经填好，不需要留空：不挂目录的项目和主对话都使用这个目录。要操作别的真实目录，请在左侧栏新建项目。</p>
             </div>
@@ -4322,6 +4671,12 @@ watch(
               <label class="rt-field-block">并行工具调用数（1–16，默认 8）
                 <input v-model.number="form.maxParallelTools" type="number" min="1" max="16" />
               </label>
+              <label class="rt-field-block">运行中继续发消息
+                <select v-model="form.followUpMode">
+                  <option value="queue">排队：本轮结束后自动发送</option>
+                  <option value="steer">引导：插入当前任务，下一次模型请求前生效</option>
+                </select>
+              </label>
             </div>
           </div>
           <aside v-if="runtimeSection === 'loop'" class="rt-aside">
@@ -4348,11 +4703,8 @@ watch(
                   <input v-model.number="form.subagentMaxWidth" type="number" min="1" max="8" />
                 </label>
               </div>
-              <div class="rt-block-title">Pi worker</div>
-              <label class="ags-check rt-check">
-                <input v-model="form.piAutoRoute" type="checkbox" />
-                代码模式自动准备 Pi worker（本机安装 pi 时；由主 Agent 判断是否派发）
-              </label>
+              <div class="rt-block-title">外部 CLI 专家</div>
+              <p class="rt-footnote">Pi 等外部 CLI 已改成团队里的可选专家，不再按代码模式自动注入，也不再强制把新建/大改代码派给它。需要时在「我的团队」里手动创建或选择。</p>
             </div>
           </div>
           <aside v-if="runtimeSection === 'team'" class="rt-aside">
@@ -4361,7 +4713,7 @@ watch(
               <div><dt>递归深度</dt><dd>1 表示主代理只向下派一层；数值越大链路越长，出错后也更难回收。</dd></div>
               <div><dt>并行宽度</dt><dd>同一轮最多同时派几个子智能体；实际还会受启用模型与工具限流影响。</dd></div>
               <div><dt>模型范围</dt><dd>专家只能从已启用模型里选，入口在「模型 → 模型启用」；团队页不再重复配置模型池。</dd></div>
-              <div><dt>Pi worker</dt><dd>外部 CLI 工人，只接自包含代码 brief，不读整篇文档，也不继承内核工具白名单。</dd></div>
+              <div><dt>外部 CLI</dt><dd>CLI 专家当子代理时由内核调用；勾选「可当主代理」后由通用 cli-main 直接启动，不再套内核人设。Pi 是其中一种预设。</dd></div>
             </dl>
             <p class="rt-aside-note">先用 1 层深度、2–3 路并行；确认团队分工稳定后再加宽。</p>
           </aside>
@@ -4510,6 +4862,7 @@ watch(
 .rt-footnote code{padding:1px 5px;border-radius:4px;background:var(--md-soft-bg);font-size:10.5px;word-break:break-all}
 .rt-divider{height:1px;margin:2px 0;background:var(--md-border)}
 .rt-field-block{display:flex;flex-direction:column;gap:6px;font-size:11.5px;color:var(--el-text-color-regular)}
+.rt-field-block select{height:30px;padding:0 8px;border:1px solid var(--md-line);border-radius:7px;background:var(--md-surface);color:inherit;font:inherit}
 .rt-cols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;align-items:start}
 .rt-aside{display:flex;flex-direction:column;gap:12px;padding:16px 17px;border:1px solid var(--md-line);border-radius:12px;background:color-mix(in srgb,var(--md-soft-bg) 62%,var(--md-surface))}
 .rt-aside-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding-bottom:10px;border-bottom:1px solid var(--md-line)}
@@ -5711,6 +6064,360 @@ watch(
   color: var(--el-text-color-placeholder);
   font-size: var(--md-font-caption);
   line-height: 1.6;
+}
+
+.memory-catalog-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 20px;
+}
+
+.memory-catalog-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+}
+
+.memory-catalog-head > div:first-child {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.memory-catalog-head strong {
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.memory-catalog-head .ags-help {
+  max-width: 620px;
+  margin: 0;
+}
+
+.memory-catalog-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.memory-catalog-head-actions > button {
+  white-space: nowrap;
+}
+
+.memory-catalog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.memory-catalog-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--md-border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--md-soft-bg) 72%, transparent);
+  color: var(--el-text-color-secondary);
+  font-size: var(--md-font-caption);
+  line-height: 1.55;
+}
+
+.memory-catalog-summary .primary {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.memory-category-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.memory-category-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border: 1px solid var(--md-border);
+  border-radius: 999px;
+  background: var(--md-surface);
+  color: var(--el-text-color-secondary);
+  font-size: var(--md-font-caption);
+  cursor: pointer;
+}
+
+.memory-category-chip:hover {
+  border-color: color-mix(in srgb, var(--el-color-primary) 40%, var(--md-border));
+  color: var(--el-text-color-primary);
+}
+
+.memory-category-chip.active {
+  border-color: color-mix(in srgb, var(--el-color-primary) 55%, var(--md-border));
+  background: color-mix(in srgb, var(--el-color-primary) 12%, var(--md-surface));
+  color: var(--el-color-primary);
+}
+
+.memory-category-chip em {
+  font-style: normal;
+  opacity: 0.72;
+}
+
+.memory-entry-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.memory-entry {
+  border: 1px solid var(--md-border);
+  border-radius: 10px;
+  background: var(--md-surface);
+  overflow: hidden;
+}
+
+.memory-entry > summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.memory-entry > summary::-webkit-details-marker {
+  display: none;
+}
+
+.memory-entry > summary:hover {
+  background: color-mix(in srgb, var(--md-soft-bg) 70%, transparent);
+}
+
+.memory-entry-id {
+  flex: 0 0 auto;
+  color: var(--el-text-color-placeholder);
+  font-family: var(--md-font-mono, ui-monospace, monospace);
+  font-size: 11px;
+}
+
+.memory-entry-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--md-font-body);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.memory-entry-meta {
+  flex: 0 0 auto;
+  color: var(--el-text-color-placeholder);
+  font-size: var(--md-font-caption);
+}
+
+.memory-legacy-chip {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border: 1px solid color-mix(in srgb, var(--el-color-warning) 35%, var(--md-border));
+  border-radius: 999px;
+  color: var(--el-color-warning);
+  font-size: 10px;
+}
+
+.memory-entry-body {
+  padding: 0 12px 12px;
+}
+
+.memory-entry-content {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--md-soft-bg);
+  color: var(--el-text-color-regular);
+  font-size: var(--md-font-caption);
+  line-height: 1.65;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.memory-entry-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  padding-top: 8px;
+  color: var(--el-text-color-placeholder);
+  font-size: 11px;
+}
+
+.memory-archived-chip {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border: 1px solid var(--md-border);
+  border-radius: 999px;
+  color: var(--el-text-color-placeholder);
+  font-size: 10px;
+}
+
+.memory-entry-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 9px;
+}
+
+.ags-section .memory-entry-actions button,
+.memory-entry-actions button {
+  align-self: auto;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--md-border);
+  border-radius: 6px;
+  background: var(--md-surface);
+  color: var(--el-text-color-secondary);
+  font-size: 11px;
+}
+
+.ags-section .memory-entry-actions button:hover:not(:disabled),
+.memory-entry-actions button:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--el-color-primary) 40%, var(--md-border));
+  background: var(--md-soft-bg);
+  color: var(--el-text-color-primary);
+}
+
+.ags-section .memory-entry-actions button.danger,
+.memory-entry-actions button.danger {
+  border-color: color-mix(in srgb, var(--el-color-danger) 28%, var(--md-border));
+  color: var(--el-color-danger);
+}
+
+.memory-entry-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px;
+  border: 1px solid var(--md-border);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--md-soft-bg) 58%, var(--md-surface));
+}
+
+.memory-entry-editor label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--el-text-color-secondary);
+  font-size: 11px;
+}
+
+.memory-entry-editor input,
+.memory-entry-editor select,
+.memory-entry-editor textarea {
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid var(--md-border);
+  border-radius: 7px;
+  outline: 0;
+  background: var(--md-surface);
+  color: var(--el-text-color-primary);
+  font: inherit;
+  font-size: var(--md-font-caption);
+  line-height: 1.55;
+  resize: vertical;
+}
+
+.memory-entry-editor input:focus,
+.memory-entry-editor select:focus,
+.memory-entry-editor textarea:focus {
+  border-color: color-mix(in srgb, var(--el-color-primary) 48%, var(--md-border));
+}
+
+.memory-editor-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.memory-editor-actions {
+  display: flex;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.memory-source {
+  max-height: 260px;
+  margin: 9px 0 0;
+  padding: 10px 12px;
+  overflow: auto;
+  border: 1px solid var(--md-border);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--md-soft-bg) 76%, transparent);
+  color: var(--el-text-color-regular);
+  font: 11px/1.65 ui-monospace, Consolas, 'Microsoft YaHei', monospace;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.memory-injection-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 18px;
+}
+
+.memory-injection-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.memory-injection-head span {
+  color: var(--el-text-color-placeholder);
+  font-size: var(--md-font-caption);
+}
+
+.memory-injection-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.memory-injection-body h4 {
+  margin: 0 0 5px;
+  color: var(--el-text-color-secondary);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.memory-injection-body pre {
+  max-height: 220px;
+  margin: 0;
+  padding: 10px 12px;
+  overflow: auto;
+  border: 1px solid var(--md-border);
+  border-radius: 8px;
+  background: var(--md-soft-bg);
+  color: var(--el-text-color-regular);
+  font: 11px/1.65 ui-monospace, Consolas, 'Microsoft YaHei', monospace;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.memory-injection-recall {
+  margin: 6px 0 0;
+  color: var(--el-text-color-secondary);
+  font-size: var(--md-font-caption);
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+
+.memory-injection-error {
+  color: var(--el-color-danger);
 }
 
 .memory-switch-grid {

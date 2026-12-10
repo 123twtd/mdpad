@@ -1,5 +1,10 @@
 import { computed, ref } from 'vue'
-import type { AgentConversationMeta, AgentProject } from '../../shared/types'
+import type {
+  AgentConversationMeta,
+  AgentProject,
+  AgentProjectDeleteOptions,
+  AgentProjectDeleteResult
+} from '../../shared/types'
 
 /**
  * AI 项目 / 对话的共享导航状态。
@@ -76,10 +81,13 @@ export function mainAiConversation(): AgentConversationMeta | null {
 
 const ACTIVE_PROJECT_KEY = 'mdpad.aiProject.v1'
 const CONVERSATION_PREFIX = 'mdpad.aiConv.v1.'
+/** 跨项目记住最后一次打开的对话；重装/清空项目选择后也能回到原对话。 */
+const LAST_CONVERSATION_KEY = 'mdpad.aiConv.last.v1'
 
 function rememberConversation(projectId: string | null, conversationId: string): void {
   try {
     localStorage.setItem(`${CONVERSATION_PREFIX}${projectId ?? 'none'}`, conversationId)
+    localStorage.setItem(LAST_CONVERSATION_KEY, conversationId)
   } catch {
     /* localStorage 不可用时只影响记忆，不影响当前会话 */
   }
@@ -88,6 +96,14 @@ function rememberConversation(projectId: string | null, conversationId: string):
 function rememberedConversation(projectId: string | null): string | null {
   try {
     return localStorage.getItem(`${CONVERSATION_PREFIX}${projectId ?? 'none'}`)
+  } catch {
+    return null
+  }
+}
+
+function lastConversation(): string | null {
+  try {
+    return localStorage.getItem(LAST_CONVERSATION_KEY)
   } catch {
     return null
   }
@@ -114,7 +130,11 @@ export async function refreshAiWorkspace(): Promise<void> {
 function pickConversation(projectId: string | null): AgentConversationMeta | null {
   const list = conversationsOf(projectId)
   const remembered = rememberedConversation(projectId)
-  return list.find((item) => item.id === remembered) || list[0] || null
+  return (
+    list.find((item) => item.id === remembered) ||
+    list.slice().sort((a, b) => b.updatedAt - a.updatedAt)[0] ||
+    null
+  )
 }
 
 export async function selectAiProject(projectId: string | null): Promise<void> {
@@ -240,6 +260,9 @@ export async function createAiProjectFromCategory(input: {
   categoryId: string
   files: string[]
 }): Promise<AgentProject> {
+  // 一个分类只对应一个项目；重复点击时把已有项目指给用户，不再堆同名项目。
+  const existing = aiProjects.value.find((item) => item.categoryId === input.categoryId)
+  if (existing) throw new Error(`该分类已经创建过项目「${existing.name}」，不能重复创建`)
   const name = input.name.trim() || '分类项目'
   const files = Array.from(new Set(input.files.map((item) => String(item)).filter(Boolean)))
   const project = await window.mdpad.agent.createProject({
@@ -293,14 +316,24 @@ export async function reorderAiConversations(
   }
 }
 
-export async function deleteAiProject(projectId: string): Promise<void> {
+export async function deleteAiProject(
+  projectId: string,
+  options?: { mode?: AgentProjectDeleteOptions['mode']; targetProjectId?: string | null }
+): Promise<AgentProjectDeleteResult | null> {
   const wasActive = aiActiveProjectId.value === projectId
-  await window.mdpad.agent.deleteProject(projectId)
+  const result = await window.mdpad.agent.deleteProject(
+    projectId,
+    options ? { mode: options.mode ?? 'delete', targetProjectId: options.targetProjectId ?? null } : undefined
+  )
+  if (!result) return null
   await refreshAiWorkspace()
-  if (!wasActive) return
-  aiActiveProjectId.value = null
-  rememberProject(null)
-  await selectAiProject(null)
+  if (wasActive) {
+    const nextProjectId = result.mode === 'move' ? result.targetProjectId : null
+    aiActiveProjectId.value = nextProjectId
+    rememberProject(nextProjectId)
+    await selectAiProject(nextProjectId)
+  }
+  return result
 }
 
 let bootstrapPromise: Promise<void> | null = null
@@ -397,6 +430,24 @@ export function bootstrapAiScope(): Promise<void> {
       if (await mergeLegacyMainConversations(main.id)) await refreshAiWorkspace()
     }
     let projectId: string | null = null
+    // 先恢复最后一次打开的对话，而不是只恢复项目后回退到该项目第一条。
+    // 重装会清 localStorage 的项目记忆，但 LAST_CONVERSATION_KEY 仍能指回原对话；
+    // 即使项目记忆丢失，也不会把用户丢进一个没有 usage 的空对话。
+    let restored = false
+    try {
+      const last = lastConversation()
+      const meta = last ? aiConversations.value.find((item) => item.id === last) || null : null
+      const archived = meta?.projectId
+        ? aiProjects.value.some((item) => item.id === meta.projectId && !!item.archivedAt)
+        : false
+      if (meta && !archived) {
+        await selectAiConversation(meta.id)
+        restored = true
+      }
+    } catch {
+      /* 记忆损坏时继续按项目选择 */
+    }
+    if (restored) return
     try {
       const stored = localStorage.getItem(ACTIVE_PROJECT_KEY)
       if (stored && aiProjects.value.some((item) => item.id === stored && !item.archivedAt)) projectId = stored

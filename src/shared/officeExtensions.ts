@@ -9,7 +9,8 @@ export const OFFICE_EXTENSIONS = [
   'xlsx',
   'xlsm',
   'xls',
-  'rtf'
+  'rtf',
+  'pdf'
 ] as const
 
 export const OFFICE_EXTENSION_SET: ReadonlySet<string> = new Set(OFFICE_EXTENSIONS)

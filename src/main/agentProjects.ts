@@ -1,12 +1,15 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
+import AdmZip from 'adm-zip'
 import { getAgentConfig } from './agentBridge'
 import type {
   AgentConversation,
   AgentConversationMeta,
   AgentDenialRecord,
   AgentProject,
+  AgentProjectDeleteOptions,
+  AgentProjectDeleteResult,
   AgentRunScope
 } from '../shared/types'
 
@@ -54,6 +57,14 @@ function writeJson(file: string, value: unknown): void {
   fs.mkdirSync(path.dirname(file), { recursive: true })
   const temp = `${file}.${process.pid}.tmp`
   fs.writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, 'utf8')
+  fs.renameSync(temp, file)
+}
+
+/** 会话正文是机器数据，不需要缩进；紧凑写入能少 30% IO，减少流式落盘对主线程的占用。 */
+function writeConversationJson(file: string, value: unknown): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  const temp = `${file}.${process.pid}.tmp`
+  fs.writeFileSync(temp, JSON.stringify(value), 'utf8')
   fs.renameSync(temp, file)
 }
 
@@ -121,6 +132,11 @@ export function createProject(input: {
   categoryId?: string | null
   fileIndex?: string[]
 }): AgentProject {
+  const categoryId = (input.categoryId ?? '').trim() || null
+  if (categoryId) {
+    const existing = readProjects().find((item) => item.categoryId === categoryId)
+    if (existing) throw new Error(`该分类已经创建过项目「${existing.name}」，不能重复创建`)
+  }
   const paths = normalizePaths(input.paths ?? [])
   const fileIndex = normalizeFileIndex(input.fileIndex)
   const stamp = Date.now()
@@ -130,7 +146,7 @@ export function createProject(input: {
     name: (input.name || '').trim() || path.basename(paths[0] || '') || '未命名项目',
     paths,
     archivedAt: null,
-    categoryId: input.categoryId ?? null,
+    categoryId,
     fileIndex,
     createdAt: stamp,
     updatedAt: stamp
@@ -164,13 +180,87 @@ export function archiveProject(id: string, archived: boolean): AgentProject {
   return project
 }
 
-export function deleteProject(id: string): void {
+export function deleteProject(
+  id: string,
+  options: AgentProjectDeleteOptions = { mode: 'delete' }
+): AgentProjectDeleteResult {
   const projects = readProjects()
-  if (!projects.some((item) => item.id === id)) throw new Error('项目不存在')
+  const project = projects.find((item) => item.id === id)
+  if (!project) throw new Error('项目不存在')
+  const conversations = listConversations(id)
+
+  let targetProjectId: string | null = null
+  let exportPath: string | null = null
+
+  if (options.mode === 'move') {
+    const targetId = String(options.targetProjectId || '').trim()
+    if (!targetId) throw new Error('请选择要迁入的项目')
+    if (targetId === id) throw new Error('不能迁回正在删除的项目')
+    if (!projects.some((item) => item.id === targetId)) throw new Error('迁入的项目不存在')
+    targetProjectId = targetId
+    const siblings = listConversations(targetId)
+    let nextOrder = Math.max(0, ...siblings.map((item) => item.order)) + 1
+    for (const meta of conversations) {
+      // 只改归属与顺序：仍是目标项目下的对话，不会降级成和项目并列的普通对话。
+      saveConversationMeta({ ...meta, projectId: targetId, order: nextOrder++ })
+    }
+  } else if (options.mode === 'export') {
+    const rawPath = String(options.exportPath || '').trim()
+    if (!rawPath) throw new Error('未选择导出位置')
+    exportPath = /\.zip$/i.test(rawPath) ? rawPath : `${rawPath}.zip`
+    const zip = new AdmZip()
+    const manifest = {
+      version: 1,
+      kind: 'mdpad-project-conversations',
+      exportedAt: new Date().toISOString(),
+      project: {
+        id: project.id,
+        name: project.name,
+        categoryId: project.categoryId ?? null,
+        paths: project.paths,
+        fileIndex: project.fileIndex ?? []
+      },
+      conversations: conversations.map((item) => ({
+        id: item.id,
+        title: item.title,
+        turns: item.turns,
+        createdAt: item.createdAt,
+        updatedAt: item.updatedAt
+      }))
+    }
+    zip.addFile('project.json', Buffer.from(`${JSON.stringify(manifest.project, null, 2)}\n`, 'utf8'))
+    zip.addFile('manifest.json', Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, 'utf8'))
+    for (const meta of conversations) {
+      const file = conversationFile(meta.id)
+      if (!fs.existsSync(file)) continue
+      const raw = fs.readFileSync(file)
+      zip.addFile(`conversations/${meta.id}.json`, raw)
+      const conv = readJson<AgentConversation | null>(file, null)
+      const lines = [`# ${conv?.title || meta.title || '对话'}`, '']
+      for (const rawTurn of conv?.turns ?? []) {
+        const turn = rawTurn as Record<string, unknown>
+        const role = turn.role === 'user' ? '用户' : turn.role === 'assistant' ? 'AI' : String(turn.role || '')
+        const time = typeof turn.time === 'string' && turn.time ? ` · ${turn.time}` : ''
+        lines.push(`## ${role}${time}`, '', String(turn.text || '').trim(), '')
+      }
+      zip.addFile(`conversations/${meta.id}.md`, Buffer.from(`${lines.join('\n').trim()}\n`, 'utf8'))
+    }
+    // 先成功写出 ZIP，再删数据；导出失败时项目与对话原样保留。
+    fs.mkdirSync(path.dirname(exportPath), { recursive: true })
+    zip.writeZip(exportPath)
+  }
+
+  if (options.mode !== 'move') {
+    for (const meta of conversations) fs.rmSync(conversationFile(meta.id), { force: true })
+  }
   writeProjects(projects.filter((item) => item.id !== id))
-  // 项目没了，它的对话不能跟着消失：降级为普通对话，历史仍然可读
-  for (const meta of listConversations()) {
-    if (meta.projectId === id) saveConversationMeta({ ...meta, projectId: null, updatedAt: Date.now() })
+
+  return {
+    projectId: id,
+    mode: options.mode,
+    conversations: conversations.length,
+    targetProjectId,
+    exportPath
   }
 }
 
@@ -195,7 +285,11 @@ function readConversations(): AgentConversationMeta[] {
       turns: Array.isArray(data.turns) ? data.turns.length : 0,
       session: data.session ?? null,
       skills: Array.isArray(data.skills) ? data.skills : [],
-      tools: Array.isArray(data.tools) ? data.tools : []
+      tools: Array.isArray(data.tools) ? data.tools : [],
+      expert: data.expert ?? '',
+      writeGrants: Array.isArray(data.writeGrants) ? data.writeGrants : [],
+      commandGrants: Array.isArray(data.commandGrants) ? data.commandGrants : [],
+      pendingDenials: Array.isArray(data.pendingDenials) ? data.pendingDenials : []
     })
   }
   return out
@@ -213,7 +307,7 @@ function saveConversationMeta(meta: AgentConversationMeta): void {
   const existing = readJson<AgentConversation | null>(conversationFile(meta.id), null)
   const turns = Array.isArray(existing?.turns) ? existing!.turns : []
   // 保留 writeGrants / commandGrants / pendingDenials：搬项目不该顺手清掉授权与待处理拒绝
-  writeJson(conversationFile(meta.id), {
+  writeConversationJson(conversationFile(meta.id), {
     ...(existing ?? {}),
     id: meta.id,
     projectId: meta.projectId ?? null,
@@ -249,7 +343,7 @@ export function createConversation(input: { projectId?: string | null; title?: s
     skills: [],
     tools: []
   }
-  writeJson(conversationFile(meta.id), { ...meta, turns: [] } satisfies AgentConversation)
+  writeConversationJson(conversationFile(meta.id), { ...meta, turns: [] } satisfies AgentConversation)
   return meta
 }
 
@@ -288,7 +382,7 @@ export function saveConversation(
     pendingDenials: patch.pendingDenials !== undefined ? patch.pendingDenials : existing.pendingDenials ?? [],
     updatedAt: Date.now()
   }
-  writeJson(conversationFile(id), next)
+  writeConversationJson(conversationFile(id), next)
   return {
     id: next.id,
     projectId: next.projectId ?? null,
@@ -330,7 +424,7 @@ export function reorderConversations(
     const data = readJson<AgentConversation | null>(conversationFile(item.id), null)
     if (!data) return
     // 手排后统一成 0..n，后续新建对话仍用负数排到最上面。
-    writeJson(conversationFile(item.id), { ...data, order: index } satisfies AgentConversation)
+    writeConversationJson(conversationFile(item.id), { ...data, order: index } satisfies AgentConversation)
   })
   return listConversations(projectId)
 }

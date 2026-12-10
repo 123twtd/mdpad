@@ -47,15 +47,67 @@ let progressClock: ReturnType<typeof setInterval> | null = null
 const PREVIEW_IMMEDIATE_LIMIT = 16000
 const PREVIEW_DEBOUNCE_MS = 200
 const previewContent = ref(props.content)
-/** HTML 预览默认不执行脚本；用户显式打开后才允许沙箱内脚本。 */
-const allowHtmlScripts = ref(false)
+/**
+ * HTML 预览默认执行脚本：现代 HTML 页面（尤其 Canvas 游戏）通常由 JS 生成主体，
+ * 默认关闭会只剩静态 HUD，用户会误判为黑屏。脚本仍限制在 sandbox iframe 内，
+ * 需要静态预览时可手动关闭。
+ */
+const allowHtmlScripts = ref(true)
+const htmlFrameRef = ref<HTMLIFrameElement | null>(null)
+/** sandbox 与 key 同一次刷新一起切换，避免先改 sandbox 再改 key 造成二次重载。 */
+const htmlFrameSandbox = ref('allow-scripts')
+const htmlFrameLoading = ref(false)
+let htmlLoadingTimer: ReturnType<typeof setTimeout> | null = null
+/** 改变 key 会销毁并重建 iframe，用来实现真正的“刷新预览”。 */
+const htmlFrameKey = ref(0)
 let previewTimer: ReturnType<typeof setTimeout> | null = null
+let htmlFrameCleanup: (() => void) | null = null
 
 function cancelPreviewTimer(): void {
   if (previewTimer !== null) {
     clearTimeout(previewTimer)
     previewTimer = null
   }
+}
+
+function beginHtmlFrameLoad(): void {
+  if (htmlLoadingTimer !== null) {
+    clearTimeout(htmlLoadingTimer)
+    htmlLoadingTimer = null
+  }
+  htmlFrameLoading.value = props.fileCategory === 'html'
+  if (!htmlFrameLoading.value) return
+  // load 事件丢失时不能让“加载中”永久盖住页面。
+  htmlLoadingTimer = setTimeout(() => {
+    htmlFrameLoading.value = false
+    htmlLoadingTimer = null
+  }, 4000)
+}
+
+function finishHtmlFrameLoad(): void {
+  if (htmlLoadingTimer !== null) {
+    clearTimeout(htmlLoadingTimer)
+    htmlLoadingTimer = null
+  }
+  // load 之后脚本还要跑一帧；短暂保留提示，避免正好看到 canvas 还是 0 的那一帧。
+  htmlLoadingTimer = setTimeout(() => {
+    htmlFrameLoading.value = false
+    htmlLoadingTimer = null
+  }, 120)
+}
+
+function setHtmlScripts(enabled: boolean): void {
+  if (allowHtmlScripts.value === enabled) return
+  allowHtmlScripts.value = enabled
+  htmlFrameSandbox.value = enabled ? 'allow-scripts' : 'allow-same-origin'
+  beginHtmlFrameLoad()
+  htmlFrameKey.value += 1
+  flashCopyNotice(enabled ? '已开启脚本执行' : '已关闭脚本执行')
+}
+
+function onHtmlScriptToggle(event: Event): void {
+  const target = event.target as HTMLInputElement | null
+  setHtmlScripts(Boolean(target?.checked))
 }
 
 watch(
@@ -78,8 +130,12 @@ watch(
 watch(
   () => props.filePath,
   () => {
-    allowHtmlScripts.value = false
+    allowHtmlScripts.value = true
+    htmlFrameSandbox.value = 'allow-scripts'
     cancelPreviewTimer()
+    detachHtmlFrameGuards()
+    beginHtmlFrameLoad()
+    htmlFrameKey.value += 1
     previewContent.value = props.content
   }
 )
@@ -112,6 +168,137 @@ async function copyText(text: string): Promise<void> {
 async function copyAll(): Promise<void> {
   await copyText(props.content)
   flashCopyNotice('全文已复制')
+}
+
+/** 把预览内链接交给系统处理，绝不让 iframe 自己导航成白屏。 */
+function handlePreviewNavigation(href: string, rawHref = ''): void {
+  const target = href.trim()
+  const raw = rawHref.trim()
+  if (!target && !raw) {
+    flashCopyNotice('预览内表单提交已拦截')
+    return
+  }
+  // 只有用户明确写出的 http(s)/mailto 外链才交给系统浏览器；
+  // 相对链接和 file: 链接一律拦截，避免打开不存在的文件或把整个 iframe 导航走。
+  if (/^(https?|mailto):/i.test(raw) || (!raw && /^(https?|mailto):/i.test(target))) {
+    void window.mdpad.shell.openExternal(raw || target)
+    flashCopyNotice('已在系统浏览器打开链接')
+    return
+  }
+  flashCopyNotice('已拦截预览内跳转')
+}
+
+/** 真正重建 iframe；脚本开关保持当前状态。 */
+function refreshHtmlPreview(): void {
+  cancelPreviewTimer()
+  previewContent.value = props.content
+  beginHtmlFrameLoad()
+  htmlFrameKey.value += 1
+  flashCopyNotice('预览已刷新')
+}
+
+function detachHtmlFrameGuards(): void {
+  htmlFrameCleanup?.()
+  htmlFrameCleanup = null
+}
+
+/** 脚本关闭时 iframe 与父页面同源，直接在 iframe document 上拦链接。 */
+function guardHtmlFrame(): void {
+  detachHtmlFrameGuards()
+  const frame = htmlFrameRef.value
+  if (!frame) return
+  let doc: Document | null = null
+  try {
+    doc = frame.contentDocument
+  } catch {
+    doc = null
+  }
+  if (!doc) return
+  const onClick = (event: MouseEvent): void => {
+    if (event.defaultPrevented) return
+    const target = event.target as HTMLElement | null
+    const anchor = target?.closest('a[href]') as HTMLAnchorElement | null
+    if (!anchor) return
+    const raw = anchor.getAttribute('href') ?? ''
+    if (!raw || raw.startsWith('#')) return
+    event.preventDefault()
+    event.stopPropagation()
+    handlePreviewNavigation(anchor.href || raw, raw)
+  }
+  const onSubmit = (event: Event): void => {
+    event.preventDefault()
+    flashCopyNotice('预览内表单提交已拦截')
+  }
+  doc.addEventListener('click', onClick, false)
+  doc.addEventListener('submit', onSubmit, false)
+  htmlFrameCleanup = () => {
+    doc?.removeEventListener('click', onClick, false)
+    doc?.removeEventListener('submit', onSubmit, false)
+  }
+}
+
+function onHtmlFrameLoad(): void {
+  finishHtmlFrameLoad()
+  const frame = htmlFrameRef.value
+  let href = ''
+  try {
+    href = frame?.contentWindow?.location.href || ''
+  } catch {
+    href = ''
+  }
+  // 兜底：如果链接仍然让 iframe 整页导航走了，立刻重建回原 srcdoc，避免白屏。
+  if (href && href !== 'about:srcdoc' && !href.startsWith('about:srcdoc#') && !href.startsWith('about:blank')) {
+    htmlFrameKey.value += 1
+    flashCopyNotice('预览内跳转已拦截，已恢复原页面')
+    return
+  }
+  guardHtmlFrame()
+}
+
+/** 脚本开启时 iframe 是独立 origin，由注入脚本 postMessage 回来。 */
+function onHtmlFrameMessage(event: MessageEvent): void {
+  if (event.source !== htmlFrameRef.value?.contentWindow) return
+  const data = event.data as { __mdpadHtmlNav?: unknown; href?: unknown; raw?: unknown } | null
+  if (!data || data.__mdpadHtmlNav !== true) return
+  handlePreviewNavigation(
+    typeof data.href === 'string' ? data.href : '',
+    typeof data.raw === 'string' ? data.raw : ''
+  )
+}
+
+/**
+ * sandbox=allow-scripts 时父页面拿不到 contentDocument。
+ * 在 HTML 里注入一段只做导航拦截的脚本，避免组件点击把 iframe 导航到不存在的页面。
+ */
+function htmlNavigationGuard(): string {
+  return `<script>(function(){var send=function(href,raw){try{parent.postMessage({__mdpadHtmlNav:true,href:href,raw:raw},'*')}catch(e){}};document.addEventListener('click',function(e){if(e.defaultPrevented)return;var t=e.target;var a=t&&t.closest?t.closest('a[href]'):null;if(!a)return;var raw=a.getAttribute('href')||'';if(!raw||raw.charAt(0)==='#')return;e.preventDefault();send(a.href||raw,raw)},false);document.addEventListener('submit',function(e){e.preventDefault();send('','')},false)})();<\/script>`
+}
+
+/**
+ * 游戏/Canvas 页面常在 iframe 还没完成布局时执行 resize()，拿到 0 宽高后把画布锁死。
+ * 在 load 后的几个帧里补发 resize，让页面有机会按真实视口重新计算。
+ */
+function htmlResizeKick(): string {
+  return `<script>(function(){var kick=function(){try{window.dispatchEvent(new Event('resize'))}catch(e){}};var raf=window.requestAnimationFrame||function(fn){return setTimeout(fn,16)};var boot=function(){raf(function(){raf(kick)});setTimeout(kick,120);setTimeout(kick,480)};if(document.readyState==='complete')boot();else window.addEventListener('load',boot,{once:true})})();<\/script>`
+}
+
+function applyHtmlScriptNonce(html: string): string {
+  const nonce = window.mdpad?.cspNonce || ''
+  if (!nonce) return html
+  // 只改 <script> 开始标签；先去掉用户自带 nonce，避免重复属性让旧值生效。
+  return html.replace(/<script\b[^>]*>/gi, (tag) => {
+    const cleaned = tag.replace(/\snonce\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    return cleaned.replace(/^<script\b/i, `<script nonce="${nonce}"`)
+  })
+}
+
+function injectHtmlPreviewScripts(html: string): string {
+  const scripts = `${htmlNavigationGuard()}${htmlResizeKick()}`
+  let injected = html
+  if (/<\/body>/i.test(html)) injected = html.replace(/<\/body>/i, `${scripts}</body>`)
+  else if (/<\/html>/i.test(html)) injected = html.replace(/<\/html>/i, `${scripts}</html>`)
+  else injected = `${html}${scripts}`
+  return applyHtmlScriptNonce(injected)
 }
 
 /* ---------- 预览内查找（Ctrl+F / F3） ----------
@@ -502,6 +689,9 @@ md.renderer.rules.image = (tokens, idx, options, env, self) => {
     token.attrSet('data-md-src', src)
     const rewritten = resolveImageSrc(src, props.filePath)
     if (rewritten) token.attrSet('src', rewritten)
+    // 大图/长文里不要一次性解码所有图片；滚动到附近再解码，避免切侧栏时整页重排卡死。
+    token.attrSet('loading', 'lazy')
+    token.attrSet('decoding', 'async')
   }
   return defaultImageRule
     ? defaultImageRule(tokens, idx, options, env, self)
@@ -705,7 +895,7 @@ function normalizeLatexDelimiters(source: string): string {
   }).join('\n')
 }
 
-/** HTML 文件用 sandbox iframe 真正渲染：脚本禁用，CSS/图片可显示；编辑态仍看源码。 */
+/** HTML 文件用 sandbox iframe 真正渲染：默认执行脚本，CSS/图片可显示；编辑态仍看源码。 */
 const htmlPreviewDoc = computed(() => {
   if (props.fileCategory !== 'html') return ''
   const source = previewContent.value
@@ -717,12 +907,16 @@ const htmlPreviewDoc = computed(() => {
     base = `<base href="${url}">`
   }
   if (/<head[^>]*>/i.test(source)) {
-    return source.replace(/<head([^>]*)>/i, `<head$1>${base}<meta charset="utf-8">`)
+    return injectHtmlPreviewScripts(source.replace(/<head([^>]*)>/i, `<head$1>${base}<meta charset="utf-8">`))
   }
   if (/<html[^>]*>/i.test(source)) {
-    return source.replace(/<html([^>]*)>/i, `<html$1><head>${base}<meta charset="utf-8"></head>`)
+    return injectHtmlPreviewScripts(
+      source.replace(/<html([^>]*)>/i, `<html$1><head>${base}<meta charset="utf-8"></head>`)
+    )
   }
-  return `<!doctype html><html><head><meta charset="utf-8">${base}</head><body>${source}</body></html>`
+  return injectHtmlPreviewScripts(
+    `<!doctype html><html><head><meta charset="utf-8">${base}</head><body>${source}</body></html>`
+  )
 })
 
 const renderedHtml = computed(() => {
@@ -933,11 +1127,16 @@ onMounted(() => {
     progressNow.value = new Date()
   }, 60000)
   window.addEventListener('keydown', onKeydown)
+  window.addEventListener('message', onHtmlFrameMessage)
 })
 
 onUnmounted(() => {
   window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('message', onHtmlFrameMessage)
+  detachHtmlFrameGuards()
   if (copyNoticeTimer) clearTimeout(copyNoticeTimer)
+  if (htmlLoadingTimer) clearTimeout(htmlLoadingTimer)
+  htmlLoadingTimer = null
   cancelPreviewTimer()
   if (progressClock) clearInterval(progressClock)
   progressClock = null
@@ -956,8 +1155,18 @@ onUnmounted(() => {
       </div>
       <div class="preview-tools">
         <span v-if="copyNotice" class="preview-copy-notice">{{ copyNotice }}</span>
-        <label v-if="fileCategory === 'html'" class="preview-script-toggle" title="允许 HTML 预览执行脚本；关闭时只渲染静态内容和原生 HTML 交互">
-          <input v-model="allowHtmlScripts" type="checkbox" />
+        <button
+          v-if="fileCategory === 'html'"
+          class="preview-refresh"
+          title="重新加载 HTML 预览（不改变脚本开关）"
+          aria-label="刷新 HTML 预览"
+          @click="refreshHtmlPreview"
+        >
+          <AppIcon name="refresh" :size="13" />
+          <span>刷新</span>
+        </button>
+        <label v-if="fileCategory === 'html'" class="preview-script-toggle" title="HTML 预览默认执行页面脚本；取消勾选后只渲染静态内容和原生 HTML 交互">
+          <input :checked="allowHtmlScripts" type="checkbox" @change="onHtmlScriptToggle" />
           <AppIcon name="shield" :size="12" :stroke-width="1.7" />
           <span>执行脚本</span>
         </label>
@@ -994,11 +1203,18 @@ onUnmounted(() => {
     <div class="preview-scroll" :class="{ 'preview-scroll-html': fileCategory === 'html' }">
       <div v-if="fileCategory === 'html'" class="preview-html-frame">
         <iframe
+          :key="htmlFrameKey"
+          ref="htmlFrameRef"
           :srcdoc="htmlPreviewDoc"
-          :sandbox="fileCategory === 'html' && allowHtmlScripts ? 'allow-scripts' : 'allow-same-origin'"
+          :sandbox="htmlFrameSandbox"
           title="HTML 预览"
           referrerpolicy="no-referrer"
+          @load="onHtmlFrameLoad"
         ></iframe>
+        <div v-if="htmlFrameLoading" class="preview-html-loading" aria-live="polite">
+          <span class="preview-html-spinner" aria-hidden="true"></span>
+          <span>{{ allowHtmlScripts ? '正在运行页面脚本…' : '正在加载页面…' }}</span>
+        </div>
       </div>
       <div
         v-else
@@ -1020,7 +1236,10 @@ onUnmounted(() => {
       <div class="ctx-item" :class="{ disabled: !pctxSelection }" @click="pctxCopySelection">
         <AppIcon name="copy" :size="13" /><span>复制选中文本</span>
       </div>
-      <div v-if="fileCategory === 'html'" class="ctx-item" @click="allowHtmlScripts = !allowHtmlScripts; closePctx()">
+      <div v-if="fileCategory === 'html'" class="ctx-item" @click="refreshHtmlPreview(); closePctx()">
+        <AppIcon name="refresh" :size="13" /><span>刷新预览</span>
+      </div>
+      <div v-if="fileCategory === 'html'" class="ctx-item" @click="setHtmlScripts(!allowHtmlScripts); closePctx()">
         <AppIcon name="shield" :size="13" /><span>{{ allowHtmlScripts ? '关闭脚本执行' : '允许脚本执行' }}</span>
       </div>
       <div v-else class="ctx-item" @click="copyAll(); closePctx()">
@@ -1146,7 +1365,8 @@ onUnmounted(() => {
   white-space: nowrap;
 }
 
-.preview-copy-all {
+.preview-copy-all,
+.preview-refresh {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -1168,9 +1388,12 @@ onUnmounted(() => {
   .preview-hint { display: none; }
   .preview-copy-all { gap: 0; padding: 0 6px; }
   .preview-copy-all span { display: none; }
+  .preview-refresh { gap: 0; padding: 0 6px; }
+  .preview-refresh span { display: none; }
 }
 
-.preview-copy-all:hover {
+.preview-copy-all:hover,
+.preview-refresh:hover {
   color: var(--el-text-color-primary);
   background: var(--md-hover);
 }
@@ -1188,6 +1411,7 @@ onUnmounted(() => {
   overflow: hidden;
 }
 .preview-html-frame {
+  position: relative;
   width: 100%;
   height: 100%;
   min-height: 0;
@@ -1199,6 +1423,36 @@ onUnmounted(() => {
   height: 100%;
   border: 0;
   background: #fff;
+}
+.preview-html-loading {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 8px;
+  background: rgba(13, 18, 26, 0.86);
+  color: #e8edf5;
+  font-size: 12px;
+  line-height: 1;
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+}
+.preview-html-spinner {
+  width: 12px;
+  height: 12px;
+  border: 2px solid rgba(255, 255, 255, 0.24);
+  border-top-color: #35efd2;
+  border-radius: 50%;
+  animation: preview-html-spin 0.7s linear infinite;
+}
+@keyframes preview-html-spin {
+  to { transform: rotate(360deg); }
 }
 .preview-content {
   max-width: 780px;

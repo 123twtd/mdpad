@@ -1,10 +1,12 @@
-import { app, BrowserWindow, Menu, nativeTheme, session } from 'electron'
+import { app, BrowserWindow, Menu, dialog, nativeTheme, session } from 'electron'
 import path from 'node:path'
+import { randomBytes } from 'node:crypto'
+import { spawnSync } from 'node:child_process'
 import { registerIpc } from './ipc'
 import { initHistoryStore } from './historyStore'
 import { initCategoryStore } from './categoryStore'
 import { initSettingsStore, getSettings, setSettings } from './settingsStore'
-import { initAgentBridge } from './agentBridge'
+import { initAgentBridge, disposeAgentBridge } from './agentBridge'
 import { initAgentStore } from './agentProjects'
 import { resolveIconPath } from './appIcon'
 import { cleanupWpsPreviewHosts } from './officePdf'
@@ -26,17 +28,96 @@ if (!fs.existsSync(userDataDir)) {
   fs.mkdirSync(userDataDir, { recursive: true })
 }
 
+const INSTANCE_FILE = path.join(userDataDir, 'instance.json')
+const HEARTBEAT_INTERVAL_MS = 4_000
+const HEARTBEAT_STALE_MS = 15_000
+let heartbeatTimer: NodeJS.Timeout | null = null
+
+function appendDiagnostic(line: string): void {
+  try {
+    const file = path.join(userDataDir, 'crash.log')
+    if (fs.existsSync(file) && fs.statSync(file).size > 1_000_000) fs.rmSync(file, { force: true })
+    fs.appendFileSync(file, `${new Date().toISOString()} ${line}\n`, 'utf8')
+  } catch {
+    /* 日志失败不影响主流程 */
+  }
+}
+
+function readInstanceState(): { pid?: number; heartbeat?: number } | null {
+  try {
+    return JSON.parse(fs.readFileSync(INSTANCE_FILE, 'utf8')) as { pid?: number; heartbeat?: number }
+  } catch {
+    return null
+  }
+}
+
+function isPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function writeInstanceState(): void {
+  try {
+    const temp = `${INSTANCE_FILE}.tmp`
+    fs.writeFileSync(temp, JSON.stringify({ pid: process.pid, heartbeat: Date.now() }), 'utf8')
+    fs.renameSync(temp, INSTANCE_FILE)
+  } catch {
+    /* 心跳失败不中止应用 */
+  }
+}
+
+function startInstanceHeartbeat(): void {
+  writeInstanceState()
+  heartbeatTimer = setInterval(writeInstanceState, HEARTBEAT_INTERVAL_MS)
+  heartbeatTimer.unref()
+}
+
+function stopInstanceHeartbeat(): void {
+  if (heartbeatTimer) {
+    clearInterval(heartbeatTimer)
+    heartbeatTimer = null
+  }
+  const state = readInstanceState()
+  if (state?.pid === process.pid) {
+    try {
+      fs.rmSync(INSTANCE_FILE, { force: true })
+    } catch {
+      /* 退出清理失败不影响退出 */
+    }
+  }
+}
+
+/** 旧实例假死时，第二次启动不再静默消失：提示用户结束后强制重启。 */
+async function recoverStaleInstance(): Promise<void> {
+  const state = readInstanceState()
+  if (!state?.pid || !isPidAlive(state.pid)) return
+  const age = Date.now() - Number(state.heartbeat || 0)
+  if (age < HEARTBEAT_STALE_MS) return
+  const choice = await dialog.showMessageBox({
+    type: 'warning',
+    title: 'MdPad 已有实例未响应',
+    message: `检测到 MdPad 旧实例仍在运行，但已经 ${Math.round(age / 1000)} 秒没有心跳。`,
+    detail: '继续启动会再次被旧实例拦截并直接退出。可以结束旧实例后自动重启；未保存的内容可能丢失。',
+    buttons: ['结束旧实例并重启', '退出'],
+    defaultId: 0,
+    cancelId: 1,
+    noLink: true
+  })
+  if (choice.response !== 0) return
+  appendDiagnostic(`recover-stale pid=${state.pid} ageMs=${age}`)
+  spawnSync('taskkill.exe', ['/PID', String(state.pid), '/T', '/F'], { windowsHide: true })
+  await new Promise((resolve) => setTimeout(resolve, 800))
+  app.relaunch()
+}
+
+appendDiagnostic(`app-start pid=${process.pid} version=${app.getVersion()}`)
+
 // 初始化各存储模块
 let mainWindow: BrowserWindow | null = null
-
-initSettingsStore(userDataDir)
-initHistoryStore(userDataDir)
-initCategoryStore(userDataDir, () => {
-  mainWindow?.webContents.send('category:changed')
-})
-initAgentBridge(userDataDir)
-// 项目、对话与默认工作区落在应用数据目录，跟内核数据目录/工作区设置解耦
-initAgentStore(path.join(userDataDir, 'agent-workspace'))
 
 /** 可直接从命令行 / 右键关联打开的文件扩展名（与打开对话框的过滤器保持一致） */
 const OPENABLE_EXTENSIONS = new Set([
@@ -70,8 +151,22 @@ function extractFilePath(args: string[]): string | null {
 // 单实例锁
 const gotLock = app.requestSingleInstanceLock()
 if (!gotLock) {
-  app.quit()
+  // 不立即 quit：先等 ready，确认旧实例是否已经假死，给用户一个恢复入口。
+  void app.whenReady().then(async () => {
+    await recoverStaleInstance()
+    app.quit()
+  })
 } else {
+  // 只有主实例才碰存储，避免第二实例在旧实例假死时改写同一份数据。
+  initSettingsStore(userDataDir)
+  initHistoryStore(userDataDir)
+  initCategoryStore(userDataDir, () => {
+    mainWindow?.webContents.send('category:changed')
+  })
+  initAgentBridge(userDataDir)
+  // 项目、对话与默认工作区落在应用数据目录，跟内核数据目录/工作区设置解耦
+  initAgentStore(path.join(userDataDir, 'agent-workspace'))
+  startInstanceHeartbeat()
   app.on('second-instance', (_event, commandLine) => {
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore()
@@ -128,11 +223,16 @@ function setupMenu(): void {
 }
 
 /** 仅打包后注入 CSP：开发环境需要 vite HMR 的 ws / 内联脚本，不做限制 */
+let cspNonce = ''
 function setupContentSecurityPolicy(): void {
+  // 用户 HTML 预览需要执行任意内联脚本，但不能因此给主窗口放开 'unsafe-inline'。
+  // 每次启动生成一次 nonce：主窗口 CSP 放行该 nonce，PreviewPane 只给沙箱 iframe 里的
+  // <script> 补上同一个 nonce；普通 Markdown 预览没有 nonce，内联事件仍会被 CSP 拦住。
+  cspNonce = randomBytes(16).toString('base64')
   if (!app.isPackaged) return
   const csp = [
     "default-src 'self'",
-    "script-src 'self'",
+    `script-src 'self' 'nonce-${cspNonce}'`,
     "worker-src 'self' blob:",
     "style-src 'self' 'unsafe-inline'",
     // file: 允许预览当前文档旁边的相对路径图片；https: 允许常见远程图片
@@ -196,7 +296,8 @@ function createWindow(): void {
       preload: path.join(__dirname, '../preload/index.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: true
+      sandbox: true,
+      additionalArguments: [`--mdpad-csp-nonce=${cspNonce}`]
     }
   })
 
@@ -267,6 +368,51 @@ function createWindow(): void {
     mainWindow = null
   })
 }
+
+// 退出前只做清理，不在这里弹确认框：渲染层已经完成“保存并关闭/不保存关闭”的交互。
+let isQuitting = false
+app.on('before-quit', () => {
+  isQuitting = true
+  stopInstanceHeartbeat()
+  disposeAgentBridge()
+  cleanupWpsPreviewHosts()
+})
+
+// 渲染进程崩溃时留下可诊断记录；下次启动不会因为上次的二进制标签再次拖死。
+// 关键：崩溃后不要让窗口停在白屏，也不要让用户手动关窗把主进程和正在跑的任务一起带走。
+// 主进程仍持有内核子进程，这里直接 reload 渲染层，任务可继续跑，事件会在新渲染层重新接上。
+let rendererCrashReloads: number[] = []
+app.on('render-process-gone', (_event, webContents, details) => {
+  appendDiagnostic(`render-process-gone reason=${details.reason} exitCode=${details.exitCode}`)
+  if (details.reason === 'clean-exit' || isQuitting) return
+  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents !== webContents) return
+  const now = Date.now()
+  rendererCrashReloads = rendererCrashReloads.filter((at) => now - at < 5 * 60 * 1000)
+  if (rendererCrashReloads.length >= 3) {
+    appendDiagnostic('renderer-auto-reload skipped: 5 分钟内已恢复 3 次')
+    return
+  }
+  rendererCrashReloads.push(now)
+  setTimeout(() => {
+    if (!mainWindow || mainWindow.isDestroyed()) return
+    appendDiagnostic('renderer-auto-reload')
+    mainWindow.reload()
+  }, 600)
+})
+
+app.on('child-process-gone', (_event, details) => {
+  appendDiagnostic(
+    `child-process-gone type=${details.type} reason=${details.reason} exitCode=${details.exitCode} name=${details.name || ''}`
+  )
+})
+
+process.on('uncaughtException', (error) => {
+  appendDiagnostic(`uncaughtException ${error?.stack || error?.message || String(error)}`)
+})
+
+process.on('unhandledRejection', (reason) => {
+  appendDiagnostic(`unhandledRejection ${reason instanceof Error ? reason.stack || reason.message : String(reason)}`)
+})
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {

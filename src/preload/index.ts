@@ -56,7 +56,11 @@ function subscribe<T>(channel: string, callback: (payload: T) => void): () => vo
   }
 }
 
+const cspNonce =
+  process.argv.find((arg) => arg.startsWith('--mdpad-csp-nonce='))?.slice('--mdpad-csp-nonce='.length) ?? ''
+
 const api: MdPadApi = {
+  cspNonce,
   file: {
     open: () => invoke<string[]>('file:open'),
     openPath: (filePath: string) => invoke('file:openPath', filePath),
@@ -195,7 +199,7 @@ const api: MdPadApi = {
     createProject: (input) => invoke('agent:project:create', input),
     updateProject: (id, patch) => invoke('agent:project:update', id, patch),
     archiveProject: (id, archived) => invoke('agent:project:archive', id, archived),
-    deleteProject: (id) => invoke('agent:project:delete', id),
+    deleteProject: (id, options) => invoke('agent:project:delete', id, options),
     listConversations: (projectId) => invoke('agent:conversation:list', projectId),
     createConversation: (input) => invoke('agent:conversation:create', input),
     readConversation: (id) => invoke('agent:conversation:read', id),
@@ -215,6 +219,12 @@ const api: MdPadApi = {
       invoke<boolean>('agent:steer', conversationId, text),
     approve: (id: string, allow: boolean, conversationId?: string | null) =>
       invoke<boolean>('agent:approve', id, allow, conversationId ?? null),
+    answerQuestion: (
+      id: string,
+      answer: string,
+      conversationId?: string | null,
+      selected?: string[]
+    ) => invoke<boolean>('agent:question-answer', id, answer, selected ?? [], conversationId ?? null),
     answerUiAction: (
       conversationId: string,
       id: string,
@@ -238,6 +248,37 @@ const api: MdPadApi = {
     importEcosystemTeam: (input?: { filePath?: string; rawText?: string }) =>
       invoke('agent:ecosystem:import-team', input),
     listMemory: (projectId?: string | null) => invoke('agent:memory:list', projectId ?? null),
+    memoryCatalog: (projectId?: string | null) => invoke('agent:memory:catalog', projectId ?? null),
+    migrateMemory: (scope: 'global' | 'project', projectId?: string | null) =>
+      invoke('agent:memory:migrate', scope, projectId ?? null),
+    updateMemoryEntry: (
+      scope: 'global' | 'project',
+      id: string,
+      patch: Partial<{
+        title: string
+        body: string
+        category: string
+        importance: string
+        status: string
+        tags: string[]
+        source: string[]
+      }>,
+      projectId?: string | null
+    ) => invoke('agent:memory:update-entry', scope, id, patch, projectId ?? null),
+    archiveMemoryEntry: (
+      scope: 'global' | 'project',
+      id: string,
+      archived = true,
+      projectId?: string | null
+    ) => invoke('agent:memory:archive-entry', scope, id, archived, projectId ?? null),
+    deleteMemoryEntry: (scope: 'global' | 'project', id: string, projectId?: string | null) =>
+      invoke('agent:memory:delete-entry', scope, id, projectId ?? null),
+    rebuildMemoryProfile: (scope: 'global' | 'project', projectId?: string | null) =>
+      invoke('agent:memory:rebuild-profile', scope, projectId ?? null),
+    readMemoryEntry: (scope: 'global' | 'project', id: string, projectId?: string | null) =>
+      invoke<string>('agent:memory:read-entry', scope, id, projectId ?? null),
+    memoryInjection: (query: string, projectId?: string | null) =>
+      invoke('agent:memory:injection', query, projectId ?? null),
     saveMemory: (file: string, content: string) => invoke('agent:memory:save', file, content),
     deleteMemory: (file: string) => invoke('agent:memory:delete', file),
     readMemoryProfile: (scope: 'global' | 'project', projectId?: string | null) =>

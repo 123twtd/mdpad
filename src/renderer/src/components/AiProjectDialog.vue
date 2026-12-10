@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
-import { deleteAiProject, saveAiProject } from '../aiWorkspace'
+import { ElMessage } from 'element-plus'
+import { aiProjects, saveAiProject } from '../aiWorkspace'
+import ProjectDeleteDialog from './ProjectDeleteDialog.vue'
 import type { AgentProject } from '../../../shared/types'
 
 const props = defineProps<{
@@ -22,6 +23,7 @@ const visible = computed({
 const draft = reactive({ name: '', paths: [] as string[], profile: '' })
 const busy = ref(false)
 const distilling = ref(false)
+const deleteOpen = ref(false)
 
 watch(
   () => props.modelValue,
@@ -90,20 +92,14 @@ async function save(): Promise<void> {
   }
 }
 
-async function remove(): Promise<void> {
-  const project = props.project
-  if (!project) return
-  try {
-    await ElMessageBox.confirm(
-      `删除项目「${project.name}」后，里面的对话会转为无项目对话，历史不会丢。`,
-      '删除项目',
-      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' }
-    )
-    await deleteAiProject(project.id)
-    visible.value = false
-  } catch (error) {
-    if (error !== 'cancel' && error !== 'close') ElMessage.error(String((error as Error).message || error))
-  }
+function remove(): void {
+  if (!props.project) return
+  deleteOpen.value = true
+}
+
+function onDeleted(): void {
+  visible.value = false
+  ElMessage.success('项目已删除')
 }
 </script>
 
@@ -143,7 +139,7 @@ async function remove(): Promise<void> {
           placeholder="## 项目概况&#10;- ...&#10;&#10;## 关键文档与结构&#10;- ...&#10;&#10;## 已定决策&#10;- ..."
         ></textarea>
       </div>
-      <p class="ai-project-help">项目里的挂载目录对 AI 都可读写；也可以不挂目录，此时使用「设置 → AI」里的默认工作区。项目可以建多个对话，删除项目只把对话转为无项目对话，历史不会丢。</p>
+      <p class="ai-project-help">项目里的挂载目录对 AI 都可读写；也可以不挂目录，此时使用「设置 → AI」里的默认工作区。项目可以建多个对话；删除项目时会让你选择删除、迁移或先导出对话。</p>
     </div>
     <template #footer>
       <div class="ai-project-foot">
@@ -154,6 +150,12 @@ async function remove(): Promise<void> {
       </div>
     </template>
   </el-dialog>
+  <ProjectDeleteDialog
+    v-model="deleteOpen"
+    :project="props.project || null"
+    :projects="aiProjects"
+    @deleted="onDeleted"
+  />
 </template>
 
 <style scoped>

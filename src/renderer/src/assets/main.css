@@ -869,14 +869,16 @@ html.dark[data-dark-palette='terminal'] .el-button--primary {
   overflow: hidden;
 }
 
-/* 侧栏以宽度收放，而不是整块闪现；编辑区随宽度变化平滑让位 */
+/*
+ * 侧栏只做透明度/位移过渡，宽度一帧内落位。
+ * 之前对 width 做 0.24s 过渡，编辑器/预览会逐帧重排；遇到 1MB 级 Markdown
+ * 和大图时，每帧都要重新布局、缩放图片，开一次侧栏能卡好几秒。
+ */
 .sidebar-slide-enter-active,
 .sidebar-slide-leave-active {
   transition:
-    width 0.24s cubic-bezier(0.4, 0, 0.2, 1),
-    min-width 0.24s cubic-bezier(0.4, 0, 0.2, 1),
-    opacity 0.18s ease,
-    transform 0.24s cubic-bezier(0.4, 0, 0.2, 1);
+    opacity 0.14s ease,
+    transform 0.14s cubic-bezier(0.4, 0, 0.2, 1);
   overflow: hidden;
 }
 

@@ -15,6 +15,11 @@ const props = defineProps<{
 const tab = activeTab
 
 const isOffice = computed(() => tab.value?.kind === 'office')
+const isPdf = computed(() => {
+  if (!isOffice.value || !tab.value) return false
+  const name = tab.value.filePath || tab.value.fileName
+  return name.toLowerCase().endsWith('.pdf')
+})
 
 const fileTypeInfo = computed(() => {
   if (!tab.value || isOffice.value) return null
@@ -47,6 +52,7 @@ const embeddedStats = computed(() => {
 
 const statusLabel = computed(() => {
   if (!tab.value) return ''
+  if (isPdf.value) return 'PDF 文档'
   if (isOffice.value) return 'Office 文档'
   return getFileCategoryLabel(tab.value.fileCategory)
 })
@@ -77,7 +83,7 @@ const statusLabel = computed(() => {
         <span class="status-divider">|</span>
         <span class="status-item" title="文件字节大小">{{ formatBytes(tab.fileSize ?? 0) }}</span>
         <span class="status-divider">|</span>
-        <span class="status-item">在 WPS / Office 中编辑</span>
+        <span class="status-item">{{ isPdf ? '在系统 PDF 应用中打开' : '在 WPS / Office 中编辑' }}</span>
       </template>
       <template v-if="tab && fileTypeInfo">
         <span class="status-divider">|</span>

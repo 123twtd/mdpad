@@ -364,6 +364,12 @@ try {
 
     await page.locator('[data-conversation-id="switch-b"]').click()
     await sleep(700)
+    // 历史轨迹默认折叠、内容懒挂载；要核对轨迹内文案，先展开第一条折叠轨迹。
+    await page.evaluate(() => {
+      const details = [...document.querySelectorAll('.ai-trace-group')].find((el) => !el.open)
+      details?.querySelector('summary')?.click()
+    })
+    await sleep(250)
     text = String(await page.locator('.ai-log').textContent())
     if (!text.includes('SECOND-ONLY')) throw new Error('切到切换B后没有显示 SECOND-ONLY')
     if (!text.includes('LEGACY-MERGED')) throw new Error('旧的无项目对话没有并入主对话')
@@ -1471,6 +1477,95 @@ try {
       return !cfg.allowWrite && !cfg.allowShell
     })
     return `记忆已编辑 / 自动续接 / /mode 六档映射正常`
+  })
+
+  await check('清单与询问：面板可见、轮内暂停、回答回到内核、清单收口', async () => {
+    const before = await page.evaluate(() => window.mdpad.agent.getConfig())
+    const probeKernel = path.join(root, 'tests', 'fixtures', 'ui-probe-kernel')
+    await page.evaluate(
+      (cfg) =>
+        window.mdpad.agent.setConfig({
+          ...cfg,
+          kernelRoot: cfg.__probeKernel,
+          demo: true,
+          accessMode: 'full',
+          allowWrite: true,
+          allowShell: true,
+          planApproval: false
+        }),
+      { ...before, __probeKernel: probeKernel }
+    )
+    const input = page.locator('.ai-input')
+    await input.fill('触发清单与询问')
+    const usersBefore = await page.locator('.ai-message.user').count()
+    await page.locator('.ai-send').click()
+    await page.waitForSelector('.ai-question', { timeout: 12000 })
+    await page.waitForSelector('.ai-checklist', { timeout: 5000 })
+    const checklistBefore = String(await page.locator('.ai-checklist').last().textContent())
+    if (!checklistBefore.includes('执行清单') || !checklistBefore.includes('0/2')) {
+      throw new Error(`清单初始状态=${checklistBefore}`)
+    }
+    const questionText = String(await page.locator('.ai-question').textContent())
+    if (!questionText.includes('用哪个方案继续？') || !questionText.includes('方案 A')) {
+      throw new Error(`询问卡内容=${questionText}`)
+    }
+    if (await page.locator('.el-overlay:visible .el-dialog').count()) throw new Error('询问卡弹成了系统对话框')
+    const toolCards = await page.locator('.ai-tool-card').allInnerTexts()
+    if (toolCards.some((text) => text.includes('ask_user') || text.includes('"options"'))) {
+      throw new Error(`询问被重复渲染成工具卡：${toolCards.join(' | ')}`)
+    }
+    fs.mkdirSync(path.join(root, 'tests', '.artifacts'), { recursive: true })
+    await page.screenshot({ path: path.join(root, 'tests', '.artifacts', 'agent-checklist-question.png') })
+    await page.evaluate(() => document.documentElement.classList.add('dark'))
+    await sleep(220)
+    await page.screenshot({ path: path.join(root, 'tests', '.artifacts', 'agent-checklist-question-dark.png') })
+    await page.evaluate(() => document.documentElement.classList.remove('dark'))
+    await page.locator('.ai-question-options button', { hasText: '方案 A' }).click()
+    await page.waitForSelector('.ai-question', { state: 'detached', timeout: 8000 })
+    await page.waitForFunction(
+      () => {
+        const answers = [...document.querySelectorAll('.ai-message.assistant .ai-answer')]
+        const last = answers[answers.length - 1]
+        return last && String(last.textContent || '').includes('收到回答：方案 A')
+      },
+      null,
+      { timeout: 12000 }
+    )
+    const checklistAfter = String(await page.locator('.ai-checklist').last().textContent())
+    if (!checklistAfter.includes('1/2')) throw new Error(`清单完成态=${checklistAfter}`)
+    const usersAfter = await page.locator('.ai-message.user').count()
+    if (usersAfter !== usersBefore + 1) throw new Error(`回答被另起了一条用户消息：${usersBefore} → ${usersAfter}`)
+    const answerLog = path.join(workspace, '.ui-probe-answer.json')
+    if (!fs.existsSync(answerLog)) throw new Error('假内核没有收到 answer_question')
+    const answer = JSON.parse(fs.readFileSync(answerLog, 'utf8'))
+    if (answer.answer !== '方案 A' || !Array.isArray(answer.selected) || answer.selected[0] !== '方案 A') {
+      throw new Error(`回传答案=${JSON.stringify(answer)}`)
+    }
+    await sleep(500)
+    const conversationId = await page.evaluate(() => {
+      const active = document.querySelector('[data-conversation-id].active')
+      return active?.getAttribute('data-conversation-id') || null
+    })
+    let disk = null
+    if (conversationId) {
+      disk = await page.evaluate((id) => window.mdpad.agent.readConversation(id), conversationId)
+    } else {
+      const latest = await page.evaluate(async () => {
+        const list = await window.mdpad.agent.listConversations()
+        const id = list[0]?.id || null
+        return id ? window.mdpad.agent.readConversation(id) : null
+      })
+      disk = latest
+    }
+    const turn = disk?.turns?.[disk.turns.length - 1]
+    if (!turn?.checklist || turn.checklist.done !== 1 || turn.checklist.total !== 2) {
+      throw new Error(`清单没有随回答落盘：${JSON.stringify(turn?.checklist)}`)
+    }
+    await page.evaluate((cfg) => window.mdpad.agent.setConfig({ ...cfg, kernelRoot: cfg.__restoreKernel }), {
+      ...before,
+      __restoreKernel: before.kernelRoot
+    })
+    return `清单 ${checklistBefore.trim()} → ${checklistAfter.trim()} / 回答未另起用户消息 / 已落盘`
   })
 
   await check('清空与关闭：不残留遮挡层，对话可重置', async () => {

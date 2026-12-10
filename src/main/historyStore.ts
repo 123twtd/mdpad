@@ -155,6 +155,7 @@ export async function searchHistoryContent(
 
   const MAX_FILES = 100
   const MAX_FILE_BYTES = 2 * 1024 * 1024
+  const MAX_TOTAL_BYTES = 64 * 1024 * 1024
   const MAX_RESULTS = 24
   const MAX_PER_FILE = 4
   const MAX_PINYIN_LINES = 20000
@@ -162,26 +163,31 @@ export async function searchHistoryContent(
 
   const sourcePaths = filePaths
     ? filePaths
-        .filter((filePath) => typeof filePath === 'string' && fs.existsSync(filePath))
+        .filter((filePath) => typeof filePath === 'string' && filePath.trim())
         .slice(0, MAX_FILES)
         .map((filePath) => ({ filePath, fileName: path.basename(filePath) }))
     : loadData()
-        .entries.filter((entry) => typeof entry.filePath === 'string' && fs.existsSync(entry.filePath))
+        .entries.filter((entry) => typeof entry.filePath === 'string' && entry.filePath.trim())
         .slice(0, MAX_FILES)
         .map((entry) => ({ filePath: entry.filePath, fileName: entry.fileName }))
 
   const hits: HistoryContentHit[] = []
   const seenPaths = new Set<string>()
+  let totalBytes = 0
   for (const entry of sourcePaths) {
-    if (hits.length >= MAX_RESULTS) break
+    if (hits.length >= MAX_RESULTS || totalBytes >= MAX_TOTAL_BYTES) break
     const key = normalizePathKey(entry.filePath)
     if (seenPaths.has(key)) continue
     seenPaths.add(key)
 
     try {
-      const stat = fs.statSync(entry.filePath)
+      // 搜索可能跨 OneDrive / 网络盘：全部走异步 IO，读完一个文件就让出事件循环，
+      // 不能再用 readFileSync 把主进程和窗口消息泵一起卡住。
+      const stat = await fs.promises.stat(entry.filePath)
       if (!stat.isFile() || stat.size > MAX_FILE_BYTES) continue
-      const raw = fs.readFileSync(entry.filePath)
+      if (totalBytes + stat.size > MAX_TOTAL_BYTES) break
+      totalBytes += stat.size
+      const raw = await fs.promises.readFile(entry.filePath)
       let text: string
       if (raw.length >= 2 && raw[0] === 0xff && raw[1] === 0xfe) {
         text = raw.subarray(2).toString('utf16le')
@@ -213,6 +219,7 @@ export async function searchHistoryContent(
     } catch {
       // 单个文件读失败不影响其它结果
     }
+    await new Promise<void>((resolve) => setImmediate(resolve))
   }
   return hits
 }

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright-core'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const exe = path.join(root, 'release', 'win-unpacked', 'MdPad.exe')
+const exe = process.env.MDPAD_SMOKE_EXE || path.join(root, 'release', 'win-unpacked', 'MdPad.exe')
 const PORT = 9233
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mdpad-pack-'))
@@ -44,7 +44,9 @@ try {
   await page.waitForSelector('.title-bar', { timeout: 20000 })
   const result = await page.evaluate(async () => {
     const config = await window.mdpad.agent.getConfig()
+    const appVersion = await window.mdpad.app.getVersion()
     const tools = await window.mdpad.agent.listTools()
+    const toolNames = tools.map((tool) => tool.name).filter(Boolean)
     const probe = await window.mdpad.agent.probe()
     const run = await new Promise((resolve) => {
       let settled = false
@@ -62,11 +64,17 @@ try {
         .catch((error) => done({ reason: 'start_failed', message: String(error?.message || error) }))
       setTimeout(() => done({ reason: 'timeout' }), 45000)
     })
-    return { kernelRoot: config.kernelRoot, tools: tools.length, probe, run }
+    return { kernelRoot: config.kernelRoot, appVersion, tools: toolNames, probe, run }
   })
   console.log(JSON.stringify(result, null, 2))
+  if (result.appVersion !== JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version) {
+    throw new Error(`安装包版本=${result.appVersion}`)
+  }
   if (result.kernelRoot) throw new Error(`打包配置不应要求手工内核：${result.kernelRoot}`)
-  if (result.tools !== 5) throw new Error(`工具数量=${result.tools}`)
+  if (result.tools.length < 5) throw new Error(`工具数量=${result.tools.length}`)
+  for (const name of ['fs_read', 'fs_write', 'checklist_create', 'memory_search', 'ui_list_tabs']) {
+    if (!result.tools.includes(name)) throw new Error(`缺少工具：${name}`)
+  }
   if (!result.probe?.ok) throw new Error(`内核探测失败：${result.probe?.message}`)
   if (!String(result.probe.pythonVersion || '').startsWith('3.11.')) {
     throw new Error(`没有走内置 Python：${result.probe.pythonVersion}`)

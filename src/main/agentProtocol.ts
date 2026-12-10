@@ -45,13 +45,12 @@ export const DEFAULT_AGENT_CONFIG: AgentConfig = {
   accessMode: 'project',
   allowUi: true,
   taskMode: 'auto',
-  engine: 'kernel',
-  piTools: ['read', 'write', 'edit', 'bash', 'grep', 'find', 'ls'],
-  piAutoRoute: true,
+  piTools: ['read', 'grep', 'find', 'ls'],
   delegate: true,
   teamMembers: [],
   maxSteps: 20,
   maxSeconds: 0,
+  followUpMode: 'queue',
   maxContextTokens: 64_000,
   profiles: [{ ...DEFAULT_AGENT_PROFILE }],
   hiddenModels: [],
@@ -183,12 +182,19 @@ function normalizeTeam(value: unknown, base: AgentConfig['teamMembers']): NonNul
       const runner = item.runner === 'cli' ? 'cli' : 'builtin'
       const cliCommand = pickText(item.cliCommand, '')
       const cliArgs = pickText(item.cliArgs, '')
+      const legacyTools = stringList(item.tools, [])
+      const specialTools = stringList(item.specialTools, legacyTools)
+      const baseTools = stringList(item.baseTools, ['*'])
+      const mainAgentEligible = pickBool(item.mainAgentEligible, true)
       return {
         id: pickText(item.id, '') || `member-${index + 1}`,
         name: pickText(item.name, '') || `成员 ${index + 1}`,
         description: pickText(item.description, ''),
         systemPrompt: typeof item.systemPrompt === 'string' ? item.systemPrompt.trim() : '',
-        tools: stringList(item.tools, []),
+        tools: [...specialTools],
+        specialTools,
+        baseTools,
+        mainAgentEligible,
         maxSteps: clampInt(item.maxSteps, 1, 16, 8),
         enabled: pickBool(item.enabled, true),
         runner,
@@ -237,13 +243,12 @@ export function normalizeAgentConfig(raw: unknown, base: AgentConfig = DEFAULT_A
         : 'project',
     allowUi: pickBool(patch.allowUi, base.allowUi ?? true),
     taskMode: normalizeTaskMode(patch.taskMode, base.taskMode),
-    engine: patch.engine === 'pi' ? 'pi' : 'kernel',
-    piTools: stringList(patch.piTools, base.piTools ?? ['read', 'write', 'edit', 'bash', 'grep', 'find', 'ls']),
-    piAutoRoute: pickBool(patch.piAutoRoute, base.piAutoRoute ?? true),
+    piTools: stringList(patch.piTools, base.piTools ?? ['read', 'grep', 'find', 'ls']),
     delegate: pickBool(patch.delegate, base.delegate),
     teamMembers: normalizeTeam(patch.teamMembers, base.teamMembers),
     maxSteps: clampInt(patch.maxSteps, 1, AGENT_MAX_STEPS, base.maxSteps),
     maxSeconds: clampInt(patch.maxSeconds, 0, AGENT_MAX_SECONDS, base.maxSeconds),
+    followUpMode: (patch.followUpMode ?? base.followUpMode) === 'steer' ? 'steer' : 'queue',
     maxContextTokens: clampInt(patch.maxContextTokens, 4096, 1_000_000, base.maxContextTokens ?? 64_000),
     profiles: normalizeProfiles(patch.profiles, base.profiles),
     hiddenModels: stringList(patch.hiddenModels, base.hiddenModels ?? []),
@@ -367,7 +372,7 @@ export function buildKernelArgs(
     taskMode?: AgentTaskMode
     /** 用户明确要求覆盖已有文件 */
     allowOverwrite?: boolean
-    /** 本对话专用的工具白名单：只有团队成员自带的工具会走到这里 */
+    /** 本对话专家的特殊工具：追加到基础工具，不是白名单 */
     memberTools?: string[]
     /** 本对话临时授权的可写目录（提示条授权），只对本轮生效，不写全局配置 */
     writeGrants?: string[]
@@ -445,8 +450,12 @@ export function buildKernelArgs(
   args.push('--compact-keep-ratio', String(config.compactKeepRatio))
   args.push('--compact-reserve-ratio', String(config.compactReserveRatio))
   const skillList = extraOptions?.skillsOverride?.length ? extraOptions.skillsOverride : config.enabledSkills
-  // 主对话勾选的工具只作提示，不参与白名单；只有成员自带工具才收窄。
-  const toolList = extraOptions?.memberTools?.length ? extraOptions.memberTools : config.allowedTools
+  // 专家工具 = 基础工具 + 特殊工具，不是收窄：
+  // allowedTools 为空表示「全部基础工具」，不能被特殊工具覆盖成只有特殊工具。
+  const specialTools = extraOptions?.memberTools ?? []
+  const toolList = config.allowedTools.length
+    ? [...new Set([...config.allowedTools, ...specialTools])]
+    : []
   if (skillList.length) args.push('--skills', skillList.join(','))
   if (toolList.length) args.push('--allow-tools', toolList.join(','))
   if (config.disabledTools.length) args.push('--exclude-tools', config.disabledTools.join(','))

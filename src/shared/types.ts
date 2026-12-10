@@ -395,6 +395,28 @@ export interface AgentVendor {
   note?: string
 }
 
+/** 项目删除策略：直接删对话、迁到另一个项目、导出 ZIP 后再删 */
+export type AgentProjectDeleteMode = 'delete' | 'move' | 'export'
+
+export interface AgentProjectDeleteOptions {
+  mode: AgentProjectDeleteMode
+  /** mode=move 时必填，必须是另一个真实项目 */
+  targetProjectId?: string | null
+  /** mode=export 时由主进程保存对话框写入；为空表示取消 */
+  exportPath?: string | null
+}
+
+export interface AgentProjectDeleteResult {
+  projectId: string
+  mode: AgentProjectDeleteMode
+  /** 受影响对话数 */
+  conversations: number
+  /** 迁入的目标项目；delete/export 为 null */
+  targetProjectId: string | null
+  /** 导出文件路径；delete/move 为 null */
+  exportPath: string | null
+}
+
 /** 项目：一组真实目录，AI 在这些目录里读写 */
 export interface AgentProject {
   id: string
@@ -520,6 +542,57 @@ export interface AgentMemoryItem {
   scope?: 'global' | 'project'
 }
 
+export interface AgentMemoryEntry {
+  id: string
+  scope: 'global' | 'project'
+  category: string
+  title: string
+  summary: string
+  body: string
+  date: string
+  updated: string
+  importance: string
+  status: string
+  tags: string[]
+  source: string[]
+  supersedes: string[]
+  legacy: boolean
+  path: string
+}
+
+export interface AgentMemoryCategory {
+  name: string
+  code: string
+  count: number
+  updated: string
+}
+
+export interface AgentMemoryCatalog {
+  scope: 'global' | 'project'
+  total: number
+  migrated: boolean
+  updated: string
+  categories: AgentMemoryCategory[]
+  entries: AgentMemoryEntry[]
+}
+
+export type AgentMemoryEntryPatch = Partial<
+  Pick<AgentMemoryEntry, 'title' | 'body' | 'category' | 'importance' | 'status' | 'tags' | 'source'>
+>
+
+export interface AgentMemoryInjectionPreview {
+  scope: 'global' | 'project'
+  profile: string
+  map: string
+  recall: string
+  recall_meta: {
+    candidates: number
+    injected: number
+    injected_chars: number
+    entries: string[]
+  }
+}
+
 /** 随消息带入的文件；图片只登记路径，文本文件由主进程读取后作为资料上下文 */
 export interface AgentAttachment {
   path: string
@@ -564,7 +637,6 @@ export interface AgentTeamMember {
   name: string
   description: string
   systemPrompt: string
-  tools: string[]
   maxSteps: number
   enabled: boolean
   modelKey?: string
@@ -577,6 +649,23 @@ export interface AgentTeamMember {
   cliCommand?: string
   cliArgs?: string
   cliTimeoutS?: number
+  /**
+   * 是否允许在对话里被选为主代理。
+   * 默认 true（kernel 与 CLI 专家都可当主代理）；设置页可改为仅子代理。
+   */
+  mainAgentEligible?: boolean
+  /**
+   * 基础工具：专家作为主代理/子代理都默认可用；['*'] 表示运行时全部基础工具。
+   * 不是白名单，不会裁掉读文件、搜索、写文件等基础能力。
+   */
+  baseTools?: string[]
+  /**
+   * 特殊工具：在基础工具之上追加的有限能力（如 doc_create / xlsx_create）。
+   * 旧配置的 tools 字段会迁移到这里；它仍是追加，不是收窄。
+   */
+  specialTools?: string[]
+  /** 兼容旧配置：等同 specialTools，不再作为子代理工具白名单 */
+  tools: string[]
   /** 一句话职责（十项卡：职责） */
   role?: string
   /** 该成员可用的技能包（目录名或 slug） */
@@ -636,12 +725,8 @@ export interface AgentConfig {
   allowUi?: boolean
   /** 任务模式：只收窄工具与提示，不扩大权限；缺省 auto */
   taskMode?: AgentTaskMode
-  /** 运行内核：kernel（默认）或 pi（实验，Pi RPC 直接跑对话）。 */
-  engine?: 'kernel' | 'pi'
-  /** Pi 内核允许暴露的原生工具；空数组 = 默认全部（仍受权限档收窄） */
+  /** Pi 专家作为主代理时允许暴露的原生工具；空数组 = 默认全部（仍受权限档收窄） */
   piTools?: string[]
-  /** 代码模式自动准备 Pi worker（外部 CLI 工人）；缺省 true，pi 不在 PATH 时自动跳过 */
-  piAutoRoute?: boolean
   /** 允许内核派发并行子任务 */
   delegate: boolean
   /** 自定义智能体团队成员 */
@@ -650,6 +735,8 @@ export interface AgentConfig {
   maxSteps: number
   /** 单次运行总时长上限（秒），0 表示不限 */
   maxSeconds: number
+  /** 运行中继续发消息：排队到本轮结束，或作为引导插入当前任务 */
+  followUpMode?: 'queue' | 'steer'
   /** 内核单轮会话预算（tokens，按字符粗略估算）；不是模型原生上下文窗口 */
   maxContextTokens?: number
   /** 模型配置库；baseUrl/model/apiKey 是当前配置的兼容镜像 */
@@ -768,7 +855,7 @@ export interface OfficePdfResult {
   data?: Uint8Array
   error?: string
   pages?: number
-  via?: 'com' | 'cache'
+  via?: 'com' | 'cache' | 'direct'
 }
 
 export interface AgentSkill {
@@ -840,6 +927,8 @@ export interface AppUpdateCheckResult {
 
 /** MdPad API（preload 暴露给渲染进程的接口） */
 export interface MdPadApi {
+  /** 打包态 CSP nonce；HTML 预览给内联脚本补这个 nonce，避免放宽整个渲染进程。 */
+  cspNonce: string
   file: {
     open: () => Promise<string[]>
     openPath: (filePath: string) => Promise<FileReadResult>
@@ -1018,7 +1107,7 @@ export interface MdPadApi {
     }) => Promise<AgentProject>
     updateProject: (id: string, patch: { name?: string; paths?: string[]; fileIndex?: string[] }) => Promise<AgentProject>
     archiveProject: (id: string, archived: boolean) => Promise<AgentProject>
-    deleteProject: (id: string) => Promise<void>
+    deleteProject: (id: string, options?: AgentProjectDeleteOptions) => Promise<AgentProjectDeleteResult | null>
     /** 对话：projectId=null 表示普通对话，历史存应用数据目录 */
     listConversations: (projectId?: string | null) => Promise<AgentConversationMeta[]>
     createConversation: (input: { projectId?: string | null; title?: string }) => Promise<AgentConversationMeta>
@@ -1068,6 +1157,13 @@ export interface MdPadApi {
     steer: (conversationId: string | null, text: string) => Promise<boolean>
     /** 审批卡答复：allow=true 对应 Codex 的 accept（Enter），false 对应 reject（Esc） */
     approve: (id: string, allow: boolean, conversationId?: string | null) => Promise<boolean>
+    /** 轮内询问答复：answer 为自由文本，selected 为选中的选项 label */
+    answerQuestion: (
+      id: string,
+      answer: string,
+      conversationId?: string | null,
+      selected?: string[]
+    ) => Promise<boolean>
     /** 回答内核发出的 UI 操控请求 */
     answerUiAction: (conversationId: string, id: string, result: AgentUiActionResult) => Promise<boolean>
     listTools: (all?: boolean) => Promise<AgentToolInfo[]>
@@ -1092,6 +1188,44 @@ export interface MdPadApi {
       rawText?: string
     }) => Promise<{ members: AgentTeamMember[]; message: string }>
     listMemory: (projectId?: string | null) => Promise<AgentMemoryItem[]>
+    memoryCatalog: (projectId?: string | null) => Promise<{
+      global: AgentMemoryCatalog
+      project: AgentMemoryCatalog | null
+    }>
+    migrateMemory: (
+      scope: 'global' | 'project',
+      projectId?: string | null
+    ) => Promise<{ ok: boolean; migrated: number; message: string }>
+    updateMemoryEntry: (
+      scope: 'global' | 'project',
+      id: string,
+      patch: AgentMemoryEntryPatch,
+      projectId?: string | null
+    ) => Promise<{ ok: boolean; id: string; message: string }>
+    archiveMemoryEntry: (
+      scope: 'global' | 'project',
+      id: string,
+      archived?: boolean,
+      projectId?: string | null
+    ) => Promise<{ ok: boolean; id: string; status: string; message: string }>
+    deleteMemoryEntry: (
+      scope: 'global' | 'project',
+      id: string,
+      projectId?: string | null
+    ) => Promise<{ ok: boolean; id: string; message: string }>
+    rebuildMemoryProfile: (
+      scope: 'global' | 'project',
+      projectId?: string | null
+    ) => Promise<{ ok: boolean; chars: number; message: string }>
+    readMemoryEntry: (
+      scope: 'global' | 'project',
+      id: string,
+      projectId?: string | null
+    ) => Promise<string>
+    memoryInjection: (
+      query: string,
+      projectId?: string | null
+    ) => Promise<{ global?: AgentMemoryInjectionPreview; project?: AgentMemoryInjectionPreview }>
     saveMemory: (path: string, content: string) => Promise<void>
     deleteMemory: (path: string) => Promise<void>
     readMemoryProfile: (scope: 'global' | 'project', projectId?: string | null) => Promise<string>

@@ -5,6 +5,8 @@
 
 export interface DiffHunk {
   id: string
+  /** 1-based line number in old content where this hunk starts; can equal oldLines.length + 1 for pure insertion at EOF */
+  oldStart: number
   /** 1-based line number in new content where oldLines appear right before; can equal lines.length + 1 for pure deletion at EOF */
   newStart: number
   /** Number of added lines in new content belonging to this hunk (0 if pure deletion) */
@@ -32,6 +34,7 @@ export function computeDiffHunks(before: string, after: string): DiffHunk[] {
     return [
       {
         id: 'hunk-1',
+        oldStart: 1,
         newStart: 1,
         newCount: b.length,
         oldLines: a,
@@ -63,6 +66,7 @@ export function computeDiffHunks(before: string, after: string): DiffHunk[] {
     return [
       {
         id: 'hunk-1',
+        oldStart: prefix + 1,
         newStart: prefix + 1,
         newCount: bMid.length,
         oldLines: aMid,
@@ -90,12 +94,14 @@ export function computeDiffHunks(before: string, after: string): DiffHunk[] {
   let j = 0
   let curOld: string[] = []
   let curNew: string[] = []
+  let curOldStart = prefix + 1
   let curNewStart = prefix + 1
 
   const flush = (): void => {
     if (!curOld.length && !curNew.length) return
     hunks.push({
       id: `hunk-${hunks.length + 1}`,
+      oldStart: curOldStart,
       newStart: curNewStart,
       newCount: curNew.length,
       oldLines: curOld,
@@ -105,33 +111,170 @@ export function computeDiffHunks(before: string, after: string): DiffHunk[] {
     curNew = []
   }
 
+  const markStart = (): void => {
+    if (!curOld.length && !curNew.length) {
+      curOldStart = prefix + i + 1
+      curNewStart = prefix + j + 1
+    }
+  }
+
   while (i < n && j < m) {
     if (aMid[i] === bMid[j]) {
       flush()
       i += 1
       j += 1
     } else if (dp[(i + 1) * cols + j] >= dp[i * cols + (j + 1)]) {
-      if (!curOld.length && !curNew.length) curNewStart = prefix + j + 1
+      markStart()
       curOld.push(aMid[i])
       i += 1
     } else {
-      if (!curOld.length && !curNew.length) curNewStart = prefix + j + 1
+      markStart()
       curNew.push(bMid[j])
       j += 1
     }
   }
   while (i < n) {
-    if (!curOld.length && !curNew.length) curNewStart = prefix + j + 1
+    markStart()
     curOld.push(aMid[i])
     i += 1
   }
   while (j < m) {
-    if (!curOld.length && !curNew.length) curNewStart = prefix + j + 1
+    markStart()
     curNew.push(bMid[j])
     j += 1
   }
   flush()
   return hunks
+}
+
+export interface DiffDisplayLine {
+  kind: 'context' | 'del' | 'add'
+  oldNo: number | null
+  newNo: number | null
+  text: string
+}
+
+export interface DiffDisplayRow {
+  kind: 'context' | 'change'
+  left: DiffDisplayLine | null
+  right: DiffDisplayLine | null
+}
+
+export interface DiffDisplayHunk {
+  id: string
+  header: string
+  oldStart: number
+  newStart: number
+  oldCount: number
+  newCount: number
+  unifiedLines: DiffDisplayLine[]
+  splitRows: DiffDisplayRow[]
+}
+
+/**
+ * 把逐段 hunk 扩成标准的 @@ -a,b +c,d @@ 视图，并生成并排行。
+ * 只负责展示，不改变逐段接受/拒绝使用的 hunk 边界。
+ */
+export function buildDiffDisplay(
+  before: string,
+  after: string,
+  contextLines = 3
+): DiffDisplayHunk[] {
+  const oldLines = splitLines(before)
+  const newLines = splitLines(after)
+  const hunks = computeDiffHunks(before, after)
+
+  return hunks.map((hunk) => {
+    const oldLen = hunk.oldLines.length
+    const newLen = hunk.newLines.length
+    const pre = Math.max(
+      0,
+      Math.min(contextLines, hunk.oldStart - 1, hunk.newStart - 1)
+    )
+    const post = Math.max(
+      0,
+      Math.min(
+        contextLines,
+        oldLines.length - (hunk.oldStart + oldLen - 1),
+        newLines.length - (hunk.newStart + newLen - 1)
+      )
+    )
+    const oldStart = hunk.oldStart - pre
+    const newStart = hunk.newStart - pre
+    const oldCount = pre + oldLen + post
+    const newCount = pre + newLen + post
+
+    const unifiedLines: DiffDisplayLine[] = []
+    const splitRows: DiffDisplayRow[] = []
+    const pushContext = (oldNo: number, newNo: number, text: string): void => {
+      const line: DiffDisplayLine = { kind: 'context', oldNo, newNo, text }
+      unifiedLines.push(line)
+      splitRows.push({ kind: 'context', left: line, right: line })
+    }
+
+    for (let i = 0; i < pre; i += 1) {
+      pushContext(oldStart + i, newStart + i, oldLines[oldStart + i - 1] ?? '')
+    }
+
+    for (let i = 0; i < oldLen; i += 1) {
+      unifiedLines.push({
+        kind: 'del',
+        oldNo: hunk.oldStart + i,
+        newNo: null,
+        text: hunk.oldLines[i] ?? ''
+      })
+    }
+    for (let i = 0; i < newLen; i += 1) {
+      unifiedLines.push({
+        kind: 'add',
+        oldNo: null,
+        newNo: hunk.newStart + i,
+        text: hunk.newLines[i] ?? ''
+      })
+    }
+
+    const changedRows = Math.max(oldLen, newLen)
+    for (let i = 0; i < changedRows; i += 1) {
+      const left: DiffDisplayLine | null =
+        i < oldLen
+          ? {
+              kind: 'del',
+              oldNo: hunk.oldStart + i,
+              newNo: null,
+              text: hunk.oldLines[i] ?? ''
+            }
+          : null
+      const right: DiffDisplayLine | null =
+        i < newLen
+          ? {
+              kind: 'add',
+              oldNo: null,
+              newNo: hunk.newStart + i,
+              text: hunk.newLines[i] ?? ''
+            }
+          : null
+      splitRows.push({ kind: 'change', left, right })
+    }
+
+    for (let i = 0; i < post; i += 1) {
+      pushContext(
+        hunk.oldStart + oldLen + i,
+        hunk.newStart + newLen + i,
+        oldLines[hunk.oldStart + oldLen + i - 1] ?? ''
+      )
+    }
+
+    return {
+      id: hunk.id,
+      header: `@@ -${oldStart},${oldCount} +${newStart},${newCount} @@`,
+      oldStart,
+      newStart,
+      oldCount,
+      newCount,
+      unifiedLines,
+      splitRows
+    }
+  })
 }
 
 export function applyAcceptHunk(hunks: DiffHunk[], hunkId: string): DiffHunk[] {
@@ -155,7 +298,11 @@ export function applyRejectHunk(
   const delta = target.oldLines.length - delCount
   const nextHunks = hunks
     .filter((h) => h.id !== hunkId)
-    .map((h) => (h.newStart > target.newStart ? { ...h, newStart: Math.max(1, h.newStart + delta) } : h))
+    .map((h) =>
+      h.newStart > target.newStart
+        ? { ...h, newStart: Math.max(1, h.newStart + delta) }
+        : h
+    )
 
   return {
     content: lines.join(eol),

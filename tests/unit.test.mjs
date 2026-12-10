@@ -11,6 +11,8 @@ import { fileURLToPath } from 'node:url'
 const require = createRequire(import.meta.url)
 const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), '.build')
 const bridge = require(path.join(dir, 'agentBridge.cjs'))
+const cliMain = require(path.join(dir, 'cliMain.cjs'))
+const piHostBridge = require(path.join(dir, 'piHostBridge.cjs'))
 const { matchSearchText, isAsciiPinyinQuery } = require(path.join(dir, 'searchMatch.cjs'))
 const { normalizePathKey, fileNameOf } = require(path.join(dir, 'pathUtils.cjs'))
 const { normalizeTabSize, normalizeLeadingTabs } = require(path.join(dir, 'markdownCompat.cjs'))
@@ -27,7 +29,10 @@ const { normalizeAgentConfig,
   detectAllowOverwrite,
   DEFAULT_AGENT_CONFIG
 } = require(path.join(dir, 'agentProtocol.cjs'))
-const { diffWorkspace, lineDiff } = require(path.join(dir, 'diff.cjs'))
+const { diffWorkspace, lineDiff, snapshotWorkspace } = require(path.join(dir, 'diff.cjs'))
+const { buildMemoryDistillMessages, parseMemoryBatch } = require(path.join(dir, 'memoryDistill.cjs'))
+const { exportOfficePdf } = require(path.join(dir, 'officePdf.cjs'))
+const { OFFICE_EXTENSION_SET } = require(path.join(dir, 'officeExtensions.cjs'))
 const { resolveImageSrc, toDisplaySrc, dirOf, normalizePath } = require(path.join(dir, 'imagePath.cjs'))
 const { scanImageRefs, looksLikeImage, unwrapImageSrc, imageExtLabel } = require(path.join(dir, 'imageRef.cjs'))
 const { compareVersions, isVersionNewer } = require(path.join(dir, 'versionCompare.cjs'))
@@ -451,6 +456,286 @@ test('AiChatPane：末条回答只复制本轮问答，顶部保留整段对话�
   assert.ok(source.includes('conversationTranscript()'))
 })
 
+test('AiChatPane：大纲窗口化、悬停峰、滚轮不滚对话、排队模式进设置、运行态等进程退出再解锁', () => {
+  const pane = fs.readFileSync(
+    path.join(process.cwd(), 'src/renderer/src/components/AiChatPane.vue'),
+    'utf-8'
+  )
+  // 右侧定位条超过阈值后固定显示一段刻度；悬停只出峰，点击才跳转，滚轮不碰对话
+  assert.ok(pane.includes('const OUTLINE_MAX_TICKS = 14'))
+  assert.ok(pane.includes('function outlineTickTop'))
+  assert.ok(pane.includes('function outlinePeak'))
+  assert.ok(pane.includes('function outlineTickStyle'))
+  assert.equal(pane.includes('function centerOutlineWindow'), false)
+  assert.ok(pane.includes('function revealOutlineWindow'))
+  assert.ok(pane.includes('function onOutlineTickEnter'))
+  assert.ok(pane.includes('v-for="(round, index) in outlineVisibleRounds"'))
+  assert.ok(pane.includes('outlineWindowStart.value = Number.MAX_SAFE_INTEGER'))
+  assert.ok(pane.includes(':style="outlineTickStyle(index, round.index - 1)"'))
+  assert.ok(pane.includes('outlineActiveEdge'))
+  assert.ok(pane.includes('onOutlineWheel'))
+  assert.ok(pane.includes('@mousemove="onOutlineTickEnter'))
+  assert.ok(pane.includes('outlineWindowStart.value = next'))
+  assert.equal(pane.includes('outlineHover.value = next'), false)
+  assert.equal(pane.includes('outlineWheelLockUntil'), false)
+  assert.ok(pane.includes('function scheduleOutlineActive'))
+  assert.ok(pane.includes('contain-intrinsic-size: auto 520px'))
+  assert.equal(pane.includes('scrollOutlineWindow($event.deltaY)'), false)
+  assert.equal(pane.includes('scrollBy({ top: event.deltaY'), false)
+  assert.ok(pane.includes('ai-back-bottom'))
+  assert.ok(pane.includes('function pinConversationBottom'))
+  assert.ok(pane.includes('@click="jumpToBottom"'))
+  // 排队/引导开关挪到设置，输入区不再出现会闪烁的模式按钮
+  assert.equal(pane.includes('ai-followup-mode'), false)
+  assert.ok(pane.includes("form.followUpMode === 'steer'"))
+  // 旧进程仍在收尾时，启动失败的消息要回队，而不是留下“已有一个任务在运行”的错误气泡
+  assert.ok(pane.includes("message.includes('已有一个任务在运行')"))
+  assert.ok(pane.includes('queuedMessages.value = ['))
+
+  const session = fs.readFileSync(path.join(process.cwd(), 'src/renderer/src/aiChatSession.ts'), 'utf-8')
+  // 运行态只能由 agent:exit 解锁；run_end/result 提前解锁会让排队消息撞主进程的运行锁
+  const runEnd = session.slice(session.indexOf("case 'run_end'"), session.indexOf('default:', session.indexOf("case 'run_end'")))
+  assert.equal(runEnd.includes('setConversationRunning'), false)
+  const result = session.slice(session.indexOf("case 'result'"), session.indexOf("case 'run_end'"))
+  assert.equal(result.includes('setConversationRunning'), false)
+  // 30 turns 等于 15 轮；上限提高到 200，避免正常长对话被腰斩
+  assert.ok(session.includes('export const MAX_TURNS = 200'))
+})
+
+test('1.8.0-alpha.5：流式输出不再深遍历整段会话，Markdown 历史走缓存', () => {
+  const pane = fs.readFileSync(
+    path.join(process.cwd(), 'src/renderer/src/components/AiChatPane.vue'),
+    'utf-8'
+  )
+  const session = fs.readFileSync(path.join(process.cwd(), 'src/renderer/src/aiChatSession.ts'), 'utf-8')
+
+  // 每个 token 都深度遍历 1MB 会话，是侧栏/切换/滚动一起卡死的根因。
+  assert.equal(/watch\(\s*messages,[\s\S]{0,320}?deep:\s*true/.test(pane), false)
+  assert.equal(/watch\(\s*messages,[\s\S]{0,320}?deep:\s*true/.test(session), false)
+
+  // 历史回答与过程文本必须走缓存；流式当前回合只渲染末尾窗口。
+  assert.ok(pane.includes('const markdownCache = new Map'))
+  assert.ok(pane.includes('function answerMarkdown'))
+  assert.ok(pane.includes('function activityMarkdown'))
+  assert.ok(pane.includes('LIVE_ANSWER_RENDER_LIMIT'))
+
+  // 流式正文先合并再刷 UI；缓存里保留“活”的回合，不能复制成 stopped。
+  assert.ok(session.includes('function flushStreamDeltas'))
+  assert.ok(session.includes('function queueStreamDelta'))
+  assert.ok(session.includes('conversationCache.set(id, turns)'))
+  assert.equal(session.includes('conversationCache.set(id, validTurns(plain))'), false)
+  assert.ok(session.includes('const liveRun = conversationId ? isConversationRunning(conversationId) : false'))
+})
+
+test('1.7.37：HTML 预览刷新/跳转护栏、选项卡总数口径、文件卡只认写入', () => {
+  const preview = fs.readFileSync(
+    path.join(process.cwd(), 'src/renderer/src/components/PreviewPane.vue'),
+    'utf-8'
+  )
+  // HTML 预览必须有真正重建 iframe 的刷新入口，并拦住 iframe 内整页导航
+  assert.ok(preview.includes('function refreshHtmlPreview()'))
+  assert.ok(preview.includes('const htmlFrameKey = ref(0)'))
+  assert.ok(preview.includes('@load="onHtmlFrameLoad"'))
+  assert.ok(preview.includes('__mdpadHtmlNav'))
+  assert.ok(preview.includes('已拦截预览内跳转'))
+  assert.ok(preview.includes('onHtmlFrameMessage'))
+
+  const bridge = fs.readFileSync(path.join(process.cwd(), 'src/renderer/src/agentUiBridge.ts'), 'utf-8')
+  // count 是打开总数，visibleCount 只能是横向可见数
+  assert.ok(bridge.includes('count: all.length'))
+  assert.ok(bridge.includes('inScopeCount'))
+  assert.ok(bridge.includes('args.include_other !== false'))
+  // 1.7.38：可见性拆成 full/partial/hidden，并新增滚动动作
+  assert.ok(bridge.includes('visibleCount = fullyVisibleCount + partiallyVisibleCount'))
+  assert.ok(bridge.includes('不能当总数'))
+  assert.ok(bridge.includes('fullyVisibleCount'))
+  assert.ok(bridge.includes("case 'ui_scroll_tabs'"))
+  assert.ok(fs.existsSync(path.join(process.cwd(), 'src/renderer/src/components/DiffCompareDialog.vue')))
+
+  const session = fs.readFileSync(path.join(process.cwd(), 'src/renderer/src/aiChatSession.ts'), 'utf-8')
+  // 文件卡只收工具写入/生成；不再把正文提到的文件一律附卡
+  assert.ok(session.includes('FILE_CARD_WRITE_TOOLS'))
+  assert.ok(session.includes('已生成|已写入|已保存|已修改|已更新|已创建|已导出'))
+  assert.equal(session.includes('for (const file of files) if (text.includes(file.name)) add(file)'), false)
+
+  const workspace = fs.readFileSync(path.join(process.cwd(), 'src/renderer/src/aiWorkspace.ts'), 'utf-8')
+  // 重启/重装后先恢复最后一次打开的对话，而不是回退到项目第一条
+  assert.ok(workspace.includes('LAST_CONVERSATION_KEY'))
+  assert.ok(workspace.includes('lastConversation()'))
+
+  const pane = fs.readFileSync(
+    path.join(process.cwd(), 'src/renderer/src/components/AiChatPane.vue'),
+    'utf-8'
+  )
+  // 没有 usage 时显示“—”，不再把空数据伪装成 0%
+  assert.ok(pane.includes('percentLabel: hasUsage'))
+  assert.ok(pane.includes('contextState.percentLabel'))
+  assert.ok(pane.includes('本轮写入 / 生成'))
+})
+
+test('1.7.38：修改审查前后对比、选项卡滚动与记忆沉淀过滤', () => {
+  const editor = fs.readFileSync(
+    path.join(process.cwd(), 'src/renderer/src/components/EditorPane.vue'),
+    'utf-8'
+  )
+  assert.ok(editor.includes('DiffCompareDialog'))
+  assert.ok(editor.includes('前后对比'))
+  assert.ok(editor.includes('jumpToDiffHunk'))
+  const dialog = fs.readFileSync(
+    path.join(process.cwd(), 'src/renderer/src/components/DiffCompareDialog.vue'),
+    'utf-8'
+  )
+  assert.ok(dialog.includes('修改前'))
+  assert.ok(dialog.includes('修改后'))
+  assert.ok(dialog.includes('buildDiffDisplay'))
+  assert.ok(dialog.includes('diff-hunk-range'))
+  assert.ok(dialog.includes('diff-split'))
+  assert.ok(dialog.includes('diff-unified'))
+  assert.ok(dialog.includes('标准 unified diff'))
+
+  const bridge = fs.readFileSync(path.join(process.cwd(), 'src/renderer/src/agentUiBridge.ts'), 'utf-8')
+  assert.ok(bridge.includes('visibility: fullyInside ? \'full\' : overlaps ? \'partial\' : \'hidden\''))
+  assert.ok(bridge.includes('fullyVisibleIds'))
+  assert.ok(bridge.includes('canScrollLeft'))
+  assert.ok(bridge.includes('targetOffset - (container.clientWidth - targetRect.width) / 2'))
+
+  const kernelUiPath = path.join(process.cwd(), '..', 'agent-kernel', 'agent_kernel', 'tools', 'ui.py')
+  if (fs.existsSync(kernelUiPath)) {
+    const kernelUi = fs.readFileSync(kernelUiPath, 'utf-8')
+    assert.ok(kernelUi.includes('"ui_scroll_tabs"'))
+    assert.ok(kernelUi.includes('visibility=full/partial/hidden'))
+  }
+
+  const mainBridge = fs.readFileSync(path.join(process.cwd(), 'src/main/agentBridge.ts'), 'utf-8')
+  assert.ok(mainBridge.includes('const pendingFiles = files.filter'))
+  assert.ok(mainBridge.includes('maybeAutoDistillMemory'))
+  const memoryDistill = fs.readFileSync(path.join(process.cwd(), 'src/main/memoryDistill.ts'), 'utf-8')
+  assert.ok(memoryDistill.includes('丢弃寒暄、一次性任务、报错流水账和重复内容'))
+  assert.ok(memoryDistill.includes('{"operations":[...]}'))
+})
+
+test('1.7.40：HTML 脚本默认执行、单次重载、加载反馈与宿主提示', () => {
+  const preview = fs.readFileSync(
+    path.join(process.cwd(), 'src/renderer/src/components/PreviewPane.vue'),
+    'utf-8'
+  )
+  // 默认执行脚本：由 JS 生成主体的页面打开即可显示，不再要求用户先找勾选框
+  assert.ok(preview.includes('const allowHtmlScripts = ref(true)'))
+  assert.ok(preview.includes("const htmlFrameSandbox = ref('allow-scripts')"))
+  assert.equal(preview.includes('const allowHtmlScripts = ref(false)'), false)
+  // sandbox 与 key 必须同一次刷新切换，避免勾选执行脚本时二次重载导致黑屏
+  assert.ok(preview.includes('const htmlFrameSandbox = ref'))
+  assert.ok(preview.includes('function setHtmlScripts'))
+  assert.ok(preview.includes('htmlFrameSandbox.value = enabled ?'))
+  assert.ok(preview.includes(':sandbox="htmlFrameSandbox"'))
+  assert.ok(preview.includes('@change="onHtmlScriptToggle"'))
+  // 重载期间要有明确反馈，并给 Canvas 页面补发 resize
+  assert.ok(preview.includes('preview-html-loading'))
+  assert.ok(preview.includes('正在运行页面脚本…'))
+  assert.ok(preview.includes('function htmlResizeKick'))
+  assert.ok(preview.includes("dispatchEvent(new Event('resize'))"))
+  // 打包态 CSP 仍保持 script-src 'self'，只给预览里的 script 补启动 nonce
+  assert.ok(preview.includes('function applyHtmlScriptNonce'))
+  assert.ok(preview.includes('window.mdpad?.cspNonce'))
+  const main = fs.readFileSync(path.join(process.cwd(), 'src/main/index.ts'), 'utf-8')
+  assert.ok(main.includes('randomBytes(16).toString'))
+  assert.ok(main.includes("script-src 'self' 'nonce-${cspNonce}'"))
+  assert.ok(main.includes('additionalArguments: [`--mdpad-csp-nonce=${cspNonce}`]'))
+  const preload = fs.readFileSync(path.join(process.cwd(), 'src/preload/index.ts'), 'utf-8')
+  assert.ok(preload.includes('cspNonce,'))
+  const types = fs.readFileSync(path.join(process.cwd(), 'src/shared/types.ts'), 'utf-8')
+  assert.ok(types.includes('cspNonce: string'))
+
+  const guide = fs.readFileSync(
+    path.join(process.cwd(), 'src/renderer/src/components/FeatureGuideDialog.vue'),
+    'utf-8'
+  )
+  assert.ok(guide.includes('Markdown + HTML 预览'))
+  assert.ok(guide.includes('默认执行页面脚本'))
+  assert.ok(guide.includes('取消「执行脚本」'))
+  assert.equal(guide.includes('默认只显示静态内容'), false)
+  assert.equal(guide.includes('不把 HTML 文件当作网页渲染'), false)
+
+  const bridge = fs.readFileSync(path.join(process.cwd(), 'src/main/agentBridge.ts'), 'utf-8')
+  assert.ok(bridge.includes('HTML 预览：工具栏「执行脚本」开关'))
+  assert.ok(bridge.includes('默认开启'))
+  assert.ok(bridge.includes('不要直接改用系统浏览器'))
+})
+
+test('1.7.41：完成态思考折叠与标准 unified diff', () => {
+  const pane = fs.readFileSync(
+    path.join(process.cwd(), 'src/renderer/src/components/AiChatPane.vue'),
+    'utf-8'
+  )
+  assert.ok(pane.includes('function isLiveReasoning'))
+  assert.ok(pane.includes('function traceReasoningLabel'))
+  assert.ok(pane.includes("turn.status === 'running' &&"))
+  assert.ok(pane.includes('item.status === \'running\''))
+  assert.ok(pane.includes('`trace-${turn.id}-${turn.status}`'))
+
+  const session = fs.readFileSync(
+    path.join(process.cwd(), 'src/renderer/src/aiChatSession.ts'),
+    'utf-8'
+  )
+  assert.ok(session.includes('function closeRunningReasoning'))
+  assert.ok(session.includes("closeRunningReasoning(turn, ok ? 'ok' : 'error')"))
+  assert.ok(session.includes("kind: 'reasoning', text, status: 'ok'"))
+
+  const dialog = fs.readFileSync(
+    path.join(process.cwd(), 'src/renderer/src/components/DiffCompareDialog.vue'),
+    'utf-8'
+  )
+  assert.ok(dialog.includes('buildDiffDisplay'))
+  assert.ok(dialog.includes('diff-view-switch'))
+  assert.ok(dialog.includes('diff-unified'))
+  assert.ok(dialog.includes('hunk.header'))
+  assert.ok(dialog.includes('复制 unified'))
+
+  const hunks = fs.readFileSync(
+    path.join(process.cwd(), 'src/shared/diffHunks.ts'),
+    'utf-8'
+  )
+  assert.ok(hunks.includes('oldStart: number'))
+  assert.ok(hunks.includes('export function buildDiffDisplay'))
+  assert.ok(hunks.includes('header: `@@ -'))
+
+  const compactionLoop = fs.readFileSync(
+    path.join(process.cwd(), '..', 'agent-kernel/agent_kernel/core/loop.py'),
+    'utf-8'
+  )
+  assert.ok(compactionLoop.includes('summary=outcome.summary[:1200]'))
+  assert.ok(session.includes('const summary = textOf(event.summary)'))
+  assert.ok(session.includes('entry.detail = summary'))
+})
+
+test('Sidebar / CategoryTree：分类与历史标题整行可折叠，操作按钮不误触', () => {
+  const sidebar = fs.readFileSync(
+    path.join(process.cwd(), 'src/renderer/src/components/Sidebar.vue'),
+    'utf-8'
+  )
+  assert.ok(sidebar.includes('class="compact-head history-head" @click="toggleHistory"'))
+  assert.ok(sidebar.includes('@click.stop="toggleHistory"'))
+
+  const category = fs.readFileSync(
+    path.join(process.cwd(), 'src/renderer/src/components/CategoryTree.vue'),
+    'utf-8'
+  )
+  assert.ok(category.includes('@click="onCategoryHeadClick"'))
+  assert.ok(category.includes('function onCategoryHeadClick'))
+})
+
+test('项目删除对话框提供删除 / 迁移 / 导出 ZIP 三条明确路径', () => {
+  const source = fs.readFileSync(
+    path.join(process.cwd(), 'src/renderer/src/components/ProjectDeleteDialog.vue'),
+    'utf-8'
+  )
+  assert.ok(source.includes('删除所有对话'))
+  assert.ok(source.includes('迁移到其他项目'))
+  assert.ok(source.includes('导出 ZIP 后删除'))
+  assert.ok(source.includes("mode === 'move'"))
+  assert.ok(source.includes("mode === 'export'"))
+})
+
 test('AgentSettings：团队编辑抽屉化，授权工具/技能/模型都走独立选择页', () => {
   const source = fs.readFileSync(
     path.join(process.cwd(), 'src/renderer/src/components/AgentSettings.vue'),
@@ -667,6 +952,50 @@ test('diff：新增、修改、删除均进入审查，未变文件不产生噪�
   assert.ok(lineDiff('', 'x\n').includes('+x'))
 })
 
+test('diff：工作区快照受总字节预算约束，不会把主进程读穿', async () => {
+  const fs = await import('node:fs')
+  const os = await import('node:os')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mdpad-snapshot-budget-'))
+  try {
+    const chunk = 'x'.repeat(512 * 1024)
+    for (let i = 0; i < 26; i += 1) {
+      fs.writeFileSync(path.join(root, `f${i}.txt`), chunk)
+    }
+    const snapshot = snapshotWorkspace(root)
+    const total = [...snapshot.values()].reduce((sum, text) => sum + text.length, 0)
+    assert.ok(total <= 12 * 1024 * 1024, `快照总字节超预算：${total}`)
+    assert.ok(snapshot.size < 26, `预算没有生效，仍读了 ${snapshot.size} 个文件`)
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('长对话窗口化：只挂最近回合，轨迹展开才渲染；旧对话落盘合并', async () => {
+  const fs = await import('node:fs')
+  const pane = fs.readFileSync(
+    path.join(process.cwd(), 'src/renderer/src/components/AiChatPane.vue'),
+    'utf-8'
+  )
+  assert.ok(pane.includes('const INITIAL_VISIBLE_TURNS = 12'))
+  assert.ok(pane.includes('const visibleMessages = computed'))
+  assert.ok(pane.includes('v-for="turn in visibleMessages"'))
+  assert.ok(pane.includes('v-if="isTraceExpanded(turn)"'))
+  assert.ok(pane.includes('ai-load-earlier'))
+  const session = fs.readFileSync(
+    path.join(process.cwd(), 'src/renderer/src/aiChatSession.ts'),
+    'utf-8'
+  )
+  assert.ok(session.includes('scheduleConversationPersist'))
+  assert.ok(session.includes('flushAllScheduledPersist'))
+  assert.ok(session.includes('if (cached) scheduleConversationPersist(convId, cached, 1200)'))
+  const css = fs.readFileSync(path.join(process.cwd(), 'src/renderer/src/assets/main.css'), 'utf-8')
+  assert.equal(css.includes('width 0.24s cubic-bezier'), false, '侧栏仍在逐帧过渡宽度')
+  const main = fs.readFileSync(path.join(process.cwd(), 'src/main/index.ts'), 'utf-8')
+  assert.ok(main.includes('renderer-auto-reload'), '渲染进程崩溃后没有自动恢复')
+  assert.ok(main.includes('mainWindow.reload()'), '崩溃恢复没有重新加载界面')
+  assert.ok(main.includes("details.reason === 'clean-exit'"), '正常关闭也会被当成崩溃重载')
+})
+
 test('agentProtocol：坏行一律返回 null，好行原样通过', () => {
   assert.equal(parseEventLine(''), null)
   assert.equal(parseEventLine('   '), null)
@@ -739,13 +1068,57 @@ test('agentProjects：项目多目录解析成主工作区 + 附加根，普通�
     assert.equal(readConversation(conv.id).turns[0].text, '你好')
     assert.equal(readConversation(conv2.id).turns[0].text, '另一条')
 
-    // 删除项目不能带走历史：对话降级为普通对话
-    deleteProject(project.id)
-    assert.equal(listConversations(null).length, 2)
+    // 删除项目时必须显式选择对话去向：迁到另一个真实项目，不能降级成与项目并列的普通对话
+    const target = createProject({ name: '迁移目标', paths: [] })
+    const moved = deleteProject(project.id, { mode: 'move', targetProjectId: target.id })
+    assert.equal(moved.mode, 'move')
+    assert.equal(moved.conversations, 2)
+    assert.equal(listConversations(null).length, 0)
+    assert.equal(listConversations(target.id).length, 2)
+    assert.equal(readConversation(conv.id).turns[0].text, '你好')
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
     fs.rmSync(a, { recursive: true, force: true })
     fs.rmSync(b, { recursive: true, force: true })
+  }
+})
+
+test('agentProjects：导出 ZIP 成功后才删除项目与对话，直接删除模式也不留下孤儿对话', async () => {
+  const fs = await import('node:fs')
+  const os = await import('node:os')
+  const AdmZip = (await import('adm-zip')).default
+  const { initAgentStore, createProject, createConversation, saveConversation, listProjects, listConversations, deleteProject } =
+    require(path.join(dir, 'agentProjects.cjs'))
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mdpad-agent-export-'))
+  const zipPath = path.join(root, '项目对话.zip')
+  try {
+    initAgentStore(root)
+    const project = createProject({ name: '导出项目', paths: [] })
+    const conv = createConversation({ projectId: project.id, title: '要导出的对话' })
+    saveConversation(conv.id, { turns: [{ id: 't1', role: 'user', text: '保留这段' }] })
+
+    const result = deleteProject(project.id, { mode: 'export', exportPath: zipPath })
+    assert.equal(result.mode, 'export')
+    assert.equal(result.conversations, 1)
+    assert.ok(fs.existsSync(zipPath))
+    assert.equal(listProjects().length, 0)
+    assert.equal(listConversations().length, 0)
+
+    const names = new AdmZip(zipPath).getEntries().map((entry) => entry.entryName)
+    assert.ok(names.includes('project.json'))
+    assert.ok(names.includes('manifest.json'))
+    assert.ok(names.includes(`conversations/${conv.id}.json`))
+    assert.ok(names.includes(`conversations/${conv.id}.md`))
+
+    const again = createProject({ name: '直接删除项目', paths: [] })
+    const doomed = createConversation({ projectId: again.id })
+    deleteProject(again.id, { mode: 'delete' })
+    assert.equal(listProjects().length, 0)
+    assert.equal(listConversations().length, 0)
+    assert.ok(!fs.existsSync(path.join(root, 'conversations', `${doomed.id}.json`)), '对话文件应随项目删除')
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
   }
 })
 
@@ -809,6 +1182,12 @@ test('agentProjects：手动排序只改同项目顺序，归档不删数据，�
     const categoryScope = resolveRunScope(categoryProject.id, null)
     assert.equal(categoryScope.workspace.startsWith(root), true)
     assert.deepEqual(categoryScope.files, [path.resolve(indexed)])
+
+    // 同一分类只允许一个项目：重复从分类创建时必须被主进程拦住
+    assert.throws(
+      () => createProject({ name: '重复分类项目', paths: [], categoryId: 'cat-1', fileIndex: [indexed] }),
+      /已经创建过项目/
+    )
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
     fs.rmSync(outside, { recursive: true, force: true })
@@ -834,6 +1213,36 @@ test('historyStore：删除历史只移除打开记录，不删除磁盘文件',
     removeHistory(file)
     assert.equal((await listHistory()).length, 0)
     assert.ok(fs.existsSync(file), '删除历史记录不应删除磁盘文件')
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('historyStore：正文搜索异步读取，跳过缺失与超大文件', async () => {
+  const fs = await import('node:fs')
+  const os = await import('node:os')
+  const { initSettingsStore } = require(path.join(dir, 'settingsStore.cjs'))
+  const { initHistoryStore, addHistory, searchHistoryContent } = require(path.join(dir, 'historyStore.cjs'))
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mdpad-history-search-'))
+  const plain = path.join(root, 'plain.md')
+  const utf16 = path.join(root, 'utf16.md')
+  const large = path.join(root, 'large.md')
+  const missing = path.join(root, 'missing.md')
+  fs.writeFileSync(plain, '# 普通\n这里有 needle 关键词\n', 'utf8')
+  fs.writeFileSync(utf16, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('UTF16 needle 内容', 'utf16le')]))
+  fs.writeFileSync(large, `needle\n${'x'.repeat(2 * 1024 * 1024 + 1)}`, 'utf8')
+  try {
+    initSettingsStore(root)
+    initHistoryStore(root)
+    addHistory({ filePath: plain, fileName: 'plain.md', fileSize: 30, fileCategory: 'markdown' })
+    addHistory({ filePath: utf16, fileName: 'utf16.md', fileSize: 30, fileCategory: 'markdown' })
+    addHistory({ filePath: large, fileName: 'large.md', fileSize: 2 * 1024 * 1024 + 6, fileCategory: 'markdown' })
+    addHistory({ filePath: missing, fileName: 'missing.md', fileSize: 1, fileCategory: 'markdown' })
+
+    const hits = await searchHistoryContent('needle')
+    assert.deepEqual(hits.map((item) => item.fileName).sort(), ['plain.md', 'utf16.md'])
+    assert.ok(hits.every((item) => item.excerpt.includes('needle')))
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }
@@ -917,13 +1326,24 @@ test('markdownRenderer：HTML 导出保留进度卡与任务勾选', () => {
 })
 
 test('diffHunks：逐段计算与拒绝/接受偏移准确', () => {
-  const { computeDiffHunks, applyRejectHunk, applyAcceptHunk } = require(path.join(dir, 'diffHunks.cjs'))
+  const { computeDiffHunks, applyRejectHunk, applyAcceptHunk, buildDiffDisplay } = require(path.join(dir, 'diffHunks.cjs'))
   const before = ['line1', 'old2', 'line3', 'line4', 'old5', 'old6', 'line7'].join('\n')
   const after = ['line1', 'new2', 'new2b', 'line3', 'line4', 'new5', 'line7'].join('\n')
   const hunks = computeDiffHunks(before, after)
   assert.equal(hunks.length, 2)
+  assert.equal(hunks[0].oldStart, 2)
+  assert.equal(hunks[0].newStart, 2)
+  assert.equal(hunks[1].oldStart, 5)
+  assert.equal(hunks[1].newStart, 6)
   assert.deepEqual(hunks[0].oldLines, ['old2'])
   assert.deepEqual(hunks[0].newLines, ['new2', 'new2b'])
+  const display = buildDiffDisplay(before, after)
+  assert.equal(display.length, 2)
+  assert.match(display[0].header, /^@@ -\d+,\d+ \+\d+,\d+ @@$/)
+  assert.ok(display[0].unifiedLines.some((line) => line.kind === 'context'))
+  assert.ok(display[0].unifiedLines.some((line) => line.kind === 'del'))
+  assert.ok(display[0].unifiedLines.some((line) => line.kind === 'add'))
+  assert.ok(display[0].splitRows.some((row) => row.left && row.right))
   // 拒绝第一段后，第二段行号应自动偏移并能正确拒绝/接受
   const rejected = applyRejectHunk(after, hunks, hunks[0].id)
   assert.equal(rejected.hunks.length, 1)
@@ -1099,6 +1519,57 @@ test('agentProtocol：网络、子智能体、并行工具数参数正确透传'
   assert.equal(args[args.indexOf('--global-memory-dir') + 1], 'F:/data/memory/global')
 })
 
+test('agentProtocol：专家是基础工具 + 特殊工具，CLI 默认可当主代理', () => {
+  const cfg = normalizeAgentConfig({
+    workspaceRoot: 'F:/docs',
+    dataDir: 'F:/data',
+    demo: true,
+    teamMembers: [
+      { id: 'doc-expert', name: '文档专家', runner: 'builtin', tools: ['doc_create'], maxSteps: 8 },
+      { id: 'pi-worker', name: 'Pi', runner: 'cli', cliCommand: 'pi.cmd', cliArgs: '--print {task}' }
+    ]
+  })
+  assert.equal(cfg.teamMembers[0].mainAgentEligible, true)
+  assert.deepEqual(cfg.teamMembers[0].baseTools, ['*'])
+  assert.deepEqual(cfg.teamMembers[0].specialTools, ['doc_create'])
+  assert.equal(cfg.teamMembers[1].mainAgentEligible, true)
+  assert.equal(cliMain.cliMainEligibilityError(cfg.teamMembers[1]), null)
+  assert.match(cliMain.cliMainEligibilityError({ ...cfg.teamMembers[1], mainAgentEligible: false }), /没有启用主代理资格/)
+  assert.equal(cliMain.cliMainEligibilityError({ runner: 'builtin', mainAgentEligible: false }), null)
+
+  const limited = buildKernelArgs(
+    normalizeAgentConfig({ ...cfg, allowedTools: ['fs_read'] }),
+    '做文档',
+    undefined,
+    [],
+    [],
+    '',
+    '',
+    [],
+    [],
+    'F:/data/memory/p1',
+    true,
+    { memberTools: ['doc_create'] }
+  )
+  assert.equal(limited[limited.indexOf('--allow-tools') + 1], 'fs_read,doc_create')
+
+  const allBase = buildKernelArgs(
+    normalizeAgentConfig({ ...cfg, allowedTools: [] }),
+    '做文档',
+    undefined,
+    [],
+    [],
+    '',
+    '',
+    [],
+    [],
+    'F:/data/memory/p1',
+    true,
+    { memberTools: ['doc_create'] }
+  )
+  assert.equal(allBase.includes('--allow-tools'), false)
+})
+
 test('agentProtocol：对话级命令与一次性授权都进内核参数，且不重复', () => {
   const cfg = normalizeAgentConfig({ workspaceRoot: 'F:/docs', dataDir: 'F:/data', demo: true, shellAllowlist: ['pytest'] })
   const args = buildKernelArgs(cfg, '继续', undefined, [], [], '', '', [], [], 'F:/data/memory/p1', true, {
@@ -1176,3 +1647,240 @@ test('contextUsage：分类合计与顶部实际占比对齐，差额进入其�
   assert.ok(estimatedHigher.segments.every((item) => item.key !== 'other'))
   assert.equal(Math.round(estimatedHigher.segments.reduce((sum, item) => sum + item.value, 0)), 80_000)
 })
+
+test('memoryDistill：批次提示词带来源约束，解析兼容代码围栏', () => {
+  const messages = buildMemoryDistillMessages({
+    scope: 'global',
+    profile: '# 画像\n- 旧事实',
+    entries: [{ id: 'G-1', title: '标题', body: '正文', source: ['inbox/a.md'] }],
+    samples: '### inbox/a.md\n新事实'
+  })
+  assert.ok(messages.system.includes('严格 JSON'))
+  assert.ok(messages.user.includes('偏好与表达风格'))
+  assert.ok(messages.user.includes('inbox/'))
+  assert.ok(messages.user.includes('[G-1] 标题'))
+  assert.ok(messages.user.includes('新事实'))
+
+  const operations = parseMemoryBatch('```json\n{"operations":[{"op":"create","title":"x"}]}\n```')
+  assert.equal(operations.length, 1)
+  assert.equal(operations[0].op, 'create')
+  assert.deepEqual(parseMemoryBatch('不是 JSON'), [])
+  assert.deepEqual(parseMemoryBatch('{"operations":[]}'), [])
+})
+
+test('PDF 纳入 Office 标签并直接返回原文件字节', async () => {
+  assert.ok(OFFICE_EXTENSION_SET.has('pdf'))
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mdpad-pdf-test-'))
+  try {
+    const file = path.join(tmpDir, 'sample.pdf')
+    fs.writeFileSync(file, Buffer.from('%PDF-1.7\n1 0 obj\n<<>>\nendobj\n', 'latin1'))
+    const result = await exportOfficePdf(file)
+    assert.equal(result.ok, true)
+    assert.equal(result.via, 'direct')
+    assert.equal(Buffer.from(result.data || []).subarray(0, 4).toString('latin1'), '%PDF')
+
+    const bad = path.join(tmpDir, 'bad.pdf')
+    fs.writeFileSync(bad, 'not a pdf', 'utf8')
+    const badResult = await exportOfficePdf(bad)
+    assert.equal(badResult.ok, false)
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('host bridge：清单事件与轮内询问走同一 token 通道', async () => {
+  let checklistEvent = null
+  const bridgeHost = await piHostBridge.startPiHostBridge({
+    conversationId: 'bridge-test',
+    approval: async () => true,
+    ui: async () => ({ ok: true, content: 'ok' }),
+    checklist: (snapshot) => { checklistEvent = snapshot },
+    question: async (payload) => ({ answer: `回答：${payload.question}`, selected: ['A'], cancelled: false, timed_out: false })
+  })
+  try {
+    const headers = { 'Content-Type': 'application/json', 'x-mdpad-token': bridgeHost.token }
+    const snapshot = { goal: '验证桥', items: [{ id: 'C1', title: '第一步', status: 'pending' }] }
+    const listResponse = await fetch(`${bridgeHost.url}/checklist`, { method: 'POST', headers, body: JSON.stringify({ checklist: snapshot }) })
+    assert.equal(listResponse.status, 200)
+    assert.deepEqual(checklistEvent, snapshot)
+
+    const bad = await fetch(`${bridgeHost.url}/checklist`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+    assert.equal(bad.status, 403)
+
+    const questionResponse = await fetch(`${bridgeHost.url}/question`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ question: '选哪个？', options: [{ label: 'A' }] })
+    })
+    const answer = await questionResponse.json()
+    assert.equal(answer.answer, '回答：选哪个？')
+    assert.deepEqual(answer.selected, ['A'])
+  } finally {
+    bridgeHost.close()
+  }
+})
+
+test('cli-main：无 {task} 只走 stdin；取消会杀掉进程并标记 cancelled', async () => {
+  const stdinInvocation = cliMain.buildCliInvocation({
+    template: '-e "process.stdin.pipe(process.stdout)"',
+    task: 'stdin 里的一份任务',
+    workspace: process.cwd(),
+    sessionId: 'conv-stdin',
+    executable: process.execPath
+  })
+  assert.deepEqual(stdinInvocation.args, ['-e', 'process.stdin.pipe(process.stdout)'])
+  assert.equal(stdinInvocation.stdin, 'stdin 里的一份任务')
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mdpad-cli-cancel-'))
+  try {
+    const stdinEvents = []
+    const stdinChild = cliMain.startCliMainRun({
+      invocation: stdinInvocation,
+      workspace: tmpDir,
+      conversationId: 'cli-stdin',
+      timeoutMs: 10_000,
+      send: (channel, payload) => stdinEvents.push({ channel, payload })
+    })
+    await new Promise((resolve) => stdinChild.on('close', () => setTimeout(resolve, 60)))
+    const stdinResult = stdinEvents.find((item) => item.channel === 'agent:event' && item.payload.event === 'result')
+    assert.equal(stdinResult.payload.final_text, 'stdin 里的一份任务')
+
+    const cancelEvents = []
+    const cancelChild = cliMain.startCliMainRun({
+      invocation: { executable: process.execPath, args: ['-e', 'setInterval(() => {}, 1000)'], stdin: '', usedTaskPlaceholder: true },
+      workspace: tmpDir,
+      conversationId: 'cli-cancel',
+      timeoutMs: 10_000,
+      send: (channel, payload) => cancelEvents.push({ channel, payload })
+    })
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    cliMain.killCliProcess(cancelChild)
+    await new Promise((resolve) => cancelChild.on('close', () => setTimeout(resolve, 80)))
+    const cancelResult = cancelEvents.find((item) => item.channel === 'agent:event' && item.payload.event === 'result')
+    assert.equal(cancelResult.payload.ok, false)
+    assert.equal(cancelResult.payload.cancelled, true)
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('cli-main：参数拆分、占位符与一次性进程事件', async () => {
+  assert.deepEqual(cliMain.splitCliArgs('exec -p "hello world" --flag'), ['exec', '-p', 'hello world', '--flag'])
+  assert.deepEqual(cliMain.splitCliArgs("--x 'a b'"), ['--x', 'a b'])
+  assert.equal(cliMain.isPiCommand('C:/tools/pi.cmd'), true)
+  assert.equal(cliMain.isPiCommand('codex'), false)
+
+  const invocation = cliMain.buildCliInvocation({
+    template: 'exec {task} --workspace {workspace}',
+    task: '做一件事',
+    workspace: 'D:/work',
+    sessionId: 'conv-1',
+    executable: 'codex'
+  })
+  assert.deepEqual(invocation.args, ['exec', '做一件事', '--workspace', 'D:/work'])
+  assert.equal(invocation.usedTaskPlaceholder, true)
+  assert.equal(invocation.stdin, '')
+
+  const noPlaceholder = cliMain.buildCliInvocation({
+    template: '--stdin',
+    task: '完整任务',
+    workspace: 'D:/work',
+    sessionId: 'conv-1',
+    executable: 'llm'
+  })
+  assert.deepEqual(noPlaceholder.args, ['--stdin'])
+  assert.equal(noPlaceholder.usedTaskPlaceholder, false)
+  assert.equal(noPlaceholder.stdin, '完整任务')
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mdpad-cli-main-'))
+  try {
+    const events = []
+    const child = cliMain.startCliMainRun({
+      invocation: { executable: process.execPath, args: ['-e', "process.stdout.write('hello cli')"], stdin: '', usedTaskPlaceholder: true },
+      workspace: tmpDir,
+      conversationId: 'cli-test',
+      timeoutMs: 10_000,
+      send: (channel, payload) => events.push({ channel, payload })
+    })
+    await new Promise((resolve) => child.on('close', () => setTimeout(resolve, 60)))
+    const result = events.find((item) => item.channel === 'agent:event' && item.payload.event === 'result')
+    assert.ok(result)
+    assert.equal(result.payload.ok, true)
+    assert.equal(result.payload.final_text, 'hello cli')
+    assert.ok(events.some((item) => item.channel === 'agent:exit'))
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('cli-main：退出前先回调 onFinalize，diff 能看到 CLI 刚写的文件', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mdpad-cli-finalize-'))
+  try {
+    const order = []
+    const child = cliMain.startCliMainRun({
+      invocation: {
+        executable: process.execPath,
+        args: ['-e', "require('fs').writeFileSync('result.txt','written by cli')"],
+        stdin: '',
+        usedTaskPlaceholder: true
+      },
+      workspace: tmpDir,
+      conversationId: 'cli-finalize',
+      timeoutMs: 10_000,
+      send: (channel, payload) => {
+        if (channel === 'agent:event' && payload.event === 'result') order.push('result')
+        if (channel === 'agent:exit') order.push('exit')
+      },
+      onFinalize: () => {
+        assert.equal(fs.readFileSync(path.join(tmpDir, 'result.txt'), 'utf8'), 'written by cli')
+        order.push('finalize')
+      }
+    })
+    await new Promise((resolve) => child.on('close', () => setTimeout(resolve, 60)))
+    assert.deepEqual(order, ['finalize', 'result', 'exit'])
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
+
+if (process.platform === 'win32') {
+  test('cli-main：Windows .cmd 只传任务书指针，stdin 关掉也不丢任务文件', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mdpad-cli-cmd-'))
+    const taskFile = path.join(tmpDir, 'task.md')
+    const mcpFile = path.join(tmpDir, 'mcp.json')
+    fs.writeFileSync(taskFile, '完整任务书正文')
+    fs.writeFileSync(mcpFile, '{"mcpServers":{}}')
+    const pointer = `完整任务书已写入 ${taskFile}\n请先读取这个文件，再执行任务。`
+    try {
+      const invocation = cliMain.buildCliInvocation({
+        template: 'tests/.artifacts/cli-main/fake-cli.cmd {task}',
+        task: pointer,
+        workspace: process.cwd(),
+        sessionId: 'cmd-e2e',
+        mcpConfigPath: mcpFile,
+        taskFile,
+        executable: path.join(process.cwd(), 'tests', '.artifacts', 'cli-main', 'fake-cli.cmd')
+      })
+      const events = []
+      const child = cliMain.startCliMainRun({
+        invocation,
+        workspace: process.cwd(),
+        conversationId: 'cmd-e2e',
+        timeoutMs: 15_000,
+        send: (channel, payload) => events.push({ channel, payload }),
+        env: { MDPAD_MCP_CONFIG: mcpFile, MDPAD_BRIDGE_URL: 'http://127.0.0.1:9', MDPAD_TASK_FILE: taskFile }
+      })
+      await new Promise((resolve) => child.on('close', () => setTimeout(resolve, 80)))
+      const result = events.find((item) => item.channel === 'agent:event' && item.payload.event === 'result')
+      assert.ok(result, `没有 result：${JSON.stringify(events)}`)
+      assert.equal(result.payload.ok, true, `CLI .cmd 失败：${JSON.stringify(result.payload)}`)
+      const body = JSON.parse(result.payload.final_text.trim())
+      assert.ok(body.task_chars > 0)
+      assert.equal(body.has_task_file, true)
+      assert.equal(body.has_mcp_config, true)
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+}
+

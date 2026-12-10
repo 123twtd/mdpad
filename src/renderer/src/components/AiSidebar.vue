@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import AppIcon from './AppIcon.vue'
 import AiProjectDialog from './AiProjectDialog.vue'
+import ProjectDeleteDialog from './ProjectDeleteDialog.vue'
 import { openAiWorkbench, sidebarAiOpen, updateSettings, updateFloatingPanel } from '../store'
 import { fitContextMenuPosition } from '../utils/contextMenuPosition'
 import { bindContextMenuDismiss } from '../utils/contextMenuDismiss'
@@ -18,7 +19,6 @@ import {
   conversationsOf,
   createAiConversation,
   deleteAiConversation,
-  deleteAiProject,
   isConversationRunning,
   refreshAiWorkspace,
   renameAiConversation,
@@ -39,6 +39,8 @@ interface ProjectGroup {
 
 const dialogOpen = ref(false)
 const editingProject = ref<AgentProject | null>(null)
+const deleteOpen = ref(false)
+const deleteTarget = ref<AgentProject | null>(null)
 const showArchived = ref(false)
 
 const contextMenuVisible = ref(false)
@@ -322,25 +324,20 @@ async function copyProjectPaths(): Promise<void> {
   }
 }
 
-async function deleteProjectFromMenu(): Promise<void> {
+function deleteProjectFromMenu(): void {
   const group = projectMenuGroup.value
   closeProjectMenu()
   if (!group?.id) return
-  try {
-    await ElMessageBox.confirm(
-      `删除项目「${group.name}」后，里面的对话会转为无项目对话，历史不会丢。`,
-      '删除项目',
-      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' }
-    )
-  } catch {
-    return
-  }
-  try {
-    await deleteAiProject(group.id)
-    ElMessage.success('项目已删除')
-  } catch (error) {
-    if (error instanceof Error) ElMessage.error(`删除失败：${error.message}`)
-  }
+  const project = aiProjects.value.find((item) => item.id === group.id)
+  if (!project) return
+  deleteTarget.value = project
+  deleteOpen.value = true
+}
+
+function onProjectDeleted(result: { mode: string; conversations: number; exportPath: string | null }): void {
+  if (result.mode === 'move') ElMessage.success(`已迁移 ${result.conversations} 个对话并删除项目`)
+  else if (result.mode === 'export') ElMessage.success(`已导出 ${result.conversations} 个对话到 ${result.exportPath || 'ZIP'}，项目已删除`)
+  else ElMessage.success(`项目及 ${result.conversations} 个对话已删除`)
 }
 
 async function archiveProjectFromMenu(): Promise<void> {
@@ -613,6 +610,12 @@ async function deleteConversationFromMenu(): Promise<void> {
     </div>
 
     <AiProjectDialog v-model="dialogOpen" :project="editingProject" @saved="onProjectSaved" />
+    <ProjectDeleteDialog
+      v-model="deleteOpen"
+      :project="deleteTarget"
+      :projects="aiVisibleProjects"
+      @deleted="onProjectDeleted"
+    />
 
     <Teleport to="body">
       <div

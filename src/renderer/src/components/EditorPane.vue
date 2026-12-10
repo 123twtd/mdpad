@@ -42,6 +42,7 @@ import { savedEditorStates } from '../lib/editorStateStore'
 import { toDisplaySrc } from '../lib/imagePath'
 import { scanImageRefs, imageExtLabel } from '../lib/imageRef'
 import AppIcon from './AppIcon.vue'
+import DiffCompareDialog from './DiffCompareDialog.vue'
 import ImageViewer from './ImageViewer.vue'
 import type { ViewerImage } from '../lib/imageViewer'
 
@@ -678,6 +679,7 @@ const diffReviewField = StateField.define<DecorationSet>({
 
 const activeDiffReview = computed(() => reviewForPath(props.tab.filePath))
 const diffHunkCursor = ref(0)
+const diffCompareVisible = ref(false)
 const diffStats = computed(() => {
   const review = activeDiffReview.value
   if (!review) return { count: 0, added: 0, removed: 0 }
@@ -701,12 +703,8 @@ function syncDiffDecorationsToView(): void {
   })
 }
 
-function jumpDiffHunk(step: -1 | 1): boolean {
-  const review = activeDiffReview.value
-  if (!review || !review.hunks.length || !editorView) return false
-  const total = review.hunks.length
-  diffHunkCursor.value = (diffHunkCursor.value + step + total) % total
-  const target = review.hunks[diffHunkCursor.value]
+function scrollToDiffHunk(target: DiffHunk): boolean {
+  if (!editorView) return false
   const lineNo = Math.min(Math.max(1, target.newStart), editorView.state.doc.lines)
   const line = editorView.state.doc.line(lineNo)
   editorView.dispatch({
@@ -715,6 +713,28 @@ function jumpDiffHunk(step: -1 | 1): boolean {
   })
   editorView.focus()
   return true
+}
+
+function jumpDiffHunk(step: -1 | 1): boolean {
+  const review = activeDiffReview.value
+  if (!review || !review.hunks.length || !editorView) return false
+  const total = review.hunks.length
+  diffHunkCursor.value = (diffHunkCursor.value + step + total) % total
+  return scrollToDiffHunk(review.hunks[diffHunkCursor.value])
+}
+
+function jumpToDiffHunk(target: DiffHunk): void {
+  const review = activeDiffReview.value
+  if (!review) return
+  const index = review.hunks.findIndex((item) => item.id === target.id)
+  if (index >= 0) diffHunkCursor.value = index
+  diffCompareVisible.value = false
+  void nextTick(() => scrollToDiffHunk(target))
+}
+
+function openDiffCompare(): void {
+  if (!activeDiffReview.value) return
+  diffCompareVisible.value = true
 }
 
 function acceptAllActiveDiff(): boolean {
@@ -1059,7 +1079,8 @@ function applyEditorSettings(): void {
 }
 
 // 待审查 Diff 变化时即时刷新编辑区内的红删绿增标记
-watch(activeDiffReview, () => {
+watch(activeDiffReview, (review) => {
+  if (!review) diffCompareVisible.value = false
   diffHunkCursor.value = 0
   syncDiffDecorationsToView()
 })
@@ -1192,6 +1213,9 @@ watch(() => props.tab.fileCategory, (next) => {
         <span>剩 {{ diffStats.count }} 处（<em class="add">+{{ diffStats.added }}</em> / <em class="del">-{{ diffStats.removed }}</em>）</span>
       </span>
       <div class="diff-review-actions">
+        <button type="button" class="compare" title="并排查看修改前后的完整内容" @click="openDiffCompare">
+          前后对比
+        </button>
         <button type="button" title="上一处 (Alt+[)" @click="jumpDiffHunk(-1)">↑ 上一处</button>
         <button type="button" title="下一处 (Alt+])" @click="jumpDiffHunk(1)">↓ 下一处</button>
         <button type="button" class="accept" title="一键全部接受 (Ctrl+Shift+Y)" @click="acceptAllActiveDiff">
@@ -1209,6 +1233,13 @@ watch(() => props.tab.fileCategory, (next) => {
       @contextmenu="onEditorContextMenu"
     ></div>
   </div>
+
+  <DiffCompareDialog
+    :visible="diffCompareVisible"
+    :review="activeDiffReview"
+    @close="diffCompareVisible = false"
+    @jump="jumpToDiffHunk"
+  />
 
   <Teleport to="body">
     <div
@@ -1319,6 +1350,12 @@ watch(() => props.tab.fileCategory, (next) => {
   color: var(--el-text-color-primary);
   font-size: 11.5px;
   cursor: pointer;
+}
+
+.diff-review-actions button.compare {
+  border-color: var(--el-color-primary);
+  color: var(--el-color-primary);
+  font-weight: 600;
 }
 
 .diff-review-actions button.accept {

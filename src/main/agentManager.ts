@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import {
   getAgentConfig,
@@ -12,10 +13,13 @@ import {
 } from './agentBridge'
 import { defaultWorkspace, readConversation, resolveRunScope, saveConversation } from './agentProjects'
 import { workModeOf } from './agentProtocol'
+import { requestMemoryBatch } from './memoryDistill'
 import type {
   AgentBalance,
   AgentCapabilitySnapshot,
   AgentConfig,
+  AgentMemoryCatalog,
+  AgentMemoryEntry,
   AgentMemoryItem,
   AgentMcpServer,
   AgentModelProfile,
@@ -735,6 +739,262 @@ export function saveAgentMemory(file: string, content: string): void {
   fs.writeFileSync(file, content, 'utf8')
 }
 
+export async function getAgentMemoryCatalog(projectId?: string | null): Promise<{
+  global: AgentMemoryCatalog
+  project: AgentMemoryCatalog | null
+}> {
+  const config = requireConfig()
+  const dataDir = resolvedAgentDataDir()
+  const memoryDir = resolvedMemoryDir(projectId, dataDir)
+  const globalMemoryDir = resolvedMemoryDir(null, dataDir)
+  fs.mkdirSync(memoryDir, { recursive: true })
+  fs.mkdirSync(globalMemoryDir, { recursive: true })
+  const result = await runAgentCli([
+    '--workspace', config.workspaceRoot,
+    '--data-dir', dataDir,
+    '--memory-dir', memoryDir,
+    '--global-memory-dir', globalMemoryDir,
+    '--memory-catalog', 'all',
+    '--json'
+  ])
+  if (result.code !== 0) throw new Error(result.stderr.trim() || '读取记忆目录失败')
+  const payload = JSON.parse(result.stdout || '{}') as Record<string, AgentMemoryCatalog>
+  const empty = (scope: 'global' | 'project'): AgentMemoryCatalog => ({
+    scope,
+    total: 0,
+    migrated: false,
+    updated: '',
+    categories: [],
+    entries: []
+  })
+  return {
+    global: payload.global || empty('global'),
+    project: payload.project || null
+  }
+}
+
+export async function migrateAgentMemory(
+  scope: 'global' | 'project',
+  projectId?: string | null
+): Promise<{ ok: boolean; migrated: number; message: string }> {
+  if (scope === 'project' && !projectId) {
+    return { ok: false, migrated: 0, message: '请先选择一个项目再迁移项目记忆' }
+  }
+  const config = requireConfig()
+  const dataDir = resolvedAgentDataDir()
+  const memoryDir = resolvedMemoryDir(projectId, dataDir)
+  const globalMemoryDir = resolvedMemoryDir(null, dataDir)
+  const result = await runAgentCli([
+    '--workspace', config.workspaceRoot,
+    '--data-dir', dataDir,
+    '--memory-dir', memoryDir,
+    '--global-memory-dir', globalMemoryDir,
+    '--memory-migrate', scope,
+    '--json'
+  ])
+  if (result.code !== 0) throw new Error(result.stderr.trim() || '迁移记忆失败')
+  const payload = JSON.parse(result.stdout || '{}') as Record<string, { migrated?: number }>
+  const migrated = Number(payload[scope]?.migrated || 0)
+  return {
+    ok: true,
+    migrated,
+    message: migrated
+      ? `已迁移 ${migrated} 条记忆条目，目录与总览已重建`
+      : '没有可迁移的旧画像，或条目已经存在'
+  }
+}
+
+type AgentMemoryPatch = Partial<
+  Pick<AgentMemoryEntry, 'title' | 'body' | 'category' | 'importance' | 'status' | 'tags' | 'source'>
+>
+
+function memoryCommandBase(projectId?: string | null): {
+  dataDir: string
+  memoryDir: string
+  globalMemoryDir: string
+  workspaceRoot: string
+} {
+  const config = requireConfig()
+  const dataDir = resolvedAgentDataDir()
+  return {
+    dataDir,
+    memoryDir: resolvedMemoryDir(projectId, dataDir),
+    globalMemoryDir: resolvedMemoryDir(null, dataDir),
+    workspaceRoot: config.workspaceRoot
+  }
+}
+
+function withTempJson<T>(payload: unknown, action: (file: string) => Promise<T>): Promise<T> {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mdpad-mem-'))
+  const file = path.join(dir, 'payload.json')
+  fs.writeFileSync(file, JSON.stringify(payload), 'utf8')
+  return action(file).finally(() => {
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+}
+
+export async function updateAgentMemoryEntry(
+  scope: 'global' | 'project',
+  id: string,
+  patch: AgentMemoryPatch,
+  projectId?: string | null
+): Promise<{ ok: boolean; id: string; message: string }> {
+  if (scope === 'project' && !projectId) throw new Error('请先选择一个项目再编辑项目记忆')
+  const roots = memoryCommandBase(projectId)
+  return withTempJson(patch, async (file) => {
+    const result = await runAgentCli([
+      '--workspace', roots.workspaceRoot,
+      '--data-dir', roots.dataDir,
+      '--memory-dir', roots.memoryDir,
+      '--global-memory-dir', roots.globalMemoryDir,
+      '--memory-scope', scope,
+      '--memory-update-entry', id,
+      '--memory-update-file', file,
+      '--json'
+    ])
+    if (result.code !== 0) throw new Error(result.stderr.trim() || '更新记忆条目失败')
+    const payload = JSON.parse(result.stdout || '{}') as { ok?: boolean; id?: string }
+    return { ok: Boolean(payload.ok), id: payload.id || id, message: `已更新条目 ${payload.id || id}` }
+  })
+}
+
+export async function archiveAgentMemoryEntry(
+  scope: 'global' | 'project',
+  id: string,
+  archived: boolean,
+  projectId?: string | null
+): Promise<{ ok: boolean; id: string; status: string; message: string }> {
+  if (scope === 'project' && !projectId) throw new Error('请先选择一个项目再归档项目记忆')
+  const roots = memoryCommandBase(projectId)
+  const args = [
+    '--workspace', roots.workspaceRoot,
+    '--data-dir', roots.dataDir,
+    '--memory-dir', roots.memoryDir,
+    '--global-memory-dir', roots.globalMemoryDir,
+    '--memory-scope', scope,
+    '--memory-archive-entry', id,
+    '--json'
+  ]
+  if (!archived) args.push('--memory-unarchive')
+  const result = await runAgentCli(args)
+  if (result.code !== 0) throw new Error(result.stderr.trim() || '归档记忆条目失败')
+  const payload = JSON.parse(result.stdout || '{}') as { ok?: boolean; id?: string; status?: string }
+  return {
+    ok: Boolean(payload.ok),
+    id: payload.id || id,
+    status: payload.status || (archived ? 'archived' : 'active'),
+    message: `${archived ? '已归档' : '已恢复'}条目 ${payload.id || id}`
+  }
+}
+
+export async function deleteAgentMemoryEntry(
+  scope: 'global' | 'project',
+  id: string,
+  projectId?: string | null
+): Promise<{ ok: boolean; id: string; message: string }> {
+  if (scope === 'project' && !projectId) throw new Error('请先选择一个项目再删除项目记忆')
+  const roots = memoryCommandBase(projectId)
+  const result = await runAgentCli([
+    '--workspace', roots.workspaceRoot,
+    '--data-dir', roots.dataDir,
+    '--memory-dir', roots.memoryDir,
+    '--global-memory-dir', roots.globalMemoryDir,
+    '--memory-scope', scope,
+    '--memory-delete-entry', id,
+    '--json'
+  ])
+  if (result.code !== 0) throw new Error(result.stderr.trim() || '删除记忆条目失败')
+  const payload = JSON.parse(result.stdout || '{}') as { ok?: boolean; id?: string }
+  return { ok: Boolean(payload.ok), id: payload.id || id, message: `已永久删除条目 ${payload.id || id}` }
+}
+
+export async function rebuildAgentMemoryProfile(
+  scope: 'global' | 'project',
+  projectId?: string | null
+): Promise<{ ok: boolean; chars: number; message: string }> {
+  if (scope === 'project' && !projectId) throw new Error('请先选择一个项目再重建项目画像')
+  const roots = memoryCommandBase(projectId)
+  const result = await runAgentCli([
+    '--workspace', roots.workspaceRoot,
+    '--data-dir', roots.dataDir,
+    '--memory-dir', roots.memoryDir,
+    '--global-memory-dir', roots.globalMemoryDir,
+    '--memory-rebuild-profile', scope,
+    '--json'
+  ])
+  if (result.code !== 0) throw new Error(result.stderr.trim() || '重建记忆画像失败')
+  const payload = JSON.parse(result.stdout || '{}') as Record<string, { chars?: number }>
+  const chars = Number(payload[scope]?.chars || 0)
+  return { ok: true, chars, message: `已从条目重建画像（${chars} 字符）` }
+}
+
+export function readAgentMemoryEntry(
+  scope: 'global' | 'project',
+  id: string,
+  projectId?: string | null
+): string {
+  if (scope === 'project' && !projectId) throw new Error('请先选择一个项目再读取项目记忆')
+  const roots = memoryCommandBase(projectId)
+  const file = path.join(roots.memoryDir, 'entries', `${String(id || '').trim()}.md`)
+  assertInside(roots.memoryDir, file)
+  if (!fs.existsSync(file)) throw new Error(`未找到记忆条目：${id}`)
+  return fs.readFileSync(file, 'utf8')
+}
+
+export async function previewAgentMemoryInjection(
+  query: string,
+  projectId?: string | null
+): Promise<{ global?: Record<string, unknown>; project?: Record<string, unknown> }> {
+  const roots = memoryCommandBase(projectId)
+  const result = await runAgentCli([
+    '--workspace', roots.workspaceRoot,
+    '--data-dir', roots.dataDir,
+    '--memory-dir', roots.memoryDir,
+    '--global-memory-dir', roots.globalMemoryDir,
+    '--memory-preview', 'all',
+    '--memory-preview-query', query || '当前任务',
+    '--json'
+  ])
+  if (result.code !== 0) throw new Error(result.stderr.trim() || '读取注入预览失败')
+  return JSON.parse(result.stdout || '{}') as { global?: Record<string, unknown>; project?: Record<string, unknown> }
+}
+
+export async function applyAgentMemoryBatch(
+  scope: 'global' | 'project',
+  operations: unknown,
+  projectId?: string | null
+): Promise<{ ok: boolean; created: string[]; updated: string[]; archived: string[]; superseded: string[]; message: string }> {
+  if (scope === 'project' && !projectId) throw new Error('请先选择一个项目再写入项目记忆批次')
+  const roots = memoryCommandBase(projectId)
+  return withTempJson({ operations }, async (file) => {
+    const result = await runAgentCli([
+      '--workspace', roots.workspaceRoot,
+      '--data-dir', roots.dataDir,
+      '--memory-dir', roots.memoryDir,
+      '--global-memory-dir', roots.globalMemoryDir,
+      '--memory-scope', scope,
+      '--memory-apply-batch', file,
+      '--json'
+    ])
+    if (result.code !== 0) throw new Error(result.stderr.trim() || '写入记忆批次失败')
+    const payload = JSON.parse(result.stdout || '{}') as {
+      ok?: boolean
+      created?: string[]
+      updated?: string[]
+      archived?: string[]
+      superseded?: string[]
+    }
+    return {
+      ok: Boolean(payload.ok),
+      created: payload.created || [],
+      updated: payload.updated || [],
+      archived: payload.archived || [],
+      superseded: payload.superseded || [],
+      message: `批次完成：新增 ${(payload.created || []).length} · 更新 ${(payload.updated || []).length} · 归档 ${(payload.archived || []).length}`
+    }
+  })
+}
+
 export function deleteAgentMemory(file: string): void {
   assertInside(memoryBaseRoot(), file)
   fs.rmSync(file, { force: true })
@@ -782,52 +1042,28 @@ export async function distillAgentMemories(
     .map((item) => `### ${item.name}\n${item.content.slice(0, 800)}`)
     .join('\n\n')
     .slice(0, 12_000)
-
-  const prompt =
-    scope === 'global'
-      ? [
-          '请基于以下已有「全局用户画像」和近期「对话溯源记录」，提炼合并成一份精炼、结构化的 Markdown 全局记忆画像。',
-          '要求：只保留跨项目长期有效的用户偏好、写作风格、常用技术栈/工具习惯与明确约束；丢弃一次性提问、闲聊、报错记录和重复条目。',
-          '建议分区：## 用户偏好与风格 / ## 常用工具与工作流 / ## 长期约束与习惯。控制在 800 字以内，直接输出 Markdown 正文。',
-          existing ? `\n【已有全局画像】\n${existing}` : '',
-          `\n【近期溯源记录】\n${samples}`
-        ].join('\n')
-      : [
-          '请基于以下已有「项目知识画像」和近期「项目对话溯源记录」，提炼合并成一份精炼、结构化的 Markdown 项目记忆画像。',
-          '要求：只保留该项目的背景目标、核心文档与目录结构、已确定的关键决策、未决事项与注意点；丢弃寒暄、报错和重复内容。',
-          '建议分区：## 项目概况 / ## 关键文档与结构 / ## 已定决策 / ## 待办与风险。控制在 1200 字以内，直接输出 Markdown 正文。',
-          existing ? `\n【已有项目画像】\n${existing}` : '',
-          `\n【近期溯源记录】\n${samples}`
-        ].join('\n')
-
-  const endpoint = active.baseUrl.endsWith('/chat/completions')
-    ? active.baseUrl
-    : `${active.baseUrl.replace(/\/$/, '')}/chat/completions`
+  const catalog = await getAgentMemoryCatalog(projectId)
+  const current = scope === 'global' ? catalog.global : catalog.project
+  const batch = await requestMemoryBatch(active, {
+    scope,
+    profile: existing,
+    entries: (current?.entries || []).map((entry) => ({
+      id: entry.id,
+      title: entry.title,
+      body: entry.body,
+      source: entry.source
+    })),
+    samples
+  })
+  if (!batch.ok) return { ok: false, message: batch.message }
   try {
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${active.apiKey}`
-      },
-      body: JSON.stringify({
-        model: active.model,
-        messages: [
-          { role: 'system', content: '你是知识沉淀助手，擅长把零散记录压缩成高密度的结构化 Markdown 长期记忆。' },
-          { role: 'user', content: prompt }
-        ],
-        temperature: 0.2,
-        max_tokens: 2000
-      }),
-      signal: AbortSignal.timeout(45_000)
-    })
-    const raw = await response.text()
-    if (!response.ok) return { ok: false, message: `提炼失败 · HTTP ${response.status} · ${raw.slice(0, 160)}` }
-    const parsed = JSON.parse(raw) as { choices?: Array<{ message?: { content?: string } }> }
-    const text = (parsed.choices?.[0]?.message?.content || '').trim()
-    if (!text) return { ok: false, message: '模型未返回提炼内容' }
-    saveMemoryProfile(scope, text, projectId)
-    return { ok: true, message: `已从 ${items.length} 条记录提炼并更新${scope === 'global' ? '全局' : '项目'}记忆画像`, content: text }
+    const applied = await applyAgentMemoryBatch(scope, batch.operations, projectId)
+    return {
+      ok: applied.ok,
+      message: applied.ok
+        ? `已从 ${items.length} 条溯源整理${scope === 'global' ? '全局' : '项目'}记忆：${applied.message}`
+        : applied.message
+    }
   } catch (error) {
     return { ok: false, message: `提炼失败：${(error as Error).message}` }
   }

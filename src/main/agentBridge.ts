@@ -1,4 +1,4 @@
-import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -7,7 +7,19 @@ import { readJsonFile, writeJsonFile } from './jsonStore'
 import { supportsImageInput } from '../shared/modelCapability'
 import { diffWorkspace, snapshotWorkspace } from './diff'
 import { discoverEcosystemSources } from './ecosystemImport'
-import { collectPiSkillPaths, piAvailable, startPiRun } from './piRuntime'
+import { collectPiSkillPaths, startPiRun, writeWorkspaceMcpConfig } from './piRuntime'
+import { startPiHostBridge, type PiHostBridge } from './piHostBridge'
+import {
+  buildCliInvocation,
+  buildCliMainPrompt,
+  cliMainEligibilityError,
+  isPiCommand,
+  killCliProcess,
+  resolveCliCommand,
+  startCliMainRun,
+  type CliInvocation
+} from './cliMain'
+import { requestMemoryBatch, runMemoryBatch } from './memoryDistill'
 import {
   AGENT_TASK_MAX_CHARS,
   DEFAULT_AGENT_CONFIG,
@@ -28,6 +40,7 @@ import type {
   AgentRunScope,
   AgentRuntimeUpdate,
   AgentSkill,
+  AgentTeamMember,
   AgentWorkspaceFile
 } from '../shared/types'
 
@@ -46,8 +59,9 @@ type Emit = (channel: 'agent:event' | 'agent:log' | 'agent:exit', payload: unkno
 
 interface ActiveRun {
   conversationId: string
-  /** kernel = agent-kernel；pi = Pi RPC 实验内核 */
-  engine?: 'kernel' | 'pi' 
+  /** kernel = agent-kernel；pi = Pi CLI 专家主代理；cli = 其他外部 CLI 主代理 */
+  engine?: 'kernel' | 'pi' | 'cli'
+  bridge?: PiHostBridge
   child: ChildProcessWithoutNullStreams
   emit: Emit
   startedAt: number
@@ -68,6 +82,19 @@ interface ActiveRun {
 let userDataDir = ''
 let config: AgentConfig = DEFAULT_AGENT_CONFIG
 const activeRuns = new Map<string, ActiveRun>()
+const piApprovals = new Map<string, { conversationId: string; resolve: (allow: boolean) => void }>()
+const piUiActions = new Map<string, { conversationId: string; resolve: (result: { ok: boolean; content?: string; error?: string }) => void }>()
+/** CLI/Pi 主代理的轮内询问：由 MCP 桥发起，用户回答后 resolve 同一个 Promise。 */
+const hostQuestions = new Map<
+  string,
+  {
+    conversationId: string
+    resolve: (result: { answer: string; selected: string[]; cancelled: boolean; timed_out: boolean }) => void
+    timer: NodeJS.Timeout
+  }
+>()
+/** CLI/Pi 主代理最近的清单快照；仅用于同一轮结束后排查与状态清理。 */
+const hostChecklists = new Map<string, Record<string, unknown>>()
 let runToken = 0
 
 function runKey(conversationId?: string | null): string {
@@ -951,25 +978,394 @@ export function hostRuntimeBlock(
     '- 文档读取：doc_read 支持 Word（.docx/.doc/.docm）、PowerPoint（.pptx/.ppt）、Excel（.xlsx/.xls）与 .rtf；内嵌图片会解到本地缓存并给出可打开路径。',
     '- 文档图片：doc_extract_images 可把真实内嵌位图复制到项目目录（默认文档同级的 media），再写 Markdown 引用；Word 形状/图表/水印没有独立图片流，不要伪造文件。',
     '- 文档生成：doc_create / xlsx_create / pptx_create 可直接生成 .docx / .xlsx / .pptx；doc_create 的 content 用 Markdown 子集，xlsx_create 传二维 rows，pptx_create 传标题与要点。新建/额外/生成一份必须使用新路径，不要覆盖已有文件；只有用户明确要求覆盖时才允许 overwrite=true。禁止用 fs_edit / fs_write 修改 Office 二进制文件。',
+    '- HTML 预览：工具栏「执行脚本」开关控制是否运行页面脚本，默认开启；开启后预览在 sandbox=allow-scripts 的 iframe 中运行。页面由 JS 生成而预览空白时，先确认用户没有手动关闭「执行脚本」，再让用户点刷新；不要说“预览层不支持脚本”，也不要直接改用系统浏览器。',
     '- 边界：你只能看到工作区、附件、工具结果和上面这些宿主事实。缺数据就直说“我没查到”，不要用猜测补空。',
     '</host_runtime>'
   ].join('\n')
 }
 
 
-/** 检查外部命令是否可用；只用于“代码模式自动准备 Pi worker”，失败就当没装。 */
-function commandAvailable(command: string): boolean {
-  try {
-    const result = spawnSync(command, ['--version'], {
-      stdio: 'ignore',
-      timeout: 4_000,
-      windowsHide: true,
-      shell: process.platform === 'win32'
+function requestPiApproval(conversationId: string, payload: Record<string, unknown>, send: Emit): Promise<boolean> {
+  const id = `pi-approval-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      piApprovals.delete(id)
+      resolve(false)
+    }, 300_000)
+    piApprovals.set(id, {
+      conversationId: conversationId,
+      resolve: (allow) => {
+        clearTimeout(timer)
+        piApprovals.delete(id)
+        resolve(allow)
+      }
     })
-    return !result.error && result.status === 0
-  } catch {
-    return false
+    send('agent:event', {
+      event: 'approval_request',
+      conversationId,
+      id,
+      tool: String(payload.tool || '工具'),
+      permission: String(payload.permission || 'write'),
+      summary: String(payload.summary || ''),
+      scope: String(payload.scope || ''),
+      code: String(payload.code || ''),
+      path: String(payload.path || ''),
+      command: String(payload.command || ''),
+      grant: payload.grant && typeof payload.grant === 'object' ? payload.grant : null
+    })
+  })
+}
+
+function requestPiUi(conversationId: string, action: string, args: Record<string, unknown>, send: Emit): Promise<{ ok: boolean; content?: string; error?: string }> {
+  const id = `pi-ui-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      piUiActions.delete(id)
+      resolve({ ok: false, error: '界面操作超时' })
+    }, 60_000)
+    piUiActions.set(id, {
+      conversationId: conversationId,
+      resolve: (result) => {
+        clearTimeout(timer)
+        piUiActions.delete(id)
+        resolve(result)
+      }
+    })
+    send('agent:event', { event: 'ui_action_request', conversationId, id, action, arguments: args })
+  })
+}
+
+/** CLI/Pi 主代理的 ask_user：复用同一张询问卡，回答走 answerAgentQuestion，不另起用户消息。 */
+function askHostQuestion(
+  conversationId: string,
+  payload: Record<string, unknown>,
+  send: Emit
+): Promise<{ answer: string; selected: string[]; cancelled: boolean; timed_out: boolean }> {
+  const id = `host-q-${crypto.randomUUID()}`
+  const question = String(payload.question || '').trim()
+  if (!question) return Promise.resolve({ answer: '', selected: [], cancelled: true, timed_out: false })
+  const rawOptions = Array.isArray(payload.options) ? payload.options : []
+  const options = rawOptions
+    .slice(0, 8)
+    .map((item) => {
+      if (typeof item === 'string') return { label: item.slice(0, 80), description: '' }
+      const record = item && typeof item === 'object' ? (item as Record<string, unknown>) : {}
+      return {
+        label: String(record.label || '').slice(0, 80),
+        description: String(record.description || '').slice(0, 240)
+      }
+    })
+    .filter((item) => item.label)
+  return new Promise((resolve) => {
+    const finish = (result: { answer: string; selected: string[]; cancelled: boolean; timed_out: boolean }): void => {
+      const entry = hostQuestions.get(id)
+      if (!entry) return
+      clearTimeout(entry.timer)
+      hostQuestions.delete(id)
+      resolve(result)
+    }
+    const timer = setTimeout(() => {
+      send('agent:event', { event: 'question_timeout', conversationId, id })
+      finish({ answer: '', selected: [], cancelled: true, timed_out: true })
+    }, 1_800_000)
+    hostQuestions.set(id, {
+      conversationId,
+      timer,
+      resolve: (result) => {
+        clearTimeout(timer)
+        hostQuestions.delete(id)
+        resolve(result)
+      }
+    })
+    send('agent:event', {
+      event: 'question_request',
+      conversationId,
+      id,
+      question,
+      context: String(payload.context || '').slice(0, 2000),
+      options,
+      allow_free_text: payload.allow_free_text !== false
+    })
+  })
+}
+
+/** 运行结束时回收该对话所有等待中的宿主机询问，避免 MCP fetch 一直挂着。 */
+function releaseHostQuestions(conversationId: string): void {
+  for (const [id, entry] of hostQuestions) {
+    if (entry.conversationId !== conversationId) continue
+    entry.resolve({ answer: '', selected: [], cancelled: true, timed_out: false })
+    hostQuestions.delete(id)
   }
+  hostChecklists.delete(conversationId)
+}
+
+/**
+ * Pi 专家主代理的 RPC 启动器（engine:'pi' 已退役，Pi 只是 CLI 专家的一种）。
+ * 这里负责 Pi 特有的 RPC/MCP 包装，专家身份、清单、询问都走同一套宿主事件。
+ */
+async function launchPiEngine(input: {
+  task: string
+  doc?: string
+  conversationId: string
+  scope: AgentRunScope | null
+  workspace: string
+  dataDir: string
+  profile: AgentModelProfile
+  expert?: AgentTeamMember
+  /** 已解析的 Pi 可执行文件；支持专家配置里的绝对路径 */
+  piPath?: string
+  send: Emit
+  onSession?: (sessionId: string) => void
+  kernelRoot?: string
+  globalMemoryDir: string
+  projectMemoryDir: string
+}): Promise<void> {
+  const { conversationId, send } = input
+  const bridge = await startPiHostBridge({
+    conversationId,
+    approval: (payload) => requestPiApproval(conversationId, payload, send),
+    ui: (action, args) => requestPiUi(conversationId, action, args, send),
+    checklist: (snapshot) => {
+      hostChecklists.set(conversationId, snapshot)
+      send('agent:event', { event: 'checklist', conversationId, checklist: snapshot })
+    },
+    question: (payload) => askHostQuestion(conversationId, payload, send)
+  })
+  const expertPrompt = input.expert
+    ? [
+        '<agent_identity>',
+        `本轮以「${input.expert.name || input.expert.id}」专家身份执行。`,
+        input.expert.role ? `职责：${input.expert.role}` : '',
+        input.expert.handoff ? `交接约定：${input.expert.handoff}` : '',
+        input.expert.acceptance?.length
+          ? `验收标准：\n${input.expert.acceptance.map((item) => `- ${item}`).join('\n')}`
+          : '',
+        input.expert.knowledge?.length
+          ? `优先参考：\n${input.expert.knowledge.map((item) => `- ${item}`).join('\n')}`
+          : '',
+        '</agent_identity>'
+      ]
+        .filter(Boolean)
+        .join('\n')
+    : ''
+  let handle: ReturnType<typeof startPiRun>
+  try {
+    handle = startPiRun({
+      task: input.task,
+      doc: input.doc,
+      conversationId: input.scope?.conversationId || conversationId,
+      workspace: input.workspace,
+      dataDir: input.dataDir,
+      profile: input.profile,
+      config,
+      skillPaths: collectPiSkillPaths(input.workspace, input.dataDir, config.enabledSkills ?? []),
+      extraSystemPrompt: expertPrompt,
+      hostBridge: { url: bridge.url, token: bridge.token },
+      piPath: input.piPath,
+      pythonPath: effectivePython(),
+      kernelRoot: input.kernelRoot,
+      globalMemoryDir: input.globalMemoryDir,
+      projectMemoryDir: input.projectMemoryDir,
+      send,
+      onSession: (sessionId) => input.onSession?.(sessionId)
+    })
+  } catch (error) {
+    bridge.close()
+    throw error
+  }
+  const piRun: ActiveRun = {
+    conversationId,
+    engine: 'pi',
+    bridge,
+    child: handle.child,
+    emit: send,
+    startedAt: Date.now(),
+    cancelRequested: false,
+    finished: false,
+    token: ++runToken,
+    snapshot: new Map(),
+    workspace: input.workspace,
+    watchedFiles: [],
+    fileReviewMode: false,
+    memoryAutoDistill: false,
+    memoryAutoDistillInterval: 0,
+    demo: false,
+    projectId: input.scope?.projectId ?? null,
+    dataDir: input.dataDir
+  }
+  activeRuns.set(conversationId, piRun)
+  handle.child.on('close', () => {
+    bridge.close()
+    for (const [, entry] of piApprovals) {
+      if (entry.conversationId === conversationId) entry.resolve(false)
+    }
+    for (const [, entry] of piUiActions) {
+      if (entry.conversationId === conversationId) entry.resolve({ ok: false, error: 'Pi 已退出' })
+    }
+    releaseHostQuestions(conversationId)
+    if (activeRuns.get(conversationId) === piRun) activeRuns.delete(conversationId)
+  })
+}
+
+/**
+ * 通用 CLI 主代理：一次性文本进程 + 可选 MCP。历史上下文、文档和工作区边界
+ * 都写进任务书；有 MCP 时，清单/询问/读写仍回到同一套宿主事件。
+ */
+async function launchCliMain(input: {
+  task: string
+  doc?: string
+  conversationContext: string
+  conversationId: string
+  scope: AgentRunScope | null
+  workspace: string
+  dataDir: string
+  member: AgentTeamMember
+  config: AgentConfig
+  send: Emit
+  onSession?: (sessionId: string) => void
+  pythonPath: string
+  kernelRoot?: string
+  globalMemoryDir: string
+  projectMemoryDir: string
+}): Promise<void> {
+  const { conversationId, send, member } = input
+  const executable = resolveCliCommand(member.cliCommand || '', input.workspace)
+  if (!executable) {
+    fail(`找不到 CLI 命令「${member.cliCommand || ''}」：请填写绝对路径，或确认它在 PATH 中`)
+  }
+  const bridge = await startPiHostBridge({
+    conversationId,
+    approval: (payload) => requestPiApproval(conversationId, payload, send),
+    ui: (action, args) => requestPiUi(conversationId, action, args, send),
+    checklist: (snapshot) => {
+      hostChecklists.set(conversationId, snapshot)
+      send('agent:event', { event: 'checklist', conversationId, checklist: snapshot })
+    },
+    question: (payload) => askHostQuestion(conversationId, payload, send)
+  })
+  const safeConv = conversationId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80)
+  const cliDir = path.join(input.dataDir, 'cli-main', safeConv)
+  try {
+    fs.mkdirSync(cliDir, { recursive: true })
+  } catch (error) {
+    bridge.close()
+    fail(`无法创建 CLI 运行目录 ${cliDir}：${(error as Error).message}`)
+  }
+  const prompt = buildCliMainPrompt({
+    task: input.task,
+    conversationContext: input.conversationContext,
+    doc: input.doc,
+    workspace: input.workspace,
+    mcpConfigPath: path.join(cliDir, 'mcp.json'),
+    allowWrite: Boolean(input.config.allowWrite),
+    allowUi: input.config.allowUi !== false,
+    expertName: member.name || member.id,
+    role: member.role,
+    handoff: member.handoff,
+    acceptance: member.acceptance,
+    knowledge: member.knowledge
+  })
+  const taskFile = path.join(cliDir, 'task.md')
+  try {
+    fs.writeFileSync(taskFile, prompt, 'utf8')
+  } catch (error) {
+    bridge.close()
+    fail(`无法写入 CLI 任务书 ${taskFile}：${(error as Error).message}`)
+  }
+  let mcpConfigPath = ''
+  try {
+    mcpConfigPath = writeWorkspaceMcpConfig(
+      cliDir,
+      input.dataDir,
+      input.workspace,
+      Boolean(input.config.allowWrite),
+      input.config.allowUi !== false,
+      { url: bridge.url, token: bridge.token },
+      input.pythonPath,
+      input.kernelRoot,
+      input.globalMemoryDir,
+      input.projectMemoryDir
+    )
+  } catch (error) {
+    bridge.close()
+    fail(`无法写入 CLI 的 MCP 配置：${(error as Error).message}`)
+  }
+  const commandExt = path.extname(executable).toLowerCase()
+  const taskArg =
+    commandExt === '.cmd' || commandExt === '.bat'
+      ? `完整任务书已写入 ${taskFile}\n请先读取这个文件，再执行任务。`
+      : prompt.length > 8000
+        ? `完整任务书已写入 ${taskFile}\n请先读取这个文件，再执行任务。\n\n${prompt.slice(0, 2000)}`
+        : prompt
+  const invocation: CliInvocation = buildCliInvocation({
+    template: member.cliArgs || '',
+    task: taskArg,
+    workspace: input.workspace,
+    sessionId: conversationId,
+    mcpConfigPath,
+    taskFile,
+    executable
+  })
+  const timeoutS = Math.max(30, Math.min(3600, Number(member.cliTimeoutS) || 900))
+  // CLI 主代理可能通过 MCP 写文件；和内核一样做前后快照，退出前发 diff 触发审查/文件卡。
+  const beforeSnapshot = snapshotWorkspace(input.workspace)
+  let child: ReturnType<typeof startCliMainRun>
+  try {
+    child = startCliMainRun({
+      invocation,
+      workspace: input.workspace,
+      conversationId,
+      timeoutMs: timeoutS * 1000,
+      send,
+      env: {
+        MDPAD_MCP_CONFIG: mcpConfigPath,
+        MDPAD_TASK_FILE: taskFile,
+        MDPAD_BRIDGE_URL: bridge.url,
+        MDPAD_BRIDGE_TOKEN: bridge.token,
+        MDPAD_WORKSPACE: input.workspace,
+        MDPAD_CONVERSATION_ID: conversationId
+      },
+      onFinalize: () => {
+        const files = diffWorkspace(input.workspace, beforeSnapshot, snapshotWorkspace(input.workspace))
+        if (!files.length) return
+        send('agent:event', {
+          event: 'diff',
+          files,
+          reviewEnabled: input.config.fileReviewMode !== false,
+          conversationId
+        })
+      }
+    })
+  } catch (error) {
+    bridge.close()
+    throw error
+  }
+  const run: ActiveRun = {
+    conversationId,
+    engine: 'cli',
+    bridge,
+    child,
+    emit: send,
+    startedAt: Date.now(),
+    cancelRequested: false,
+    finished: false,
+    token: ++runToken,
+    snapshot: beforeSnapshot,
+    workspace: input.workspace,
+    watchedFiles: [],
+    fileReviewMode: input.config.fileReviewMode !== false,
+    memoryAutoDistill: false,
+    memoryAutoDistillInterval: 0,
+    demo: false,
+    projectId: input.scope?.projectId ?? null,
+    dataDir: input.dataDir
+  }
+  activeRuns.set(conversationId, run)
+  child.on('close', () => {
+    bridge.close()
+    releaseHostQuestions(conversationId)
+    if (activeRuns.get(conversationId) === run) activeRuns.delete(conversationId)
+  })
 }
 
 /**
@@ -1021,8 +1417,12 @@ export async function startAgentRun(
     fail(`任务过长（${text.length} 字符），上限 ${AGENT_TASK_MAX_CHARS}`)
   }
 
-  const kernelRoot = config.engine === 'pi' ? '' : effectiveKernelRoot()
-  if (config.engine !== 'pi') {
+  const kernelRoot = effectiveKernelRoot()
+  const selectedExpert = (config.teamMembers ?? []).find(
+    (member) => member.enabled && member.id === (options?.expertId ?? '')
+  )
+  const cliExpert = selectedExpert?.runner === 'cli' ? selectedExpert : null
+  if (!cliExpert) {
     if (!kernelRoot) fail('未找到智能体内核：请在 AI 工作台指定 agent-kernel 工程目录')
     if (!isKernelRoot(kernelRoot)) {
       fail(`内核根目录下找不到 agent_kernel 包：${kernelRoot}`)
@@ -1041,60 +1441,57 @@ export async function startAgentRun(
     fail(`无法创建数据目录 ${dataDir}：${(error as Error).message}`)
   }
   const activeProfile = config.profiles.find((item) => item.id === config.activeProfileId)
-  if (config.engine === 'pi') {
+  const piMemoryDir = resolvedMemoryDir(scope?.projectId, dataDir)
+  const piGlobalMemoryDir = resolvedMemoryDir(null, dataDir)
+  fs.mkdirSync(piMemoryDir, { recursive: true })
+  fs.mkdirSync(piGlobalMemoryDir, { recursive: true })
+  if (cliExpert) {
+    const eligibilityError = cliMainEligibilityError(cliExpert)
+    if (eligibilityError) fail(eligibilityError)
+  }
+  if (cliExpert && isPiCommand(cliExpert.cliCommand)) {
     if (!activeProfile?.baseUrl.trim() || !activeProfile.model.trim() || !activeProfile.apiKey.trim()) {
-      fail('Pi 内核需要完整的 Base URL / 模型名 / API Key：请在 AI 工作台补齐当前模型')
+      fail('Pi 主代理需要完整的 Base URL / 模型名 / API Key：请在 AI 工作台补齐当前模型')
     }
-    if (!piAvailable()) fail('找不到 Pi CLI：请先安装 pi，或在 AI 工作台切回 MdPad 内核')
-    const piExpert = (config.teamMembers ?? []).find((member) => member.enabled && member.id === (options?.expertId ?? ''))
-    const piExpertPrompt = piExpert
-      ? [
-          '<agent_identity>',
-          `本轮以「${piExpert.name || piExpert.id}」专家身份执行。`,
-          piExpert.role ? `职责：${piExpert.role}` : '',
-          piExpert.handoff ? `交接约定：${piExpert.handoff}` : '',
-          piExpert.acceptance?.length ? `验收标准：\n${piExpert.acceptance.map((item) => `- ${item}`).join('\n')}` : '',
-          piExpert.knowledge?.length ? `优先参考：\n${piExpert.knowledge.map((item) => `- ${item}`).join('\n')}` : '',
-          '</agent_identity>'
-        ]
-          .filter(Boolean)
-          .join('\n')
-      : ''
-    const handle = startPiRun({
+    const piExe = resolveCliCommand((cliExpert.cliCommand || 'pi').trim() || 'pi', workspaceRoot)
+    if (!piExe) fail('找不到 Pi CLI：请安装 pi、在专家里填绝对路径，或换一个主代理专家')
+    await launchPiEngine({
       task: text,
       doc,
-      conversationId: scope?.conversationId || convId,
+      conversationId: convId,
+      scope,
       workspace: workspaceRoot,
       dataDir,
       profile: activeProfile,
-      config,
-      skillPaths: collectPiSkillPaths(workspaceRoot, dataDir, config.enabledSkills ?? []),
-      extraSystemPrompt: piExpertPrompt,
+      piPath: piExe,
+      expert: selectedExpert,
       send,
-      onSession: (sessionId) => options?.onSession?.(sessionId)
+      onSession: options?.onSession,
+      kernelRoot,
+      globalMemoryDir: piGlobalMemoryDir,
+      projectMemoryDir: piMemoryDir
     })
-    const piRun: ActiveRun = {
+    return
+  }
+  if (cliExpert) {
+    const command = (cliExpert.cliCommand || '').trim()
+    if (!command) fail(`「${cliExpert.name || cliExpert.id}」没有配置 CLI 命令`)
+    await launchCliMain({
+      task: text,
+      doc,
+      conversationContext,
       conversationId: convId,
-      engine: 'pi',
-      child: handle.child,
-      emit: send,
-      startedAt: Date.now(),
-      cancelRequested: false,
-      finished: false,
-      token: ++runToken,
-      snapshot: new Map(),
+      scope,
       workspace: workspaceRoot,
-      watchedFiles: [],
-      fileReviewMode: false,
-      memoryAutoDistill: false,
-      memoryAutoDistillInterval: 0,
-      demo: false,
-      projectId: scope?.projectId ?? null,
-      dataDir
-    }
-    activeRuns.set(convId, piRun)
-    handle.child.on('close', () => {
-      if (activeRuns.get(convId) === piRun) activeRuns.delete(convId)
+      dataDir,
+      member: cliExpert,
+      config,
+      send,
+      onSession: options?.onSession,
+      pythonPath: effectivePython(),
+      kernelRoot,
+      globalMemoryDir: piGlobalMemoryDir,
+      projectMemoryDir: piMemoryDir
     })
     return
   }
@@ -1192,14 +1589,15 @@ export async function startAgentRun(
   // 技能目录常在工作区之外（数据目录/skills）。目录型技能整目录只读放行，
   // 让内核能列目录、读 SKILL.md 和同目录脚本；扁平 .md 技能只精确放行文件本身；
   // 勾选带入的当前文档与本轮附件也加入精确文件白名单，避免模型工具报路径越界。
-  // 本对话指定了团队成员充当主代理：技能与工具取成员配置，人设写进系统提示。
+  // 本对话指定了团队成员充当主代理：技能取成员配置，工具是基础工具 + 特殊工具，
+  // 人设写进系统提示。CLI 专家已在上面走 cli-main，不会落到内核套人设。
   const expert = (config.teamMembers ?? []).find((m) => m.enabled && m.id === (options?.expertId ?? ''))
   const convSkills = (options?.skillOverride ?? []).filter((item) => item.trim().length > 0)
   const expertSkills = (expert?.skills ?? []).filter((item) => item.trim().length > 0)
   const skillOverride = convSkills.length ? convSkills : expertSkills
-  // 工具：主代理不再收窄，勾选只作为「优先使用」提示；成员自带工具才按白名单交给内核。
+  // 工具：专家 = 全部基础工具 + 有限特殊工具，不再用成员工具收窄主代理。
   const toolOverride = (options?.toolOverride ?? []).filter((item) => item.trim().length > 0)
-  const memberTools = (expert?.tools ?? []).filter((item) => item.trim().length > 0)
+  const memberTools = (expert?.specialTools ?? expert?.tools ?? []).filter((item) => item.trim().length > 0)
   const skillReadRoots = enabledSkillReadRoots(workspaceRoot, dataDir, skillOverride)
   const flatSkillFiles = enabledSkillFlatFiles(workspaceRoot, dataDir, skillOverride)
   const allowedFiles = [
@@ -1224,30 +1622,9 @@ export async function startAgentRun(
   // 模式由 Agent 按每条消息判断；只有显式 API 覆盖（未来自动化/测试）才绕过。
   const requestedTaskMode = options?.taskMode && options.taskMode !== 'auto' ? options.taskMode : ''
   const resolvedTaskMode = requestedTaskMode || detectTaskMode(text)
-  // 代码模式自动准备 Pi worker：它不是第二个大脑，只是可选的外部工人。
-  // 只有 pi 真在 PATH 上、用户没关自动路由时才注入；worker 由主 Agent 通过 delegate_task 决定是否使用。
-  const existingPi = (config.teamMembers ?? []).some((item) => item.enabled && item.id === 'pi-worker')
-  const piWorkerEnabled =
-    resolvedTaskMode === 'code' && config.piAutoRoute !== false && !existingPi && commandAvailable('pi')
+  // 团队只使用用户显式配置的成员。Pi 不再自动注入、代码模式不再强制派发；
+  // 需要 Pi 时由用户在团队里创建 CLI 专家，或等通用 cli-main 落地后选为主代理。
   const effectiveTeamMembers = [...(config.teamMembers ?? [])]
-  if (piWorkerEnabled) {
-    effectiveTeamMembers.push({
-      id: 'pi-worker',
-      name: 'Pi worker',
-      description: 'Pi CLI 代码工人：接收自包含 brief，返回补丁、测试结果与变更摘要',
-      systemPrompt: '',
-      tools: [],
-      maxSteps: 8,
-      enabled: true,
-      runner: 'cli',
-      cliCommand: process.platform === 'win32' ? 'pi.cmd' : 'pi',
-      cliArgs: '--print {task}',
-      cliTimeoutS: 300,
-      role: '代码执行工人',
-      handoff: '返回补丁、测试结果、变更摘要；不要复述整个仓库',
-      acceptance: ['补丁可应用', '相关测试通过或明确失败原因']
-    })
-  }
   launch.teamMembers = effectiveTeamMembers
   writeJsonFile(path.join(dataDir, 'team.json'), effectiveTeamMembers)
   // 授权目录可能被用户删掉/移走（OneDrive 未同步、U 盘拔出）：内核遇到不存在的
@@ -1412,20 +1789,8 @@ export async function startAgentRun(
     : docImages.text
   // 易变事实（余额、记忆画像、项目文件索引、视觉代读）放在历史之后的 host_state，
   // 不再拼进 systemPrompt：system 必须逐字节稳定，前缀缓存才有机会命中。
-  const piWorkerNote = piWorkerEnabled
-    ? [
-        '<pi_worker available="true">',
-        '本轮代码模式已准备外部 Pi worker（团队成员 id: pi-worker）。',
-        '凡是新建/大改代码文件（HTML/CSS/JS/Python 等）或跨文件改动，必须先 delegate_task(role="pi-worker", task="...") 派发；',
-        '只有查看、单行修改、配置/分类整理、需要内核权限边界或需要当前文档上下文的轻量操作，才由你自己用 fs_* 工具完成。',
-        'task 必须自包含：仓库路径、相关文件、目标、约束、验收、返回格式。',
-        '不要把你自己的完整思考过程转给它，也不要让它改无关文件；它返回补丁/测试/摘要后由你汇总。',
-        '</pi_worker>'
-      ].join('\n')
-    : ''
   const hostState = [
     hostRuntimeBlock(config, workspaceRoot, options?.hostRuntime ?? null, options?.writeGrants ?? []),
-    piWorkerNote,
     ...profileBlocks,
     projectIndexNote,
     visionContext
@@ -1561,63 +1926,58 @@ async function maybeAutoDistillMemory(run: ActiveRun): Promise<void> {
 
   const stateFile = path.join(memDir, '.distill-state.json')
   const state = readJsonFile<{ lastDistilledCount?: number; lastDistilledAt?: number }>(stateFile, {})
-  const pendingCount = files.filter((f) => f.mtimeMs > (state.lastDistilledAt ?? 0)).length
+  const pendingFiles = files.filter((f) => f.mtimeMs > (state.lastDistilledAt ?? 0))
+  const pendingCount = pendingFiles.length
   if (pendingCount < interval) return
 
   distillingScopes.add(scopeKey)
   try {
     const profileFile = path.join(memDir, 'profile.md')
     const existing = fs.existsSync(profileFile) ? fs.readFileSync(profileFile, 'utf8') : ''
-    const samples = files
+    const samples = pendingFiles
       .slice(0, 12)
       .map((item) => `### ${item.name}\n${fs.readFileSync(item.path, 'utf8').slice(0, 800)}`)
       .join('\n\n')
       .slice(0, 10_000)
     const isProject = Boolean(run.projectId)
-    const prompt = isProject
-      ? [
-          '请基于已有「项目知识画像」和近期「项目对话溯源记录」，静默提炼合并成精炼 Markdown 项目记忆画像（<=1200字）。',
-          '建议分区：## 项目概况 / ## 关键文档与结构 / ## 已定决策 / ## 待办与风险。直接输出 Markdown 正文。',
-          existing ? `\n【已有项目画像】\n${existing}` : '',
-          `\n【近期溯源记录】\n${samples}`
-        ].join('\n')
-      : [
-          '请基于已有「全局用户画像」和近期「对话溯源记录」，静默提炼合并成精炼 Markdown 全局记忆画像（<=800字）。',
-          '建议分区：## 用户偏好与风格 / ## 常用工具与工作流 / ## 长期约束与习惯。直接输出 Markdown 正文。',
-          existing ? `\n【已有全局画像】\n${existing}` : '',
-          `\n【近期溯源记录】\n${samples}`
-        ].join('\n')
-    const endpoint = active.baseUrl.endsWith('/chat/completions')
-      ? active.baseUrl
-      : `${active.baseUrl.replace(/\/$/, '')}/chat/completions`
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${active.apiKey}`
-      },
-      body: JSON.stringify({
-        model: active.model,
-        messages: [
-          { role: 'system', content: '你是知识沉淀助手，擅长把零散记录压缩成高密度的结构化 Markdown 长期记忆。' },
-          { role: 'user', content: prompt }
-        ],
-        temperature: 0.2,
-        max_tokens: 1800
-      }),
-      signal: AbortSignal.timeout(40_000)
+    const scope = isProject ? 'project' : 'global'
+    const catalogFile = path.join(memDir, 'catalog.json')
+    let entries: Array<{ id: string; title: string; body: string; source: string[] }> = []
+    try {
+      const payload = JSON.parse(fs.readFileSync(catalogFile, 'utf8')) as {
+        entries?: Array<{ id?: string; title?: string; body?: string; source?: string[] }>
+      }
+      entries = (payload.entries || [])
+        .filter((entry) => entry.id && entry.title && entry.body)
+        .map((entry) => ({
+          id: String(entry.id),
+          title: String(entry.title),
+          body: String(entry.body),
+          source: entry.source || []
+        }))
+    } catch {
+      /* 还没迁移或 catalog 不存在时，允许只做 create 批次 */
+    }
+    const batch = await requestMemoryBatch(active, { scope, profile: existing, entries, samples })
+    if (!batch.ok) return
+    const kernelRoot = effectiveKernelRoot()
+    if (!kernelRoot) return
+    const applied = await runMemoryBatch({
+      python: effectivePython(),
+      kernelRoot,
+      workspaceRoot: run.workspace,
+      dataDir: run.dataDir,
+      memoryDir: memDir,
+      globalMemoryDir: resolvedMemoryDir(null, run.dataDir),
+      scope,
+      operations: batch.operations
     })
-    if (!response.ok) return
-    const parsed = (await response.json()) as { choices?: Array<{ message?: { content?: string } }> }
-    const text = (parsed.choices?.[0]?.message?.content || '').trim()
-    if (!text) return
-    fs.mkdirSync(path.dirname(profileFile), { recursive: true })
-    fs.writeFileSync(profileFile, text, 'utf8')
+    if (!applied.ok) return
     writeJsonFile(stateFile, { lastDistilledCount: files.length, lastDistilledAt: Date.now() })
     run.emit('agent:event', {
       event: 'memory_auto_distill',
       conversationId: run.conversationId,
-      message: `已自动将 ${pendingCount} 条新溯源提炼合并进${isProject ? '项目' : '全局'}记忆画像`
+      message: `已自动整理 ${pendingCount} 条新溯源：${applied.message}`
     })
   } catch {
     /* 后台自动沉淀失败不影响主任务收尾 */
@@ -1661,7 +2021,12 @@ export function cancelAgentRun(conversationId?: string | null): boolean {
   const run = resolveTargetRun(conversationId)
   if (!run || run.cancelRequested) return false
   run.cancelRequested = true
+  releaseHostQuestions(run.conversationId)
   try {
+    if (run.engine === 'cli') {
+      killCliProcess(run.child)
+      return true
+    }
     run.child.stdin.write(
       run.engine === 'pi' ? '{"type":"abort"}\n' : '{"command":"cancel","reason":"host"}\n'
     )
@@ -1674,7 +2039,7 @@ export function cancelAgentRun(conversationId?: string | null): boolean {
 /** 运行中换模型/推理强度；只对当前内核进程生效，不重启任务 */
 export function updateAgentRuntime(conversationId: string | null, update: AgentRuntimeUpdate): boolean {
   const run = resolveTargetRun(conversationId)
-  if (!run || run.engine === 'pi') return false
+  if (!run || run.engine === 'pi' || run.engine === 'cli') return false
   try {
     const headers = update.headers?.trim() || ''
     run.child.stdin.write(
@@ -1703,8 +2068,8 @@ export function updateAgentRuntime(conversationId: string | null, update: AgentR
 export function steerAgentRun(conversationId: string | null, text: string): boolean {
   const run = resolveTargetRun(conversationId)
   if (!run || !text.trim()) return false
-  // Pi RPC 暂未提供引导通道，静默排队由渲染层处理。
-  if (run.engine === 'pi') return false
+  // Pi RPC 与一次性 CLI 暂未提供引导通道，静默排队由渲染层处理。
+  if (run.engine === 'pi' || run.engine === 'cli') return false
   try {
     run.child.stdin.write(`${JSON.stringify({ command: 'steer', text })}\n`)
     return true
@@ -1715,10 +2080,50 @@ export function steerAgentRun(conversationId: string | null, text: string): bool
 
 /** 回答内核的审批请求（Codex 式 accept/reject）；id 由 approval_request 事件给出 */
 export function answerAgentApproval(id: string, allow: boolean, conversationId?: string | null): boolean {
+  const pi = piApprovals.get(id)
+  if (pi) {
+    pi.resolve(allow)
+    return true
+  }
   const run = resolveTargetRun(conversationId)
   if (!run || !id) return false
   try {
     run.child.stdin.write(`${JSON.stringify({ command: allow ? 'approve' : 'reject', id })}\n`)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** 回答内核的轮内询问；与审批共用同一条 events/control 往返 */
+export function answerAgentQuestion(
+  id: string,
+  answer: string,
+  selected: string[] = [],
+  conversationId?: string | null
+): boolean {
+  const host = hostQuestions.get(id)
+  if (host) {
+    host.resolve({
+      answer: String(answer || '').trim(),
+      selected: selected.map((item) => String(item)),
+      cancelled: false,
+      timed_out: false
+    })
+    return true
+  }
+  const run = resolveTargetRun(conversationId)
+  if (!run || !id) return false
+  try {
+    run.child.stdin.write(
+      `${JSON.stringify({
+        command: 'answer_question',
+        id,
+        answer,
+        selected: selected.map((item) => String(item)),
+        cancelled: false
+      })}\n`
+    )
     return true
   } catch {
     return false
@@ -1731,6 +2136,11 @@ export function answerAgentUiAction(
   id: string,
   result: { ok: boolean; content?: string; error?: string }
 ): boolean {
+  const pi = piUiActions.get(id)
+  if (pi) {
+    pi.resolve(result)
+    return true
+  }
   const run = resolveTargetRun(conversationId)
   if (!run || !id) return false
   try {
@@ -1755,6 +2165,7 @@ export function disposeAgentBridge(): void {
   activeRuns.clear()
   for (const run of runs) {
     run.finished = true
+    run.bridge?.close()
     try {
       run.child.kill()
     } catch {

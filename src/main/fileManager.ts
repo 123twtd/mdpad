@@ -69,11 +69,35 @@ function detectEncoding(buffer: Buffer): TextEncoding {
   return 'utf-8'
 }
 
+const MAX_TEXT_BYTES = 64 * 1024 * 1024
+
+/**
+ * 文本读取护栏：未知扩展名的 PDF/ZIP/EXE 如果直接按 UTF-8 解码，会变成几十万行乱码，
+ * CodeMirror 很容易把渲染进程拖死。UTF-16 文本天然含 0x00，不能用零字节一刀切。
+ */
+function assertTextPayload(buffer: Buffer, encoding: TextEncoding): void {
+  if (buffer.length > MAX_TEXT_BYTES) {
+    throw new Error(`文件超过 ${Math.round(MAX_TEXT_BYTES / 1024 / 1024)} MB，不能用文本编辑器打开`)
+  }
+  if (encoding === 'utf-16le' || encoding === 'utf-16be') return
+  const sample = Math.min(buffer.length, 8192)
+  let suspicious = 0
+  for (let i = 0; i < sample; i += 1) {
+    const byte = buffer[i]
+    if (byte === 0) {
+      throw new Error('这是二进制文件，不能用文本编辑器打开；请使用对应的系统应用或预览')
+    }
+    if (byte < 7 || (byte > 13 && byte < 32)) suspicious += 1
+  }
+  if (sample > 0 && suspicious / sample > 0.02) {
+    throw new Error('这是二进制文件，不能用文本编辑器打开；请使用对应的系统应用或预览')
+  }
+}
+
 /** 去掉字符串开头的 BOM（UTF-16 解码后常带 U+FEFF） */
 function stripBom(content: string): string {
   return content.charCodeAt(0) === 0xfeff ? content.slice(1) : content
 }
-
 /** 检测行尾符 */
 function detectLineEnding(content: string): 'CRLF' | 'LF' {
   const crlfCount = (content.match(/\r\n/g) || []).length
@@ -105,6 +129,7 @@ export function readFile(filePath: string): FileReadResult {
   const buffer = fs.readFileSync(filePath)
   const stat = fs.statSync(filePath, { bigint: true })
   const encoding = detectEncoding(buffer)
+  assertTextPayload(buffer, encoding)
   const size = buffer.length
 
   let content: string

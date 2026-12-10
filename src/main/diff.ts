@@ -19,18 +19,23 @@ export interface WorkspaceDiffFile {
 
 export function snapshotWorkspace(root: string, extraFiles: string[] = []): Map<string, string> {
   const snapshot = new Map<string, string>()
-  const readOne = (file: string, maxBytes: number): void => {
+  // 同步快照跑在主进程里，必须给总读取量封顶：200 个 512KB/5MB 文件叠加时
+  // 一次任务开始/结束就能把主进程冻住好几秒，整个窗口看起来像卡死。
+  const SNAPSHOT_TOTAL_MAX = 12 * 1024 * 1024
+  let totalBytes = 0
+  const readOne = (file: string, maxBytes: number, force = false): void => {
     try {
       const stat = fs.statSync(file)
-      if (stat.isFile() && stat.size <= maxBytes) {
-        snapshot.set(file, fs.readFileSync(file, 'utf8'))
-      }
+      if (!stat.isFile() || stat.size > maxBytes) return
+      if (!force && totalBytes + stat.size > SNAPSHOT_TOTAL_MAX) return
+      snapshot.set(file, fs.readFileSync(file, 'utf8'))
+      totalBytes += stat.size
     } catch {
       /* 二进制或不可读文件不进文本 diff */
     }
   }
   const walk = (dir: string): void => {
-    if (snapshot.size >= 200) return
+    if (snapshot.size >= 200 || totalBytes >= SNAPSHOT_TOTAL_MAX) return
     let entries: fs.Dirent[]
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true })
@@ -44,10 +49,10 @@ export function snapshotWorkspace(root: string, extraFiles: string[] = []): Map<
       } else if (entry.isFile()) {
         const ext = path.extname(entry.name).toLowerCase()
         if (TEXT_EXTENSIONS.has(ext)) {
-          readOne(file, ext === '.md' ? 5_000_000 : 512_000)
+          readOne(file, ext === '.md' ? 2_000_000 : 512_000)
         }
       }
-      if (snapshot.size >= 200) break
+      if (snapshot.size >= 200 || totalBytes >= SNAPSHOT_TOTAL_MAX) break
     }
   }
   walk(root)
@@ -57,7 +62,8 @@ export function snapshotWorkspace(root: string, extraFiles: string[] = []): Map<
     if (snapshot.has(resolved)) continue
     const ext = path.extname(resolved).toLowerCase()
     if (TEXT_EXTENSIONS.has(ext) || !ext) {
-      readOne(resolved, ext === '.md' ? 10_000_000 : 1_000_000)
+      // 当前打开的文档必须始终进 diff，即使工作区其他文件已经吃完预算。
+      readOne(resolved, ext === '.md' ? 5_000_000 : 1_000_000, true)
     }
   }
   return snapshot

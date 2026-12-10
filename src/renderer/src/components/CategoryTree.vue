@@ -47,6 +47,13 @@ const emit = defineEmits<{
   'create-project': [payload: { name: string; categoryId: string; files: string[] }]
 }>()
 
+/** 整行标题都能收起；按钮自己处理，拖拽分类到根目录时不误触折叠。 */
+function onCategoryHeadClick(event: MouseEvent): void {
+  if ((event.target as HTMLElement | null)?.closest('button')) return
+  if (dragPayload.value?.kind === 'category') return
+  emit('toggle-collapse')
+}
+
 function generateId(): string {
   return `cat-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
 }
@@ -1051,6 +1058,7 @@ function ctxRemove(): void {
       ref="categorizedHeadRef"
       class="section-heading categorized-head"
       :class="{ 'root-drop-active': dropTarget?.key === 'root-drop' }"
+      @click="onCategoryHeadClick"
       @dragover="onRootDragOver"
       @dragleave="onRootDragLeave"
       @drop="onRootDrop"

@@ -327,13 +327,13 @@ onUnmounted(() => {
           </template>
 
           <section v-else class="history-panel">
-            <div class="compact-head history-head">
+            <div class="compact-head history-head" @click="toggleHistory">
               <button
                 class="compact-toggle"
                 type="button"
                 title="历史记录：最近打开与固定的文档"
                 :aria-expanded="sidebarHistoryOpen"
-                @click="toggleHistory"
+                @click.stop="toggleHistory"
               >
                 <span class="compact-icon">
                   <AppIcon name="clock" :size="14" />

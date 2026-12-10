@@ -23,6 +23,7 @@ import {
   updateAgentRuntime,
   steerAgentRun,
   answerAgentApproval,
+  answerAgentQuestion,
   answerAgentUiAction,
   probeAgentKernel,
   listAgentSkills,
@@ -67,6 +68,7 @@ import {
   distillAgentMemories,
   createAgentSkill,
   getAgentBalance,
+  getAgentMemoryCatalog,
   grantAgentWriteDir,
   revokeAgentWriteDir,
   grantAgentCommand,
@@ -79,6 +81,13 @@ import {
   listAgentMemory,
   listAgentSessions,
   listAgentTools,
+  migrateAgentMemory,
+  updateAgentMemoryEntry,
+  archiveAgentMemoryEntry,
+  deleteAgentMemoryEntry,
+  rebuildAgentMemoryProfile,
+  previewAgentMemoryInjection,
+  readAgentMemoryEntry,
   readAgentCapabilities,
   defaultAgentPrompt,
   previewAgentPrompt,
@@ -846,7 +855,26 @@ export function registerIpc(win: BrowserWindow): void {
   ipcMain.handle('agent:project:archive', (_e, id: string, archived: boolean) =>
     archiveProject(id, archived === true)
   )
-  ipcMain.handle('agent:project:delete', (_e, id: string) => deleteProject(id))
+  ipcMain.handle('agent:project:delete', async (_e, id: string, options?: { mode?: string; targetProjectId?: string | null; exportPath?: string | null }) => {
+    const mode = options?.mode === 'move' || options?.mode === 'export' ? options.mode : 'delete'
+    let exportPath = options?.exportPath ?? null
+    if (mode === 'export' && !exportPath) {
+      const project = listProjects().find((item) => item.id === id)
+      const safeName = (project?.name || '项目对话').replace(/[\\/:*?"<>|]+/g, '_').slice(0, 60)
+      const picked = await dialog.showSaveDialog({
+        title: '导出项目对话',
+        defaultPath: `${safeName}-对话.zip`,
+        filters: [{ name: 'ZIP 压缩包', extensions: ['zip'] }]
+      })
+      if (picked.canceled || !picked.filePath) return null
+      exportPath = picked.filePath
+    }
+    return deleteProject(id, {
+      mode,
+      targetProjectId: options?.targetProjectId ?? null,
+      exportPath
+    })
+  })
   ipcMain.handle('agent:conversation:list', (_e, projectId?: string | null) =>
     listConversations(projectId === undefined ? undefined : projectId)
   )
@@ -896,6 +924,19 @@ export function registerIpc(win: BrowserWindow): void {
     if (typeof id !== 'string') throw new Error('id 必须为字符串')
     return answerAgentApproval(id, allow === true, typeof conversationId === 'string' ? conversationId : null)
   })
+
+  ipcMain.handle(
+    'agent:question-answer',
+    (_e, id: unknown, answer: unknown, selected?: unknown, conversationId?: unknown) => {
+      if (typeof id !== 'string') throw new Error('id 必须为字符串')
+      return answerAgentQuestion(
+        id,
+        typeof answer === 'string' ? answer : '',
+        Array.isArray(selected) ? selected.map((item) => String(item)) : [],
+        typeof conversationId === 'string' ? conversationId : null
+      )
+    }
+  )
 
   ipcMain.handle('agent:ui-action-result', (_e, conversationId: unknown, id: unknown, result: unknown) => {
     if (typeof conversationId !== 'string' || typeof id !== 'string') return false
@@ -991,6 +1032,63 @@ export function registerIpc(win: BrowserWindow): void {
   })
   ipcMain.handle('agent:memory:list', (_e, projectId?: unknown) =>
     listAgentMemory(typeof projectId === 'string' && projectId ? projectId : null)
+  )
+  ipcMain.handle('agent:memory:catalog', (_e, projectId?: unknown) =>
+    getAgentMemoryCatalog(typeof projectId === 'string' && projectId ? projectId : null)
+  )
+  ipcMain.handle('agent:memory:migrate', (_e, scope: unknown, projectId?: unknown) =>
+    migrateAgentMemory(
+      scope === 'project' ? 'project' : 'global',
+      typeof projectId === 'string' && projectId ? projectId : null
+    )
+  )
+  ipcMain.handle(
+    'agent:memory:update-entry',
+    (_e, scope: unknown, id: unknown, patch: unknown, projectId?: unknown) =>
+      updateAgentMemoryEntry(
+        scope === 'project' ? 'project' : 'global',
+        typeof id === 'string' ? id : '',
+        (patch && typeof patch === 'object' ? patch : {}) as Parameters<typeof updateAgentMemoryEntry>[2],
+        typeof projectId === 'string' && projectId ? projectId : null
+      )
+  )
+  ipcMain.handle(
+    'agent:memory:archive-entry',
+    (_e, scope: unknown, id: unknown, archived: unknown, projectId?: unknown) =>
+      archiveAgentMemoryEntry(
+        scope === 'project' ? 'project' : 'global',
+        typeof id === 'string' ? id : '',
+        archived !== false,
+        typeof projectId === 'string' && projectId ? projectId : null
+      )
+  )
+  ipcMain.handle(
+    'agent:memory:delete-entry',
+    (_e, scope: unknown, id: unknown, projectId?: unknown) =>
+      deleteAgentMemoryEntry(
+        scope === 'project' ? 'project' : 'global',
+        typeof id === 'string' ? id : '',
+        typeof projectId === 'string' && projectId ? projectId : null
+      )
+  )
+  ipcMain.handle('agent:memory:rebuild-profile', (_e, scope: unknown, projectId?: unknown) =>
+    rebuildAgentMemoryProfile(
+      scope === 'project' ? 'project' : 'global',
+      typeof projectId === 'string' && projectId ? projectId : null
+    )
+  )
+  ipcMain.handle('agent:memory:read-entry', (_e, scope: unknown, id: unknown, projectId?: unknown) =>
+    readAgentMemoryEntry(
+      scope === 'project' ? 'project' : 'global',
+      typeof id === 'string' ? id : '',
+      typeof projectId === 'string' && projectId ? projectId : null
+    )
+  )
+  ipcMain.handle('agent:memory:injection', (_e, query: unknown, projectId?: unknown) =>
+    previewAgentMemoryInjection(
+      typeof query === 'string' ? query : '',
+      typeof projectId === 'string' && projectId ? projectId : null
+    )
   )
   ipcMain.handle('agent:memory:save', (_e, file: string, content: string) => saveAgentMemory(file, content))
   ipcMain.handle('agent:memory:delete', (_e, file: string) => deleteAgentMemory(file))

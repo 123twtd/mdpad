@@ -27,6 +27,7 @@ const marker = '__MDPAD_OFFICE_PDF__'
 const WORD_EXTS = new Set(['.doc', '.docx', '.docm', '.rtf'])
 const PPT_EXTS = new Set(['.ppt', '.pptx', '.pptm'])
 const XLS_EXTS = new Set(['.xls', '.xlsx', '.xlsm'])
+const PDF_EXTS = new Set(['.pdf'])
 
 const WORD_SCRIPT = String.raw`
 param([string]$Source, [string]$Target)
@@ -278,11 +279,26 @@ function labelFor(ext: string): string {
   if (WORD_EXTS.has(ext)) return 'Word'
   if (PPT_EXTS.has(ext)) return 'PowerPoint'
   if (XLS_EXTS.has(ext)) return 'Excel'
+  if (PDF_EXTS.has(ext)) return 'PDF'
   return 'Office'
 }
 
 export async function exportOfficePdf(filePath: string): Promise<OfficePdfResult> {
   const ext = path.extname(filePath).toLowerCase()
+
+  // PDF 本身就是最终版式，直接交给渲染层 PDF.js，不经过 WPS/Office COM 导出。
+  if (PDF_EXTS.has(ext)) {
+    try {
+      const stat = fs.statSync(filePath)
+      if (!stat.isFile()) return fail('目标不是普通文件')
+      const data = fs.readFileSync(filePath)
+      if (data.subarray(0, 4).toString() !== '%PDF') return fail('文件不是有效的 PDF')
+      return { ok: true, data: new Uint8Array(data), pages: 0, via: 'direct' }
+    } catch (error) {
+      return fail(`PDF 读取失败：${(error as Error).message}`)
+    }
+  }
+
   const script = scriptFor(ext)
   if (!script) return fail(`不支持预览 ${ext || '未知'} 文件`)
 

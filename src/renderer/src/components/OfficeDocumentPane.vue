@@ -34,6 +34,7 @@ const kindLabel = computed(() => {
   if (['doc', 'docx', 'docm', 'rtf'].includes(ext.value)) return 'Word'
   if (['ppt', 'pptx', 'pptm'].includes(ext.value)) return 'PPT'
   if (['xls', 'xlsx', 'xlsm'].includes(ext.value)) return 'Excel'
+  if (ext.value === 'pdf') return 'PDF'
   return 'Office'
 })
 const isLegacy = computed(() => ['doc', 'ppt', 'xls', 'rtf'].includes(ext.value))
@@ -247,9 +248,9 @@ onBeforeUnmount(() => {
         <button v-if="!loading" class="office-btn icon" type="button" title="重新生成预览" aria-label="重新生成预览" @click="reload">
           <AppIcon name="refresh" :size="14" :stroke-width="1.7" />
         </button>
-        <button class="office-btn primary" type="button" title="使用 WPS 或系统默认 Office 应用打开并编辑" @click="openInSystem">
-          <AppIcon name="pencil" :size="13" :stroke-width="1.8" />
-          编辑
+        <button class="office-btn primary" type="button" :title="ext === 'pdf' ? '使用系统默认 PDF 应用打开' : '使用 WPS 或系统默认 Office 应用打开并编辑'" @click="openInSystem">
+          <AppIcon :name="ext === 'pdf' ? 'external' : 'pencil'" :size="13" :stroke-width="1.8" />
+          {{ ext === 'pdf' ? '打开' : '编辑' }}
         </button>
       </div>
     </header>

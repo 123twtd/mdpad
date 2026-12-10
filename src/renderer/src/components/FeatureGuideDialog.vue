@@ -62,7 +62,7 @@ const workspaceParts = [
   {
     icon: 'eye',
     title: '预览区',
-    body: '按 Markdown 规则实时渲染。任务复选框可直接点击并回写原文；顶部可复制全文，代码块可单独复制。'
+    body: 'Markdown 按规则实时渲染；HTML 进入沙箱预览并默认执行页面脚本，可在预览栏取消「执行脚本」只看静态内容。任务复选框可直接点击并回写原文；顶部可复制全文，代码块可单独复制。'
   }
 ] as const
 
@@ -198,9 +198,9 @@ const interactionGroups = [
             <div class="guide-file-title">
               <AppIcon name="eye" :size="15" />
               <strong>支持渲染</strong>
-              <span>Markdown 预览</span>
+              <span>Markdown + HTML 预览</span>
             </div>
-            <p>只有 Markdown 会进入渲染预览；其他格式在编辑区显示源码，不执行其中的 HTML/脚本。</p>
+            <p>Markdown 进入渲染预览；HTML 文件进入沙箱预览并默认执行页面脚本，需要只看静态内容时可在预览栏取消「执行脚本」；其他格式按代码或纯文本显示。</p>
             <ul class="guide-list compact">
               <li v-for="item in renderFeatures" :key="item">{{ item }}</li>
             </ul>
@@ -266,7 +266,7 @@ const interactionGroups = [
         </div>
         <ul class="guide-list guide-boundary-list">
           <li>不提供云同步、账号体系或多人协作；文档和分类数据保存在本机。</li>
-          <li>不把 HTML 文件当作网页渲染，也不执行文档里的脚本，避免把编辑器变成浏览器。</li>
+          <li>HTML 预览运行在 sandbox iframe 中：默认执行页面脚本，可在预览栏取消「执行脚本」只看静态内容；不提供浏览器扩展、下载或跨域权限。</li>
           <li>分类引用不会复制文件；原文件被移动或删除后，分类里会显示“已失效”。</li>
           <li>导出 ZIP 只收集 Markdown 引用到的本地图片与资源；远程链接保持原样。</li>
         </ul>

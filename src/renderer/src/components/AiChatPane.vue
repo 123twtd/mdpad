@@ -31,6 +31,7 @@ import {
   nowLabel,
   openConversation,
   persistNow,
+  question,
   resetSession,
   retryConversationSave,
   running,
@@ -38,6 +39,7 @@ import {
   setActiveTurn,
   skills,
   toolStateLabel,
+  type Activity,
   type ChatTurn
 } from '../aiChatSession'
 import type {
@@ -58,8 +60,65 @@ import { lookupModelSpec } from '../../../shared/modelSpecs'
 import MarkdownIt from 'markdown-it'
 
 const markdown = new MarkdownIt({ html: false, linkify: true })
-function renderMarkdown(text: string): string {
-  return markdown.render(text)
+
+/**
+ * Markdown 渲染缓存。
+ *
+ * 之前模板里的 `renderMarkdown(turn.text)` 会在每个流式 token 到达时，把整段
+ * 会话里所有历史回答重新解析一遍；会话到 1MB 后，一次 token 就是几百毫秒的
+ * 同步解析，主线程被占满，侧栏、切换、滚动全部卡住。
+ *
+ * 历史消息的正文不会变，按“原文”缓存 HTML 即可；流式中的当前回合不缓存，
+ * 避免把每一个前缀都留在内存里。缓存有硬上限，防止大文档把内存吃穿。
+ */
+const MARKDOWN_CACHE_ENTRIES = 160
+const MARKDOWN_CACHE_CHARS = 6_000_000
+const MARKDOWN_SINGLE_CACHE_LIMIT = 600_000
+const LIVE_ANSWER_RENDER_LIMIT = 60_000
+const markdownCache = new Map<string, { html: string; size: number }>()
+let markdownCacheChars = 0
+
+function renderMarkdown(text: string, cache = true): string {
+  if (!text) return ''
+  if (!cache) return markdown.render(text)
+  const hit = markdownCache.get(text)
+  if (hit) {
+    // Map 的插入顺序就是 LRU 顺序；命中后移到末尾。
+    markdownCache.delete(text)
+    markdownCache.set(text, hit)
+    return hit.html
+  }
+  const html = markdown.render(text)
+  const size = text.length + html.length
+  if (text.length > MARKDOWN_SINGLE_CACHE_LIMIT || size > MARKDOWN_SINGLE_CACHE_LIMIT) return html
+  while (
+    markdownCache.size >= MARKDOWN_CACHE_ENTRIES ||
+    markdownCacheChars + size > MARKDOWN_CACHE_CHARS
+  ) {
+    const oldest = markdownCache.keys().next().value as string | undefined
+    if (oldest === undefined) break
+    const entry = markdownCache.get(oldest)
+    markdownCache.delete(oldest)
+    if (entry) markdownCacheChars -= entry.size
+  }
+  markdownCache.set(text, { html, size })
+  markdownCacheChars += size
+  return html
+}
+
+/** 流式回答只渲染末尾一段：完整正文仍在 turn.text 里，可复制、可落盘。 */
+function answerMarkdown(turn: ChatTurn): string {
+  const text = (turn.text || '').trim()
+  if (!text) return ''
+  if (turn.status !== 'running' || text.length <= LIVE_ANSWER_RENDER_LIMIT) {
+    return renderMarkdown(text, turn.status !== 'running')
+  }
+  const head = `…（实时只渲染最后 ${Math.round(LIVE_ANSWER_RENDER_LIMIT / 10_000)} 万字，完整内容已保留）\n\n`
+  return renderMarkdown(head + text.slice(-LIVE_ANSWER_RENDER_LIMIT), false)
+}
+
+function activityMarkdown(item: Activity): string {
+  return renderMarkdown(item.text || '', item.status !== 'running')
 }
 
 const props = withDefaults(
@@ -100,6 +159,7 @@ const form = reactive<AgentConfig>({
   teamMembers: [],
   maxSteps: 8,
   maxSeconds: 0,
+  followUpMode: 'queue',
   maxContextTokens: 64_000,
   profiles: [],
   activeProfileId: '',
@@ -161,7 +221,7 @@ interface QueuedMessage {
   text: string
   attachments: AgentAttachment[]
 }
-const followUpMode = ref<FollowUpMode>('queue')
+const followUpMode = computed<FollowUpMode>(() => (form.followUpMode === 'steer' ? 'steer' : 'queue'))
 const queuedMessages = ref<QueuedMessage[]>([])
 const unavailableAttachments = ref<string[]>([])
 let attachmentCheckKey = ''
@@ -192,12 +252,138 @@ const stickToBottom = ref(true)
 const outlineActive = ref(-1)
 const outlineHover = ref(-1)
 let scrollFrame = 0
+/** 切对话后短暂锁住“是否贴底”的判断，避免清空/换 DOM 触发的 scroll 把贴底状态误判成用户上滚。 */
+let scrollSettleUntil = 0
+let logResizeObserver: ResizeObserver | null = null
+let logMutationObserver: MutationObserver | null = null
+
+/** 图片、KaTeX、代码块会在首帧之后继续把消息撑高；只要还在贴底，就跟着长高继续贴底。 */
+function observeLogChildren(): void {
+  const el = logEl.value
+  if (!el || !logResizeObserver) return
+  logResizeObserver.disconnect()
+  for (const child of Array.from(el.children)) logResizeObserver.observe(child)
+}
+
+function setupLogObservers(): void {
+  const el = logEl.value
+  if (!el) return
+  if (!logResizeObserver) {
+    logResizeObserver = new ResizeObserver(() => {
+      if (!stickToBottom.value) return
+      const node = logEl.value
+      if (node) node.scrollTop = node.scrollHeight
+    })
+  }
+  if (!logMutationObserver) {
+    logMutationObserver = new MutationObserver(() => {
+      observeLogChildren()
+      if (!stickToBottom.value) return
+      const node = logEl.value
+      if (node) node.scrollTop = node.scrollHeight
+    })
+    logMutationObserver.observe(el, { childList: true })
+  }
+  observeLogChildren()
+}
+
+/**
+ * 长对话只挂最近一段 DOM。45 轮 / 500 条活动全量渲染会生成一万多个节点，
+ * 切对话、开侧栏时整棵子树一起重排，主线程直接被打满。
+ * 旧回合仍完整留在 messages 里，点“加载更早”只是增加渲染窗口，不丢数据。
+ */
+const INITIAL_VISIBLE_TURNS = 12
+const LOAD_MORE_TURNS = 24
+const visibleTurnLimit = ref(INITIAL_VISIBLE_TURNS)
+const expandedTraceIds = reactive(new Set<string>())
+let loadingEarlier = false
+
+const visibleTurnStart = computed(() => {
+  const list = messages.value
+  let start = Math.max(0, list.length - visibleTurnLimit.value)
+  // 不要把一轮回答和它的提问切开：窗口起点回退到最近的用户消息。
+  while (start > 0 && list[start]?.role !== 'user') start -= 1
+  return start
+})
+const visibleMessages = computed(() => messages.value.slice(visibleTurnStart.value))
+const hiddenTurnCount = computed(() => visibleTurnStart.value)
+
+function loadEarlierTurns(): void {
+  if (loadingEarlier || hiddenTurnCount.value <= 0) return
+  const el = logEl.value
+  const previousHeight = el?.scrollHeight ?? 0
+  const previousTop = el?.scrollTop ?? 0
+  loadingEarlier = true
+  visibleTurnLimit.value += LOAD_MORE_TURNS
+  void nextTick(() => {
+    if (el) el.scrollTop = previousTop + (el.scrollHeight - previousHeight)
+    loadingEarlier = false
+  })
+}
 
 function onLogScroll(): void {
   const el = logEl.value
   if (!el) return
+  // 换对话时 messages 会先变空再填入，浏览器会补发 scroll；这时不能把它当成用户上滚，
+  // 否则新对话会停在顶部，用户得手动滑到底。
+  if (conversationLoading.value) return
+  if (Date.now() < scrollSettleUntil) return
   stickToBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight < 72
-  updateOutlineActive()
+  // 只在用户明确点“加载更早”时扩窗；滚动到顶部自动扩窗会被切换/布局触发的
+  // scroll 事件误判，一次切回就把 45 轮全挂回来，窗口化白做。
+  scheduleOutlineActive()
+}
+
+function onLogWheel(): void {
+  // 用户一滚就把“打开即贴底”的补滚停掉，避免刚打开时抢滚轮。
+  scrollSettleUntil = 0
+  stickToBottom.value = false
+}
+
+function pinConversationBottom(): void {
+  stickToBottom.value = true
+  scrollSettleUntil = Date.now() + 700
+  const apply = (): void => {
+    if (!stickToBottom.value) return
+    const el = logEl.value
+    if (el) el.scrollTop = el.scrollHeight
+  }
+  void nextTick(() => {
+    setupLogObservers()
+    apply()
+    requestAnimationFrame(() => {
+      apply()
+      updateOutlineActive()
+    })
+  })
+  // 代码块、KaTeX 和图片可能在首帧之后才撑高滚动区；多补几次，确保打开就贴底。
+  window.setTimeout(apply, 80)
+  window.setTimeout(apply, 220)
+  window.setTimeout(() => {
+    apply()
+    updateOutlineActive()
+  }, 480)
+}
+
+watch(loadedConversationId, () => {
+  visibleTurnLimit.value = INITIAL_VISIBLE_TURNS
+  expandedTraceIds.clear()
+  loadingEarlier = false
+  outlineWindowStart.value = Number.MAX_SAFE_INTEGER
+  outlineHover.value = -1
+  outlineActive.value = -1
+  pinConversationBottom()
+})
+
+function isTraceExpanded(turn: ChatTurn): boolean {
+  return defaultExpanded.value || turn.status === 'running' || expandedTraceIds.has(turn.id)
+}
+
+function onTraceToggle(turn: ChatTurn, event: Event): void {
+  const target = event.currentTarget as HTMLDetailsElement | null
+  if (!target) return
+  if (target.open) expandedTraceIds.add(turn.id)
+  else expandedTraceIds.delete(turn.id)
 }
 
 const outlineRounds = computed(() => {
@@ -216,35 +402,168 @@ const outlineRounds = computed(() => {
   return out
 })
 
+const OUTLINE_MAX_TICKS = 14
+const outlineWindowStart = ref(0)
+
+const outlineVisibleRounds = computed(() => {
+  const rounds = outlineRounds.value
+  if (rounds.length <= OUTLINE_MAX_TICKS) return rounds
+  const maxStart = Math.max(0, rounds.length - OUTLINE_MAX_TICKS)
+  const start = Math.min(Math.max(0, outlineWindowStart.value), maxStart)
+  return rounds.slice(start, start + OUTLINE_MAX_TICKS)
+})
+
+const outlineActiveEdge = computed(() => {
+  const rounds = outlineRounds.value
+  if (outlineActive.value < 0 || rounds.length <= OUTLINE_MAX_TICKS) return 0
+  const visible = outlineVisibleRounds.value
+  if (!visible.length) return 0
+  const first = visible[0].index - 1
+  const last = visible[visible.length - 1].index - 1
+  if (outlineActive.value < first) return -1
+  if (outlineActive.value > last) return 1
+  return 0
+})
+
+const outlineTitle = computed(() => {
+  const count = outlineRounds.value.length
+  if (count <= OUTLINE_MAX_TICKS) return `点击跳转；滚轮浏览刻度（共 ${count} 轮）`
+  const first = outlineVisibleRounds.value[0]?.index ?? 1
+  const last = outlineVisibleRounds.value[outlineVisibleRounds.value.length - 1]?.index ?? count
+  return `第 ${first}–${last} 轮 / 共 ${count} 轮；滚轮浏览，点击跳转`
+})
+
+/** 轮次多时只保留一段固定长度的刻度窗口；浏览或阅读位置到边缘时只平移一格。 */
+function revealOutlineWindow(index: number): void {
+  const count = outlineRounds.value.length
+  if (count <= OUTLINE_MAX_TICKS) {
+    outlineWindowStart.value = 0
+    return
+  }
+  const maxStart = Math.max(0, count - OUTLINE_MAX_TICKS)
+  const start = Math.min(Math.max(0, outlineWindowStart.value), maxStart)
+  const end = start + OUTLINE_MAX_TICKS - 1
+  if (index < start) outlineWindowStart.value = Math.max(0, index)
+  else if (index > end) outlineWindowStart.value = Math.min(maxStart, index - OUTLINE_MAX_TICKS + 1)
+}
+
+/** 窗口内每一轮一颗刻度，等比铺满；窗口外的轮次用上下边缘小标记提示。 */
+function outlineTickTop(index: number): string {
+  const count = outlineVisibleRounds.value.length
+  if (count <= 1) return '50%'
+  const ratio = index / (count - 1)
+  return `calc(${(ratio * 100).toFixed(3)}% + ${(8 - ratio * 16).toFixed(2)}px)`
+}
+
+/**
+ * 悬停刻度时只做一条局部“渐变峰”：鼠标所在刻度最长最深，向两侧逐级变短变浅。
+ * 这里只影响视觉，不改 outlineActive，也不触发滚动；跳转仍然只由 click 决定。
+ */
+function outlinePeak(roundIndex: number): number {
+  const hover = outlineHover.value
+  if (hover < 0) return 0
+  const distance = Math.abs(roundIndex - hover)
+  return [1, 0.62, 0.36, 0.18, 0.08][distance] ?? 0
+}
+
+function outlineTickStyle(index: number, roundIndex: number): Record<string, string> {
+  return { top: outlineTickTop(index), '--peak': String(outlinePeak(roundIndex)) }
+}
+
 function updateOutlineActive(): void {
   const el = logEl.value
   if (!el) return
   const nodes = [...el.querySelectorAll<HTMLElement>('.ai-message.user[data-turn-id]')]
   const marker = el.scrollTop + 72
+  const rounds = outlineRounds.value
+  const indexById = new Map(rounds.map((item, index) => [item.id, index]))
   let active = -1
-  nodes.forEach((node, index) => {
-    if (node.offsetTop <= marker) active = index
+  nodes.forEach((node) => {
+    if (node.offsetTop > marker) return
+    const id = node.dataset.turnId || ''
+    const roundIndex = indexById.get(id) ?? -1
+    if (roundIndex > active) active = roundIndex
   })
   outlineActive.value = active
+  if (active >= 0) revealOutlineWindow(active)
+}
+
+let outlineActiveFrame = 0
+function scheduleOutlineActive(): void {
+  // scroll 事件每帧可能来多次；offsetTop 会触发布局，合并到一帧只算一次。
+  if (outlineActiveFrame) return
+  outlineActiveFrame = requestAnimationFrame(() => {
+    outlineActiveFrame = 0
+    updateOutlineActive()
+  })
 }
 
 function scrollToRound(id: string): void {
   const el = logEl.value
   if (!el) return
-  const node = el.querySelector<HTMLElement>(`.ai-message.user[data-turn-id="${CSS.escape(id)}"]`)
-  if (!node) return
+  // 先锁住“贴底”，否则刚离开底部的那几帧会被 onLogScroll 判成仍在底部，
+  // ResizeObserver 立刻把位置抢回最下面，点击定位条看起来就像没反应。
   stickToBottom.value = false
-  el.scrollTo({ top: Math.max(0, node.offsetTop - 16), behavior: 'smooth' })
+  scrollSettleUntil = Date.now() + 260
+  const findNode = (): HTMLElement | null =>
+    el.querySelector<HTMLElement>(`.ai-message.user[data-turn-id="${CSS.escape(id)}"]`)
+  let node = findNode()
   const round = outlineRounds.value.find((item) => item.id === id)
-  if (round) outlineActive.value = round.index - 1
+  const isLastRound = !!round && round.index === outlineRounds.value.length
+  if (isLastRound) {
+    // 最后一轮直接贴底；懒渲染还会继续把内容撑高，交给 pin 的 ResizeObserver 跟着补。
+    pinConversationBottom()
+    return
+  }
+  const jump = (target: HTMLElement): void => {
+    // 内容带 content-visibility，点击时 offsetTop 可能还是估算值；直接设置 scrollTop，
+    // 不做平滑动画，避免滚动途中被贴底逻辑或懒渲染二次改位。
+    el.scrollTop = Math.max(0, target.offsetTop - 16)
+    if (round) {
+      outlineActive.value = round.index - 1
+      revealOutlineWindow(outlineActive.value)
+    }
+  }
+  if (!node) {
+    // 目标回合在渲染窗口之外：先把它拉进窗口，再等 DOM 挂载后滚动。
+    const turnIndex = messages.value.findIndex((turn) => turn.id === id)
+    if (turnIndex < 0) return
+    visibleTurnLimit.value = Math.max(visibleTurnLimit.value, messages.value.length - turnIndex + 1)
+    void nextTick(() => {
+      node = findNode()
+      if (!node) return
+      jump(node)
+    })
+    return
+  }
+  jump(node)
 }
 
-function stepOutline(delta: number): void {
-  if (!outlineRounds.value.length) return
-  const current = outlineActive.value >= 0 ? outlineActive.value : 0
-  const next = Math.max(0, Math.min(outlineRounds.value.length - 1, current + (delta > 0 ? 1 : -1)))
-  const target = outlineRounds.value[next]
-  if (target) scrollToRound(target.id)
+function onOutlineWheel(event: WheelEvent): void {
+  // 定位条滚轮只平移刻度窗口，不滚对话、不切当前轮，也不点亮悬停峰/预览。
+  event.preventDefault()
+  event.stopPropagation()
+  const rounds = outlineRounds.value
+  if (rounds.length <= OUTLINE_MAX_TICKS || !event.deltaY) return
+  const maxStart = Math.max(0, rounds.length - OUTLINE_MAX_TICKS)
+  const current = Math.min(Math.max(outlineWindowStart.value, 0), maxStart)
+  const next = Math.min(Math.max(current + (event.deltaY > 0 ? 1 : -1), 0), maxStart)
+  if (next === current) return
+  const hoverSlot = outlineHover.value >= current && outlineHover.value < current + OUTLINE_MAX_TICKS
+    ? outlineHover.value - current
+    : -1
+  outlineWindowStart.value = next
+  // 悬停峰跟随鼠标所在的槽位，不随滚轮凭空出现；滚轮只换窗口内容。
+  outlineHover.value = hoverSlot >= 0 ? Math.min(next + hoverSlot, rounds.length - 1) : -1
+}
+
+function onOutlineTickEnter(roundIndex: number): void {
+  if (outlineHover.value === roundIndex) return
+  outlineHover.value = roundIndex
+}
+
+function onOutlineLeave(): void {
+  outlineHover.value = -1
 }
 
 const activeFileMeta = computed(() => {
@@ -969,6 +1288,7 @@ const backgroundRunningItems = computed(() => {
 })
 const statusTone = computed(() => {
   if (running.value) return 'run'
+  if (mainAgentIsCli.value) return 'ready'
   if (config.value?.demo) return 'demo'
   return 'ready'
 })
@@ -1063,6 +1383,7 @@ async function commitReasoning(): Promise<void> {
 
 const modelLabel = computed(() => {
   if (!config.value) return '读取配置…'
+  if (mainAgentIsCli.value) return `外部 CLI · ${selectedExpertMember.value?.name || '自定义命令'}`
   if (form.demo) return '演示模式'
   const profile = activeProfile.value
   if (profile) return profile.model?.trim() || profile.name?.trim() || '当前模型'
@@ -1075,6 +1396,7 @@ const modelLabel = computed(() => {
  * “deepseek-flash / deepseek-v4-pro”这种第二个模型带两个名字的歧义。
  */
 const activeModelLabel = computed(() => {
+  if (mainAgentIsCli.value) return selectedExpertMember.value?.name || '外部 CLI'
   const profile = activeProfile.value
   if (!profile) return '未配置模型'
   return profile.model?.trim() || profile.name?.trim() || profile.vendor?.trim() || '未填写模型'
@@ -1346,7 +1668,16 @@ function contextPercent(turn: ChatTurn): number | null {
 
 function cachePercent(turn: ChatTurn): number | null {
   const usage = turn.usage
+  // 运行中优先看最近一步；没有 step 数据就不要拿上一轮的 0% 冒充本轮。
+  if (turn.status === 'running' && turn.cacheSteps?.length) {
+    const last = turn.cacheSteps[turn.cacheSteps.length - 1]
+    // 首步本来就没有前缀可命中；显示 0% 会像算法坏了，等第二步再报。
+    if (turn.cacheSteps.length === 1 && last?.rate === 0) return null
+    return typeof last?.rate === 'number' ? Math.max(0, Math.min(100, last.rate)) : null
+  }
   if (!usage) return null
+  // 旧会话没有 cacheSteps，且 provider 没报缓存时 usage 会是全 0；这表示“没数据”，不是 0% 命中。
+  if (!turn.cacheSteps?.length && !usage.cachedTokens && !usage.cacheHitRate) return null
   if (typeof usage.cacheHitRate === 'number' && Number.isFinite(usage.cacheHitRate)) {
     return Math.max(0, Math.min(100, Math.round(usage.cacheHitRate * 100)))
   }
@@ -1391,33 +1722,34 @@ function runCacheRows(turn: ChatTurn): RunCacheRow[] {
 
 /** 输入区常驻指标：取最近一次有 token 数据的 assistant 回合，不随气泡折叠消失。 */
 const contextState = computed(() => {
-  const liveTurn = [...messages.value]
-    .reverse()
-    .find((item) => item.role === 'assistant' && (item.contextTokens || item.usage?.promptTokens))
-  // 缓存命中率只取“已经结束”的最近回合：运行中逐事件刷新 usage 会让百分比来回跳。
-  const cacheTurn = liveTurn?.status === 'running'
-    ? [...messages.value]
-        .reverse()
-        .find((item) => item.role === 'assistant' && item.status !== 'running' && item.usage)
-    : liveTurn
-  const used = liveTurn?.contextTokens || liveTurn?.usage?.promptTokens || 0
-  const configuredLimit = Number(form.maxContextTokens) || 0
-  const limit = configuredLimit || liveTurn?.contextLimit || 64_000
-  const percent = used && limit ? Math.max(0, Math.round((used / limit) * 100)) : 0
-  const cache = cacheTurn ? cachePercent(cacheTurn) : null
+  const assistants = [...messages.value].reverse().filter((item) => item.role === 'assistant' && item.id !== 'ai-intro')
+  const latestAssistant = assistants[0]
+  const liveTurn = assistants.find((item) => item.contextTokens || item.usage?.promptTokens) || latestAssistant
+  // 运行中优先显示本轮最近一步；还没拿到 step 时显示“—”，不拿上一轮的 0% 冒充本轮。
+  const runningNow = latestAssistant?.status === 'running'
+  const cacheTurn = runningNow ? latestAssistant : liveTurn
   const breakdown = liveTurn?.contextBreakdown || (liveTurn?.status === 'running' ? {} : cacheTurn?.contextBreakdown) || {}
   const breakdownTotal = Object.values(breakdown).reduce((sum, value) => sum + value, 0)
-  const cacheLabel = liveTurn?.status === 'running' && cacheTurn ? '上一轮缓存命中率' : '缓存命中率'
+  // 旧对话可能只有分类估算、没有 usage；先回退到分类合计，避免把“有数据”显示成 0%。
+  const used = liveTurn?.contextTokens || liveTurn?.usage?.promptTokens || breakdownTotal || 0
+  const hasUsage = used > 0
+  const configuredLimit = Number(form.maxContextTokens) || 0
+  const limit = configuredLimit || liveTurn?.contextLimit || 64_000
+  const percent = hasUsage && limit ? Math.max(0, Math.round((used / limit) * 100)) : 0
+  const cache = cacheTurn ? cachePercent(cacheTurn) : null
+  const cacheLabel = runningNow ? '本轮缓存' : '缓存命中率'
   return {
     used,
     limit,
     percent,
-    overBudget: used > limit,
+    percentLabel: hasUsage ? `${percent}%` : '—',
+    hasUsage,
+    overBudget: hasUsage && used > limit,
     breakdown,
     breakdownTotal,
     cache,
     cacheLabel,
-    title: liveTurn
+    title: hasUsage
       ? [
           `上下文约 ${used.toLocaleString('en-US')} / ${limit.toLocaleString('en-US')} tokens（${percent}%）`,
           '口径：最近一次模型请求的实际 prompt tokens（含 system/历史/工具结果），不是整个对话累计，也不是模型原生窗口',
@@ -1427,7 +1759,9 @@ const contextState = computed(() => {
           used > limit ? '注意：实际 prompt 略超估算预算；这是内核按字符估算与厂商实际 usage 的差异，不代表模型原生窗口超限。下一轮会按预算裁剪。' : '',
           '每步缓存与指纹诊断见“运行视图”。'
         ].filter(Boolean).join('\n')
-      : `还没有请求数据；内核默认会话预算 ${limit.toLocaleString('en-US')} tokens（不是模型原生窗口）`
+      : liveTurn
+        ? `本轮还没有拿到 token usage；当前为估算预算 ${limit.toLocaleString('en-US')} tokens（不是模型原生窗口）。重启后若这里长期为“—”，说明选中的对话本身没有 usage 记录，可在运行视图确认。`
+        : `还没有请求数据；内核默认会话预算 ${limit.toLocaleString('en-US')} tokens（不是模型原生窗口）`
   }
 })
 
@@ -1526,8 +1860,35 @@ function turnMetaTitle(turn: ChatTurn): string {
   return lines.join('\n')
 }
 
+function isAskUserToolName(name?: string): boolean {
+  return (name || '').replace(/^mcp__[^_]+__/, '') === 'ask_user'
+}
+
 function timelineItems(turn: ChatTurn) {
-  return turn.activity.filter((item) => item.kind !== 'skill' && item.kind !== 'phase' && item.kind !== 'step')
+  return turn.activity.filter((item) => {
+    if (item.kind === 'skill' || item.kind === 'phase' || item.kind === 'step') return false
+    // 询问本身就是下方那张卡；工具调用参数只是宿主桥的内部载荷，不能把 options JSON 再摊一遍。
+    if (item.kind === 'tool' && isAskUserToolName(item.toolName)) return false
+    return true
+  })
+}
+
+/** 只有“本轮仍在运行，且这是当前最后一条思考”才显示正在思考并展开。 */
+function isLiveReasoning(turn: ChatTurn, item: Activity, index: number): boolean {
+  const items = timelineItems(turn)
+  return (
+    turn.status === 'running' &&
+    index === items.length - 1 &&
+    item.kind === 'reasoning' &&
+    item.status === 'running'
+  )
+}
+
+function traceReasoningLabel(turn: ChatTurn, item: Activity): string {
+  if (isLiveReasoning(turn, item, timelineItems(turn).indexOf(item))) return '正在思考…'
+  if (item.status === 'error') return '思考中断'
+  if (item.status === 'stopped') return '思考已停止'
+  return '思考过程'
 }
 
 function traceSummary(turn: ChatTurn): string {
@@ -1609,7 +1970,7 @@ const nextRunDoR = computed<RunCheck[]>(() => {
   const preset = presetOf()
   const team = (form.teamMembers ?? []).filter((member) => member.enabled)
   return [
-    { label: '模型', ok: Boolean(model) || form.demo, detail: form.demo ? '演示模式 · 不请求真实模型' : model || '未选择模型' },
+    { label: '模型', ok: mainAgentIsCli.value || Boolean(model) || form.demo, detail: mainAgentIsCli.value ? `外部 CLI · ${selectedExpertMember.value?.name || '自定义命令'}（不请求内置模型）` : form.demo ? '演示模式 · 不请求真实模型' : model || '未选择模型' },
     { label: '工作区', ok: Boolean(form.workspaceRoot), detail: form.workspaceRoot || '未设置工作区' },
     { label: '权限档', ok: true, detail: `${preset} ${PRESET_LABELS[preset]}${grantedWriteDirs.value.length ? ` · 外部 ${grantedWriteDirs.value.length} 个目录` : ''}` },
     { label: '派发', ok: true, detail: form.delegate ? `已开启${team.length ? ` · 团队 ${team.length} 人` : ' · 无自定义成员'}` : '未开启（单智能体）' }
@@ -1639,8 +2000,8 @@ function runDoR(entry: RunEntry): RunCheck[] {
   return [
     {
       label: '模型',
-      ok: run ? Boolean(run.model || run.demo) : null,
-      detail: run ? (run.demo ? '演示模式 · 不请求真实模型' : run.model || '未配置模型') : '未记录（旧会话）'
+      ok: run ? Boolean(run.model || run.demo || run.expert) : null,
+      detail: run ? (run.expert ? `外部 CLI · ${(form.teamMembers ?? []).find((member) => member.id === run.expert)?.name || run.expert}（不请求内置模型）` : run.demo ? '演示模式 · 不请求真实模型' : run.model || '未配置模型') : '未记录（旧会话）'
     },
     { label: '工作区', ok: run ? Boolean(run.workspace) : null, detail: run?.workspace || '未记录（旧会话）' },
     { label: '权限档', ok: run?.preset ? true : null, detail: run?.preset ? `${run.preset} ${PRESET_LABELS[run.preset] ?? ''} · 开工时快照` : '未记录（旧会话）' },
@@ -1783,8 +2144,10 @@ async function submitDuringRun(input: string): Promise<void> {
 }
 
 async function drainQueue(): Promise<void> {
-  if (drainingQueue || running.value || !queuedMessages.value.length) return
+  if (drainingQueue || running.value || conversationLoading.value || !queuedMessages.value.length) return
   const targetId = aiActiveConversationId.value || 'default'
+  // 对话还在加载或加载的不是队列所属对话时先不动队列，避免把消息写进错的对话
+  if (loadedConversationId.value && loadedConversationId.value !== targetId) return
   const index = queuedMessages.value.findIndex((item) => item.conversationId === targetId)
   if (index < 0) return
   drainingQueue = true
@@ -1808,6 +2171,13 @@ watch(running, (value) => {
     suppressNextDrain = false
     return
   }
+  void nextTick(drainQueue)
+})
+
+// 别的对话跑完再切回来时，running 早已是 false，不会再触发上面的 watch；
+// 切换完成、正文加载好后主动补一次队列检查。
+watch([aiActiveConversationId, conversationLoading], ([, loading]) => {
+  if (loading) return
   void nextTick(drainQueue)
 })
 
@@ -1908,6 +2278,7 @@ async function send(inputOverride?: string): Promise<void> {
     activity: [],
     attachments: pendingAttachments
   })
+  const sentUserTurn = messages.value[messages.value.length - 1]
   const meta = aiActiveConversation.value
   if (meta && meta.title === '新对话') {
     meta.title = input.slice(0, 24)
@@ -1921,12 +2292,14 @@ async function send(inputOverride?: string): Promise<void> {
     status: 'running',
     activity: [],
     skills: assemblySkillNames(),
+    expert: convExpert.value,
     run: {
       preset: presetOf(),
       model: form.profiles.find((item) => item.id === form.activeProfileId)?.model || form.model || '',
       workspace: form.workspaceRoot,
       delegate: form.delegate,
       demo: form.demo,
+      expert: convExpert.value,
       team: (form.teamMembers ?? []).filter((member) => member.enabled).map((member) => member.id)
     }
   }
@@ -1974,9 +2347,33 @@ async function send(inputOverride?: string): Promise<void> {
     attachmentError.value = ''
     if (currentDoc) lastDocSignature.value = currentDocHash
   } catch (error) {
+    const message = (error as Error).message || '启动失败'
+    // 主进程还在收尾上一轮时，不能把用户消息摔成一条报错；撤回气泡并排到队首，
+    // 等旧进程真正 exit、运行态解锁后由 drainQueue 自动续发。
+    if (message.includes('已有一个任务在运行')) {
+      messages.value = messages.value.filter((item) => item.id !== turn.id && item.id !== sentUserTurn.id)
+      queuedMessages.value = [
+        {
+          id: createId(),
+          conversationId: activeId || 'default',
+          text: input,
+          attachments: pendingAttachments
+        },
+        ...queuedMessages.value
+      ]
+      draft.value = ''
+      attachments.value = []
+      attachmentError.value = ''
+      scopeNotice.value = '上一轮还在收尾，这条消息已排到下一轮自动发送'
+      setActiveTurn('')
+      persistNow(activeId || undefined)
+      return
+    }
+    // 启动失败不要立刻把队列里的下一条也送上去，否则会连续弹出同样的错误。
+    suppressNextDrain = true
     running.value = false
     turn.status = 'error'
-    turn.text = (error as Error).message
+    turn.text = message
     scrollToBottom()
   }
   persistNow(activeId || undefined)
@@ -2483,6 +2880,62 @@ watch(() => approval.value?.id, () => {
   approvalBusy.value = false
 })
 
+const questionBusy = ref(false)
+const questionError = ref('')
+const questionDraft = ref('')
+const currentChecklist = computed(() => activeTurn(aiActiveConversationId.value || undefined)?.checklist ?? null)
+function checklistLabel(status: string): string {
+  return (
+    {
+      pending: '待办',
+      active: '进行中',
+      done: '完成',
+      blocked: '卡住',
+      failed: '失败',
+      skipped: '跳过'
+    }[status] || status
+  )
+}
+watch(() => question.value?.id, () => {
+  questionError.value = ''
+  questionBusy.value = false
+  questionDraft.value = ''
+})
+
+async function answerQuestion(answer: string, selected: string[] = []): Promise<void> {
+  const card = question.value
+  if (!card || questionBusy.value) return
+  const text = answer.trim()
+  if (!text && !selected.length) {
+    questionError.value = '写一句回答，或选一个选项'
+    return
+  }
+  const convId = aiActiveConversationId.value
+  questionBusy.value = true
+  questionError.value = ''
+  const ok = await window.mdpad.agent
+    .answerQuestion(card.id, text, convId, selected)
+    .catch((error: Error) => {
+      questionError.value = `回答回传失败：${error.message}`
+      return false
+    })
+  questionBusy.value = false
+  if (!ok) {
+    if (!questionError.value) questionError.value = '回答没有送达内核，先别重复点；可以停止本轮后重发'
+    return
+  }
+  if (question.value?.id === card.id) question.value = null
+  void nextTick(() => composerEl.value?.focus())
+}
+
+function chooseQuestionOption(option: { label: string }): void {
+  void answerQuestion(option.label, [option.label])
+}
+
+function submitQuestionDraft(): void {
+  void answerQuestion(questionDraft.value)
+}
+
 async function answerApproval(allow: boolean): Promise<void> {
   const card = approval.value
   if (!card || approvalBusy.value) return
@@ -2511,6 +2964,11 @@ function scrollToBottom(force = false): void {
     const el = logEl.value
     if (el) el.scrollTop = el.scrollHeight
   })
+}
+
+function jumpToBottom(): void {
+  pinConversationBottom()
+  window.setTimeout(updateOutlineActive, 260)
 }
 
 function onComposerKeydown(event: KeyboardEvent): void {
@@ -2665,7 +3123,7 @@ function turnPairTranscript(assistant: ChatTurn): string {
     : undefined
   const parts: string[] = []
   if (user?.text.trim()) parts.push(`我：\n${user.text.trim()}`)
-  if (assistant.text.trim()) parts.push(`MdPad AI：\n${assistant.text.trim()}`)
+  if (assistant.text.trim()) parts.push(`${turnAuthor(assistant)}：\n${assistant.text.trim()}`)
   return parts.join('\n\n---\n\n')
 }
 
@@ -2690,7 +3148,7 @@ function lastAnswerFallback(): string {
 function conversationTranscript(): string {
   return messages.value
     .filter((turn) => turn.id !== 'ai-intro' && turn.text.trim())
-    .map((turn) => `${turn.role === 'user' ? '我' : 'MdPad AI'}：\n${turn.text.trim()}`)
+    .map((turn) => `${turn.role === 'user' ? '我' : turnAuthor(turn)}：\n${turn.text.trim()}`)
     .join('\n\n---\n\n')
 }
 
@@ -2923,6 +3381,12 @@ const convOnlyCommands = computed(() => {
 const pendingDenials = ref<AgentDenialRecord[]>([])
 /** 本对话指定的专家（团队成员 id）；空表示默认 MdPad AI 当主代理 */
 const convExpert = ref('')
+/** 当前选中的专家是否是外部 CLI：决定状态、模型条与开工资讯的真实口径。 */
+const selectedExpertMember = computed<AgentTeamMember | null>(() => {
+  if (!convExpert.value) return null
+  return (form.teamMembers ?? []).find((member) => member.id === convExpert.value) || null
+})
+const mainAgentIsCli = computed(() => selectedExpertMember.value?.runner === 'cli')
 const capOpen = ref(false)
 const capKind = ref<'skills' | 'tools' | 'experts'>('skills')
 const capDraft = ref<string[]>([])
@@ -3089,13 +3553,15 @@ const expertOptions = computed<ExpertOption[]>(() => {
   ]
   for (const member of form.teamMembers ?? []) {
     if (!member.enabled) continue
+    // CLI 专家与内置专家都走 mainAgentEligible；CLI 由宿主 cli-main 真正启动，不再套内核人设。
+    if (member.mainAgentEligible === false) continue
     list.push({
       id: member.id,
       name: member.name || member.id,
       role: member.role || '自定义专家',
       summary: member.role || member.handoff || '没有填写职责说明',
       tags: [
-        member.tools?.length ? `${member.tools.length} 个工具` : '全部工具',
+        member.tools?.length ? `${member.tools.length} 个特殊工具` : '基础工具全开',
         member.skills?.length ? `${member.skills.length} 个技能` : '全部技能'
       ]
     })
@@ -3107,6 +3573,24 @@ const expertName = computed(() => {
   if (!convExpert.value) return 'MdPad AI'
   return expertOptions.value.find((item) => item.id === convExpert.value)?.name || convExpert.value
 })
+
+/** 历史气泡按当轮记录的主代理显示，切专家后不把旧回答误标成新专家。 */
+function turnAuthor(turn: ChatTurn): string {
+  if (!turn.expert) return 'MdPad AI'
+  return expertOptions.value.find((item) => item.id === turn.expert)?.name || turn.expert
+}
+
+/** 历史对话选了已停用/已取消主代理资格的专家：读回时清掉，避免名实不符。 */
+function dropIneligibleExpert(): void {
+  if (!convExpert.value) return
+  if (expertOptions.value.some((item) => item.id === convExpert.value)) return
+  convExpert.value = ''
+  const convId = aiActiveConversationId.value
+  if (convId) {
+    void window.mdpad.agent.saveConversation(convId, { expert: '' }).catch(() => undefined)
+  }
+  scopeNotice.value = '原对话指定的专家已停用或不再允许当主代理，已恢复默认 MdPad AI 主代理'
+}
 
 /** 底栏只留一个「组件」入口：数字是本对话已选的技能 + 工具 + 专家合计 */
 const scopePickedTotal = computed(
@@ -3276,10 +3760,12 @@ async function commitCapPanel(): Promise<void> {
   const convId = aiActiveConversationId.value
   if (convId) {
     try {
-      await window.mdpad.agent.saveConversation(
+      const meta = await window.mdpad.agent.saveConversation(
         convId,
         kind === 'skills' ? { skills: picked } : kind === 'tools' ? { tools: picked } : { expert: picked[0] || '' }
       )
+      const item = aiConversations.value.find((entry) => entry.id === convId)
+      if (item) Object.assign(item, meta)
     } catch {
       scopeNotice.value = '保存失败：这条对话的范围没有写进磁盘，只在本次会话内生效'
       return
@@ -3313,12 +3799,26 @@ async function syncConversationScope(): Promise<void> {
     ignoredDenialKeys.value = []
     return
   }
+  // 侧栏元数据已经带着这些字段；切换对话时不再把 1MB 级正文整份读出来只为取权限。
+  const meta = aiConversations.value.find((item) => item.id === convId)
+  if (meta) {
+    convSkills.value = Array.isArray(meta.skills) ? meta.skills : []
+    convTools.value = Array.isArray(meta.tools) ? meta.tools : []
+    convExpert.value = typeof meta.expert === 'string' ? meta.expert : ''
+    dropIneligibleExpert()
+    convWriteGrants.value = Array.isArray(meta.writeGrants) ? meta.writeGrants : []
+    convCommandGrants.value = Array.isArray(meta.commandGrants) ? meta.commandGrants : []
+    pendingDenials.value = Array.isArray(meta.pendingDenials) ? meta.pendingDenials : []
+    ignoredDenialKeys.value = []
+    return
+  }
   try {
     const data = await window.mdpad.agent.readConversation(convId)
     if (aiActiveConversationId.value !== convId) return
     convSkills.value = Array.isArray(data.skills) ? data.skills : []
     convTools.value = Array.isArray(data.tools) ? data.tools : []
     convExpert.value = typeof data.expert === 'string' ? data.expert : ''
+    dropIneligibleExpert()
     convWriteGrants.value = Array.isArray(data.writeGrants) ? data.writeGrants : []
     convCommandGrants.value = Array.isArray(data.commandGrants) ? data.commandGrants : []
     pendingDenials.value = Array.isArray(data.pendingDenials) ? data.pendingDenials : []
@@ -3382,7 +3882,8 @@ function onDocumentPointerDown(event: PointerEvent): void {
 onMounted(async () => {
   document.addEventListener('pointerdown', onContextDocClick)
   bindAgentSession()
-  scrollToBottom()
+  setupLogObservers()
+  pinConversationBottom()
   syncComposerHeight()
   void loadConfig()
   try {
@@ -3420,6 +3921,8 @@ onBeforeUnmount(() => {
   headObserver = null
   if (scopeNoticeTimer) clearTimeout(scopeNoticeTimer)
   scopeNoticeTimer = null
+  if (outlineRefreshTimer) clearTimeout(outlineRefreshTimer)
+  outlineRefreshTimer = null
   if (copiedTimer) clearTimeout(copiedTimer)
   copiedTimer = null
   // 面板关闭后重新打开时，不应继续展示上一次操作的临时提示。
@@ -3427,6 +3930,10 @@ onBeforeUnmount(() => {
   closeModelMenu()
   if (scrollFrame) cancelAnimationFrame(scrollFrame)
   scrollFrame = 0
+  logResizeObserver?.disconnect()
+  logResizeObserver = null
+  logMutationObserver?.disconnect()
+  logMutationObserver = null
 })
 
 // 配置变更后刷新，不改动正在进行的会话
@@ -3442,8 +3949,7 @@ watch(running, (now, before) => {
 
 // 切会话时重新跟随底部，避免沿用上一段对话的滚动状态。
 watch(aiActiveConversationId, () => {
-  stickToBottom.value = true
-  scrollToBottom()
+  pinConversationBottom()
   void syncConversationScope()
 })
 watch(activeTab, () => {
@@ -3451,17 +3957,46 @@ watch(activeTab, () => {
 })
 
 // 项目/对话一换，@ 候选与已选附件都必须跟着新 scope 走；旧列表绝不能跨项目残留。
-watch([aiActiveProjectId, aiActiveConversationId], resetWorkspaceFiles)
+watch([aiActiveProjectId, aiActiveConversationId], () => {
+  attachmentCheckCount = -1
+  resetWorkspaceFiles()
+})
 
 // 流式输出跟随到底部；用户主动上滚后停止跟随，避免抢滚动位置。
+//
+// 这里不能再对整个 messages 做深度监听：深度遍历会在每个 token 到达时把整段
+// 会话（1MB 级别）走一遍，还会触发两次 nextTick 的 DOM 查询。
+// 只读取“最后一个回合的长度/状态”几个轻量字段，滚动交给 rAF 合并。
+let outlineRefreshTimer: ReturnType<typeof setTimeout> | null = null
+let attachmentCheckCount = -1
+function scheduleOutlineRefresh(): void {
+  if (outlineRefreshTimer !== null) return
+  outlineRefreshTimer = setTimeout(() => {
+    outlineRefreshTimer = null
+    updateOutlineActive()
+  }, 600)
+}
 watch(
-  messages,
+  () => {
+    const list = messages.value
+    const last = list[list.length - 1]
+    return [
+      list.length,
+      last?.id || '',
+      last?.status || '',
+      last?.text.length || 0,
+      last?.activity.length || 0
+    ] as const
+  },
   () => {
     if (stickToBottom.value) scrollToBottom()
-    void nextTick(updateOutlineActive)
-    void nextTick(checkAttachmentAvailability)
+    scheduleOutlineRefresh()
+    if (messages.value.length !== attachmentCheckCount) {
+      attachmentCheckCount = messages.value.length
+      void nextTick(checkAttachmentAvailability)
+    }
   },
-  { deep: true }
+  { flush: 'post' }
 )
 </script>
 
@@ -3471,9 +4006,9 @@ watch(
       <div class="ai-head-row is-drag" :title="props.docked ? '拖动标题转回悬浮窗' : ''" @pointerdown="onHeadPointerDown">
         <span class="ai-head-mark" aria-hidden="true"><AppIcon name="spark" :size="15" :stroke-width="1.7" /></span>
         <strong class="ai-head-title">AI 对话</strong>
-        <span class="ai-state" :data-tone="statusTone" :title="running ? '正在运行' : form.demo ? '演示模式' : '就绪'">
+        <span class="ai-state" :data-tone="statusTone" :title="running ? '正在运行' : mainAgentIsCli ? '外部 CLI 主代理' : form.demo ? '演示模式' : '就绪'">
           <i></i>
-          <span>{{ running ? `运行 ${runningSeconds || ''}`.trim() : form.demo ? '演示' : '就绪' }}</span>
+          <span>{{ running ? `运行 ${runningSeconds || ''}`.trim() : mainAgentIsCli ? '外部 CLI' : form.demo ? '演示' : '就绪' }}</span>
         </span>
         <div class="ai-head-actions">
           <button v-if="props.docked" class="ai-tool-btn icon-only" type="button" title="转为悬浮" aria-label="转为悬浮" @click="emit('float-panel')">
@@ -3485,9 +4020,9 @@ watch(
         </div>
       </div>
       <div class="ai-head-row is-sub">
-        <span class="ai-state is-compact" :data-tone="statusTone" :title="running ? '正在运行' : form.demo ? '演示模式' : '就绪'">
+        <span class="ai-state is-compact" :data-tone="statusTone" :title="running ? '正在运行' : mainAgentIsCli ? '外部 CLI 主代理' : form.demo ? '演示模式' : '就绪'">
           <i></i>
-          <span>{{ running ? runningSeconds || '0s' : form.demo ? '演示' : '就绪' }}</span>
+          <span>{{ running ? runningSeconds || '0s' : mainAgentIsCli ? '外部 CLI' : form.demo ? '演示' : '就绪' }}</span>
         </span>
         <span class="ai-head-scope" :title="scopePaths">{{ compactScope }}<template v-if="aiActiveProject && aiActiveConversation"> / {{ aiActiveConversation.title }}</template></span>
         <div class="ai-head-actions">
@@ -3620,12 +4155,12 @@ watch(
         @keydown.space.prevent.stop="toggleContextPopover"
         :title="rememberedTurns ? `${contextState.title} · 本对话已进行 ${rememberedTurns} 条消息（多轮会自动续接内核会话以保持前缀缓存）` : contextState.title"
       >
-        <span class="ai-head-metrics-context">上下文 <b>{{ contextState.percent }}%</b></span>
+        <span class="ai-head-metrics-context" :class="{ 'is-empty': !contextState.hasUsage }">上下文 <b>{{ contextState.percentLabel }}</b></span>
         <span class="ai-context-strip-track" :class="{ 'is-over': contextState.overBudget }" aria-hidden="true">
           <i :style="{ width: `${Math.min(100, Math.max(0, contextState.percent))}%` }"></i>
         </span>
         <span v-if="contextState.overBudget" class="ai-context-over-badge" title="已超出单轮预算">!</span>
-        <span class="ai-head-metrics-cache">缓存命中率 <b>{{ contextState.cache === null ? '—' : `${contextState.cache}%` }}</b></span>
+        <span class="ai-head-metrics-cache">{{ contextState.cacheLabel }} <b>{{ contextState.cache === null ? '—' : `${contextState.cache}%` }}</b></span>
         <AppIcon
           name="chevron-down"
           :size="10"
@@ -3649,8 +4184,8 @@ watch(
         </button>
       </div>
       <div class="ai-context-pop-total">
-        <b>{{ contextState.percent }}%</b>
-        <span>已使用 {{ formatContextTokens(contextState.used) }} / {{ formatContextTokens(contextState.limit) }}</span>
+        <b>{{ contextState.percentLabel }}</b>
+        <span>已使用 {{ contextState.hasUsage ? formatContextTokens(contextState.used) : '—' }} / {{ formatContextTokens(contextState.limit) }}</span>
       </div>
       <p class="ai-context-pop-sub">最近一次请求 · 分类为内核估算，差额归入“其他”</p>
       <div class="ai-context-pop-stack" aria-hidden="true">
@@ -3813,7 +4348,7 @@ watch(
     </button>
 
     <div class="ai-log-wrap">
-    <div ref="logEl" class="ai-log" aria-live="polite" @scroll.passive="onLogScroll">
+    <div ref="logEl" class="ai-log" aria-live="polite" @scroll.passive="onLogScroll" @wheel.passive="onLogWheel">
       <div v-if="conversationLoading" class="ai-conversation-state">正在打开对话…</div>
       <div v-else-if="conversationError" class="ai-conversation-state is-error">
         读取对话失败：{{ conversationError }}
@@ -3836,8 +4371,17 @@ watch(
         </div>
       </div>
 
+      <button
+        v-if="hiddenTurnCount > 0 && !conversationLoading && !conversationError"
+        type="button"
+        class="ai-load-earlier"
+        @click="loadEarlierTurns"
+      >
+        加载更早的 {{ Math.min(hiddenTurnCount, LOAD_MORE_TURNS) }} 条（还有 {{ hiddenTurnCount }} 条）
+      </button>
+
       <div
-        v-for="turn in messages"
+        v-for="turn in visibleMessages"
         v-show="!conversationLoading && !conversationError && isTurnVisible(turn)"
         :key="turn.id"
         :data-turn-id="turn.id"
@@ -3881,7 +4425,7 @@ watch(
 
           <template v-if="turn.role !== 'user'">
             <div class="ai-author">
-              <b>MdPad AI</b>
+              <b>{{ turnAuthor(turn) }}</b>
               <span v-if="turnMeta(turn)" :title="turnMetaTitle(turn)">{{ turnMeta(turn) }}</span>
               <span v-else-if="turn.status === 'error'" class="ai-bad">失败</span>
               <span v-else-if="turn.status === 'stopped'" class="ai-warn">已停止</span>
@@ -3889,29 +4433,31 @@ watch(
 
             <details
               v-if="timelineItems(turn).length"
+              :key="`trace-${turn.id}-${turn.status}`"
               class="ai-trace-group"
               :data-running="turn.status === 'running' ? 'true' : undefined"
-              :open="defaultExpanded || turn.status === 'running'"
+              :open="isTraceExpanded(turn)"
+              @toggle="onTraceToggle(turn, $event)"
             >
               <summary class="ai-trace-summary">
                 <span class="ai-trace-dot" aria-hidden="true"></span>
                 <span>{{ traceSummary(turn) }}</span>
                 <AppIcon name="chevron-down" :size="12" class="ai-fold-chevron" />
               </summary>
-              <div class="ai-timeline">
-              <template v-for="(item, index) in timelineItems(turn)" :key="index">
+              <div v-if="isTraceExpanded(turn)" class="ai-timeline">
+              <template v-for="(item, index) in timelineItems(turn)" :key="`${index}-${item.status || 'none'}`">
                 <details
                   v-if="item.kind === 'reasoning'"
                   class="ai-fold ai-fold-think"
-                  :open="defaultExpanded || item.status === 'running'"
+                  :open="defaultExpanded || isLiveReasoning(turn, item, index)"
                 >
                   <summary>
                     <AppIcon name="spark" :size="12" />
-                    <span>{{ item.status === 'running' ? '正在思考…' : '思考过程' }}</span>
+                    <span>{{ traceReasoningLabel(turn, item) }}</span>
                     <AppIcon name="chevron-down" :size="12" class="ai-fold-chevron" />
                   </summary>
                   <div class="ai-fold-body ai-think-body">
-                    <div class="ai-markdown" v-html="renderMarkdown(item.text)"></div>
+                    <div class="ai-markdown" v-html="activityMarkdown(item)"></div>
                   </div>
                 </details>
 
@@ -3919,7 +4465,7 @@ watch(
                   v-else-if="item.kind === 'tool'"
                   class="ai-tool-card"
                   :data-state="item.status || (item.ok === false ? 'error' : 'ok')"
-                  :open="defaultExpanded || item.status === 'running'"
+                  :open="defaultExpanded || (turn.status === 'running' && item.status === 'running')"
                 >
                   <summary>
                     <span class="ai-tool-dot" aria-hidden="true"></span>
@@ -3966,7 +4512,7 @@ watch(
                   v-else-if="item.kind === 'delegate'"
                   class="ai-fold ai-fold-delegate"
                   :data-state="item.status || (item.ok === false ? 'error' : 'ok')"
-                  :open="defaultExpanded || item.status === 'running'"
+                  :open="defaultExpanded || (turn.status === 'running' && item.status === 'running')"
                 >
                   <summary>
                     <span class="ai-tool-dot" aria-hidden="true"></span>
@@ -4004,8 +4550,12 @@ watch(
               </div>
             </details>
 
-            <div v-if="turn.text && turn.text.trim()" class="ai-answer ai-markdown" v-html="renderMarkdown(turn.text.trim())"></div>
-            <div v-if="turn.files?.length" class="ai-file-cards" aria-label="本轮生成的文件">
+            <div v-if="turn.text && turn.text.trim()" class="ai-answer ai-markdown" v-html="answerMarkdown(turn)"></div>
+            <div v-if="turn.files?.length" class="ai-file-cards" aria-label="本轮写入或生成的文件">
+              <div class="ai-file-cards-title">
+                <AppIcon name="file" :size="11" />
+                <span>本轮写入 / 生成</span>
+              </div>
               <button
                 v-for="file in turn.files"
                 :key="file.path"
@@ -4068,27 +4618,101 @@ watch(
       v-if="outlineRounds.length > 2"
       class="ai-outline"
       aria-label="对话大纲"
-      @wheel.prevent="stepOutline($event.deltaY)"
-      @mouseleave="outlineHover = -1"
+      :title="outlineTitle"
+      @wheel.prevent.stop="onOutlineWheel"
+      @mouseleave="onOutlineLeave"
     >
+      <span v-if="outlineActiveEdge === -1" class="ai-outline-current-edge is-top" aria-hidden="true"></span>
+      <span v-else-if="outlineActiveEdge === 1" class="ai-outline-current-edge is-bottom" aria-hidden="true"></span>
       <button
-        v-for="(round, index) in outlineRounds"
+        v-for="(round, index) in outlineVisibleRounds"
         :key="round.id"
         type="button"
         class="ai-outline-tick"
-        :class="{ 'is-active': outlineActive === index, 'is-running': round.status === 'running' }"
+        :class="{ 'is-active': outlineActive === round.index - 1, 'is-running': round.status === 'running', 'is-peak': outlineHover === round.index - 1 }"
+        :style="outlineTickStyle(index, round.index - 1)"
         :title="`第 ${round.index} 轮`"
         :aria-label="`跳到第 ${round.index} 轮`"
         @click="scrollToRound(round.id)"
-        @mouseenter="outlineHover = index"
+        @mousemove="onOutlineTickEnter(round.index - 1)"
       >
-        <span v-if="outlineHover === index" class="ai-outline-tip">
-          <b>第 {{ round.index }} 轮</b>
-          <em>{{ round.prompt || '（无正文）' }}</em>
-          <small v-if="round.answer">{{ round.answer }}</small>
+        <span v-if="outlineHover === round.index - 1" class="ai-outline-tip" aria-hidden="true">
+          <span class="ai-outline-tip-head">
+            <i></i>
+            <b>第 {{ round.index }} 轮</b>
+            <span>提问</span>
+          </span>
+          <span v-if="round.prompt" class="ai-outline-tip-prompt">{{ round.prompt }}</span>
+          <span v-if="round.answer" class="ai-outline-tip-answer">{{ round.answer }}</span>
         </span>
       </button>
     </div>
+
+    <button
+      v-if="!stickToBottom && !conversationLoading && messages.length > 1"
+      type="button"
+      class="ai-back-bottom"
+      title="回到底部"
+      aria-label="回到底部"
+      @click="jumpToBottom"
+    >
+      <AppIcon name="chevron-down" :size="12" :stroke-width="2" />
+      <span>回到底部</span>
+    </button>
+    </div>
+
+    <details
+      v-if="currentChecklist"
+      class="ai-checklist"
+      :open="currentChecklist.done < currentChecklist.total"
+    >
+      <summary>
+        <span class="ai-checklist-tag">执行清单</span>
+        <b>{{ currentChecklist.done }}/{{ currentChecklist.total }}</b>
+        <span class="ai-checklist-goal" :title="currentChecklist.goal">{{ currentChecklist.goal }}</span>
+      </summary>
+      <ol>
+        <li v-for="item in currentChecklist.items" :key="item.id" :class="`is-${item.status}`">
+          <span class="ai-checklist-state">{{ checklistLabel(item.status) }}</span>
+          <span class="ai-checklist-title">{{ item.title }}</span>
+          <small v-if="item.evidence" :title="item.evidence">{{ item.evidence }}</small>
+        </li>
+      </ol>
+    </details>
+
+    <div v-if="question" class="ai-question" role="dialog" aria-label="等待回答">
+      <div class="ai-question-head">
+        <span class="ai-question-tag">需要你决定</span>
+        <span class="ai-question-hint">回答后同一轮继续</span>
+      </div>
+      <p v-if="question.context" class="ai-question-context">{{ question.context }}</p>
+      <p class="ai-question-body">{{ question.question }}</p>
+      <div v-if="question.options.length" class="ai-question-options">
+        <button
+          v-for="option in question.options"
+          :key="option.label"
+          type="button"
+          :disabled="questionBusy"
+          :title="option.description || option.label"
+          @click="chooseQuestionOption(option)"
+        >
+          <b>{{ option.label }}</b>
+          <small v-if="option.description">{{ option.description }}</small>
+        </button>
+      </div>
+      <div v-if="question.allowFreeText" class="ai-question-free">
+        <input
+          v-model="questionDraft"
+          type="text"
+          :disabled="questionBusy"
+          placeholder="也可以直接写你的回答…"
+          @keydown.enter.prevent="submitQuestionDraft"
+        />
+        <button type="button" :disabled="questionBusy || !questionDraft.trim()" @click="submitQuestionDraft">
+          发送
+        </button>
+      </div>
+      <p v-if="questionError" class="ai-question-error">{{ questionError }}</p>
     </div>
 
     <div v-if="approval" class="ai-approval" role="alertdialog" aria-label="等待批准">
@@ -4393,22 +5017,14 @@ watch(
             ref="modelTrigger"
             class="ai-model-chip"
             type="button"
-            :title="`当前模型：${modelLabel}。点击切换厂商或模型`"
-            :disabled="modelBusy"
+            :title="mainAgentIsCli ? '当前主代理是外部 CLI，不使用内置模型' : `当前模型：${modelLabel}。点击切换厂商或模型`"
+            :disabled="modelBusy || mainAgentIsCli"
             @click.stop="toggleModelMenu"
           >
             <i :data-tone="statusTone"></i>
             <span>{{ activeModelLabel }}</span>
             <AppIcon name="chevron-down" :size="10" :stroke-width="1.8" class="ai-model-chevron" />
           </button>
-          <button
-            v-if="running"
-            class="ai-followup-mode"
-            type="button"
-            :data-mode="followUpMode"
-            :title="followUpMode === 'queue' ? '新消息排队，本轮结束后发送' : '新消息插入当前任务，下一次模型请求前生效'"
-            @click="followUpMode = followUpMode === 'queue' ? 'steer' : 'queue'"
-          >{{ followUpMode === 'queue' ? '排队' : '引导' }}</button>
           <button class="ai-icon-trigger" type="button" title="添加附件（也可直接粘贴）" aria-label="添加附件" :disabled="attachmentBusy" @click="pickAttachments">
             <AppIcon name="file-plus" :size="13" :stroke-width="1.7" />
           </button>
@@ -5008,6 +5624,8 @@ watch(
 .ai-head-metrics > span:not(.ai-context-strip-track) { flex: 0 0 auto; }
 .ai-head-metrics b { color: var(--el-text-color-regular); font-weight: 650; }
 .ai-head-metrics-context { flex: 0 0 auto; }
+.ai-head-metrics-context.is-empty,
+.ai-head-metrics-context.is-empty b { color: var(--el-text-color-placeholder); font-weight: 500; }
 .ai-context-strip-track {
   flex: 0 1 96px;
   width: 96px;
@@ -5387,66 +6005,182 @@ watch(
 .ai-outline {
   position: absolute;
   top: 50%;
-  right: 12px;
-  z-index: 5;
-  display: flex;
-  width: 12px;
-  height: clamp(140px, 54%, 380px);
-  padding: 5px 3px;
-  flex-direction: column;
-  align-items: center;
-  justify-content: space-between;
+  right: 8px;
+  z-index: 100;
+  display: block;
+  width: 18px;
+  height: clamp(176px, 54%, 380px);
+  padding: 8px 0;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--md-surface) 68%, transparent);
-  opacity: .5;
+  background: color-mix(in srgb, var(--md-surface) 62%, transparent);
+  opacity: .72;
   transform: translateY(-50%);
   transition: opacity .16s, background .16s;
 }
-.ai-outline:hover { background: color-mix(in srgb, var(--md-surface) 92%, transparent); opacity: 1; box-shadow: 0 5px 18px color-mix(in srgb, #000 8%, transparent); }
-.ai-outline-tick { position: relative; width: 10px; height: 12px; flex: 0 1 12px; padding: 0; border: 0; background: transparent; cursor: pointer; }
-.ai-outline-tick::before { content: ''; position: absolute; top: 50%; left: 1px; width: 8px; height: 3px; border-radius: 99px; background: color-mix(in srgb, var(--el-text-color-primary) 24%, transparent); transform: translateY(-50%); transition: background .14s; }
-.ai-outline-tick:hover::before, .ai-outline-tick.is-active::before { background: var(--el-color-primary); }
+.ai-outline:hover { background: color-mix(in srgb, var(--md-surface) 90%, transparent); opacity: 1; box-shadow: 0 5px 18px color-mix(in srgb, #000 8%, transparent); }
+.ai-outline-current-edge {
+  position: absolute;
+  left: 4px;
+  z-index: 3;
+  width: 10px;
+  height: 3px;
+  border-radius: 99px;
+  background: var(--el-text-color-primary);
+  opacity: .38;
+  pointer-events: none;
+}
+.ai-outline-current-edge.is-top { top: 2px; }
+.ai-outline-current-edge.is-bottom { bottom: 2px; }
+.ai-outline-tick { position: absolute; left: 0; width: 18px; height: 10px; padding: 0; border: 0; background: transparent; cursor: pointer; transform: translateY(-50%); }
+.ai-outline-tick::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  /* 悬停峰：中心 22×3.8，向两侧平滑收成 7×2 的浅灰短线。 */
+  left: calc(6px - (var(--peak, 0) * 8px));
+  width: calc(7px + (var(--peak, 0) * 15px));
+  height: calc(2px + (var(--peak, 0) * 1.8px));
+  border-radius: 99px;
+  background: var(--el-text-color-primary);
+  opacity: calc(.28 + (var(--peak, 0) * .6));
+  transform: translateY(-50%);
+  transition: background .14s, width .16s, height .16s, left .16s, opacity .14s, box-shadow .16s;
+}
+.ai-outline-tick.is-active::before {
+  left: 5px;
+  width: 9px;
+  height: 3px;
+  background: var(--el-text-color-primary);
+  opacity: .46;
+}
+.ai-outline-tick.is-peak { z-index: 2; }
+.ai-outline-tick.is-peak::before {
+  left: -2px;
+  width: 22px;
+  height: 3.8px;
+  background: var(--el-text-color-primary);
+  opacity: .88;
+  box-shadow: 0 1px 2px color-mix(in srgb, #000 16%, transparent);
+}
 .ai-outline-tick.is-running::before { background: var(--el-color-warning); }
+.ai-outline-tick.is-active.is-running::before { background: var(--el-color-warning); }
+.ai-outline-tick.is-peak.is-running::before { background: var(--el-color-warning); }
 .ai-outline-tip {
   position: absolute;
   top: 50%;
-  right: 15px;
+  right: 24px;
   display: flex;
-  width: 236px;
-  max-height: 170px;
+  width: 248px;
+  max-width: min(248px, calc(100vw - 72px));
   flex-direction: column;
-  gap: 4px;
-  overflow: hidden;
-  padding: 9px 10px;
-  border: 1px solid color-mix(in srgb, var(--md-border) 80%, transparent);
-  border-radius: 8px;
+  gap: 6px;
+  padding: 11px 13px 12px;
+  border: 1px solid color-mix(in srgb, var(--md-border) 58%, transparent);
+  border-radius: 14px;
   background: var(--md-surface);
-  box-shadow: 0 12px 32px color-mix(in srgb, #000 18%, transparent);
+  box-shadow: 0 10px 28px color-mix(in srgb, #000 12%, transparent), 0 2px 6px color-mix(in srgb, #000 5%, transparent);
   text-align: left;
   pointer-events: none;
   transform: translateY(-50%);
+  z-index: 10;
 }
-.ai-outline-tip b { color: var(--el-text-color-primary); font-size: 10px; font-weight: 650; }
-.ai-outline-tip em { display: -webkit-box; overflow: hidden; color: var(--el-text-color-regular); font-size: 10.5px; font-style: normal; line-height: 1.5; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
-.ai-outline-tip small { display: -webkit-box; overflow: hidden; color: var(--el-text-color-placeholder); font-size: 9.5px; line-height: 1.45; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+.ai-outline-tip::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  right: -5px;
+  width: 9px;
+  height: 9px;
+  border-top: 1px solid color-mix(in srgb, var(--md-border) 58%, transparent);
+  border-right: 1px solid color-mix(in srgb, var(--md-border) 58%, transparent);
+  border-radius: 1px;
+  background: var(--md-surface);
+  transform: translateY(-50%) rotate(45deg);
+}
+.ai-outline-tip-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.ai-outline-tip-head i { flex: none; width: 5px; height: 5px; border-radius: 50%; background: var(--el-text-color-primary); opacity: .55; box-shadow: 0 0 0 3px color-mix(in srgb, var(--el-text-color-primary) 10%, transparent); }
+.ai-outline-tip-head b { flex: none; color: var(--el-text-color-secondary); font-size: 10px; font-weight: 600; letter-spacing: .04em; white-space: nowrap; }
+.ai-outline-tip-head span { margin-left: auto; color: var(--el-text-color-placeholder); font-size: 9px; letter-spacing: .06em; white-space: nowrap; }
+.ai-outline-tip-prompt {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--el-text-color-primary);
+  font-size: 12px;
+  line-height: 1.55;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.ai-outline-tip-answer {
+  overflow: hidden;
+  border-top: 1px solid color-mix(in srgb, var(--md-border) 45%, transparent);
+  padding-top: 6px;
+  color: var(--el-text-color-secondary);
+  font-size: 10.5px;
+  line-height: 1.45;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ai-back-bottom {
+  position: absolute;
+  right: 18px;
+  bottom: 14px;
+  z-index: 6;
+  display: inline-flex;
+  height: 30px;
+  padding: 0 10px 0 8px;
+  align-items: center;
+  gap: 3px;
+  border: 1px solid color-mix(in srgb, var(--md-border) 78%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--md-surface) 94%, transparent);
+  color: var(--el-text-color-regular);
+  box-shadow: 0 5px 16px color-mix(in srgb, #000 10%, transparent);
+  backdrop-filter: blur(10px);
+  font-family: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+  transition: color .14s, border-color .14s, transform .14s;
+}
+.ai-back-bottom:hover { color: var(--el-text-color-primary); border-color: color-mix(in srgb, var(--el-color-primary) 42%, var(--md-border)); transform: translateY(-1px); }
+.ai-back-bottom:active { transform: translateY(0); }
 @container (max-width: 380px) { .ai-outline { display: none; } }
+.ai-back-bottom span { white-space: nowrap; }
 .ai-log {
   display: flex;
   flex: 1;
   min-height: 0;
   flex-direction: column;
   gap: 26px;
-  padding: 26px clamp(16px, 2.6vw, 30px) 30px;
+  padding: 26px clamp(20px, 3vw, 36px) 30px clamp(16px, 2.6vw, 30px);
   overflow-x: hidden;
   overflow-y: auto;
-  scrollbar-width: thin;
+  /* 右侧定位条就是滚动指示器；再留原生滚动条会出现两条竖轨，视觉上像多了个假滑块。 */
+  scrollbar-width: none;
 }
+.ai-log::-webkit-scrollbar { width: 0; height: 0; display: none; }
+.ai-log::-webkit-scrollbar-thumb { background: transparent; }
 .ai-log > .ai-message,
 .ai-log > .ai-welcome {
   width: 100%;
   max-width: min(1120px, 100%);
   margin-right: auto;
   margin-left: auto;
+}
+.ai-load-earlier {
+  align-self: center;
+  flex: 0 0 auto;
+  padding: 5px 12px;
+  border: 1px solid var(--md-border);
+  border-radius: 999px;
+  background: var(--md-surface);
+  color: var(--el-text-color-secondary);
+  font: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.ai-load-earlier:hover {
+  border-color: color-mix(in srgb, var(--el-color-primary) 42%, var(--md-border));
+  color: var(--el-color-primary);
 }
 .ai-conversation-state { margin: auto; padding: 24px 10px; color: var(--el-text-color-secondary); font-size: 11.5px; text-align: center; }
 .ai-conversation-state.is-error { color: var(--el-color-danger, #c45656); }
@@ -5495,7 +6229,7 @@ watch(
 }
 .ai-suggestions button:hover { border-color: color-mix(in srgb, var(--el-color-primary) 40%, transparent); color: var(--el-color-primary); transform: translateY(-1px); }
 
-.ai-message { display: flex; align-items: flex-start; gap: 10px; width: 100%; }
+.ai-message { display: flex; align-items: flex-start; gap: 10px; width: 100%; content-visibility: auto; contain-intrinsic-size: auto 520px; }
 .ai-message.user { justify-content: flex-end; }
 .ai-avatar {
   display: grid;
@@ -5578,6 +6312,14 @@ watch(
 .ai-answer :deep(a) { color: var(--el-color-primary); text-underline-offset: 2px; }
 
 .ai-file-cards { display: grid; gap: 6px; margin-top: 10px; }
+.ai-file-cards-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--el-text-color-placeholder);
+  font-size: 9.5px;
+  letter-spacing: .02em;
+}
 .ai-file-card {
   display: flex;
   align-items: center;
@@ -5788,8 +6530,6 @@ watch(
 .ai-queue-item { display: flex; align-items: center; gap: 5px; min-width: 0; color: var(--el-text-color-regular); font-size: 10.5px; }
 .ai-queue-item > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ai-queue-item button:disabled { opacity: .4; cursor: default; }
-.ai-followup-mode { flex: 0 0 auto; padding: 2px 7px; border: 1px solid color-mix(in srgb, var(--el-color-primary) 24%, var(--md-border)); border-radius: 999px; background: transparent; color: var(--el-color-primary); font: inherit; font-size: 9.5px; cursor: pointer; }
-.ai-followup-mode[data-mode="steer"] { background: color-mix(in srgb, var(--el-color-primary) 10%, transparent); }
 .ai-send-followup { background: color-mix(in srgb, var(--el-color-primary) 82%, #000); }
 .ai-steer-tag { align-self: flex-end; padding: 1px 6px; border-radius: 999px; background: color-mix(in srgb, var(--el-color-warning) 10%, transparent); color: var(--el-color-warning); font-size: 9px; }
 .ai-compose-box:focus-within { border-color: color-mix(in srgb, var(--el-color-primary) 44%, var(--md-border)); box-shadow: 0 10px 34px color-mix(in srgb, var(--el-color-primary) 9%, transparent); }
@@ -5973,6 +6713,40 @@ watch(
 .ai-send-stop { background: color-mix(in srgb, var(--el-color-danger) 88%, #000 0%); }
 
 /* 审批卡仍留在输入框上方 */
+.ai-checklist { flex: 0 0 auto; width: calc(100% - 2 * clamp(16px, 4vw, 36px)); max-width: 880px; margin: 0 auto 6px; padding: 8px 10px; border: 1px solid var(--md-border); border-radius: 10px; background: color-mix(in srgb, var(--md-surface) 92%, transparent); font-size: 11px; }
+.ai-checklist summary { display: flex; align-items: center; gap: 6px; min-width: 0; cursor: pointer; list-style: none; }
+.ai-checklist summary::-webkit-details-marker { display: none; }
+.ai-checklist-tag { flex: 0 0 auto; padding: 1px 5px; border-radius: 4px; background: color-mix(in srgb, var(--el-text-color-primary) 10%, transparent); color: color-mix(in srgb, var(--el-text-color-primary) 72%, transparent); font-size: 9px; letter-spacing: .02em; }
+.ai-checklist summary b { flex: 0 0 auto; font-size: 10.5px; font-variant-numeric: tabular-nums; }
+.ai-checklist-goal { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: color-mix(in srgb, var(--el-text-color-primary) 66%, transparent); }
+.ai-checklist ol { display: grid; gap: 3px; max-height: 168px; margin: 6px 0 0; padding: 7px 0 0; overflow: auto; border-top: 1px solid color-mix(in srgb, var(--md-border) 72%, transparent); list-style: none; }
+.ai-checklist li { display: flex; align-items: baseline; gap: 7px; min-width: 0; line-height: 1.45; }
+.ai-checklist-state { flex: 0 0 38px; font-size: 9.5px; color: color-mix(in srgb, var(--el-text-color-primary) 58%, transparent); }
+.ai-checklist-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-checklist li small { flex: 0 1 42%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: color-mix(in srgb, var(--el-text-color-primary) 44%, transparent); font-size: 9.5px; }
+.ai-checklist li.is-active .ai-checklist-state { color: #a96616; font-weight: 600; }
+.ai-checklist li.is-done .ai-checklist-state { color: #2f7a5b; }
+.ai-checklist li.is-blocked .ai-checklist-state, .ai-checklist li.is-failed .ai-checklist-state { color: #a84438; }
+.ai-checklist li.is-skipped { opacity: .55; }
+
+.ai-question { flex: 0 0 auto; width: calc(100% - 2 * clamp(16px, 4vw, 36px)); max-width: 880px; margin: 0 auto 8px; padding: 10px 11px; border: 1px solid color-mix(in srgb, #3f6f9f 55%, var(--md-border)); border-radius: 10px; background: color-mix(in srgb, #3f6f9f 12%, var(--md-surface)); }
+.ai-question-head { display: flex; align-items: center; gap: 7px; }
+.ai-question-tag { padding: 1px 5px; border-radius: 4px; background: #3f6f9f; color: #fff; font-size: 9px; }
+.ai-question-hint { margin-left: auto; color: color-mix(in srgb, var(--el-text-color-primary) 58%, transparent); font-size: 9.5px; }
+.ai-question-context { margin: 6px 0 0; color: color-mix(in srgb, var(--el-text-color-primary) 66%, transparent); font-size: 10.5px; line-height: 1.5; }
+.ai-question-body { margin: 6px 0 8px; color: var(--el-text-color-primary); font-size: 12px; line-height: 1.55; word-break: break-word; }
+.ai-question-options { display: flex; flex-wrap: wrap; gap: 6px; }
+.ai-question-options button { flex: 1 1 140px; min-width: 0; padding: 5px 8px; border: 1px solid color-mix(in srgb, #3f6f9f 32%, var(--md-border)); border-radius: 7px; background: var(--md-surface); color: var(--el-text-color-primary); text-align: left; cursor: pointer; }
+.ai-question-options button:hover:not(:disabled) { border-color: #3f6f9f; background: color-mix(in srgb, #3f6f9f 18%, var(--md-surface)); }
+.ai-question-options b { display: block; font-size: 11px; font-weight: 600; }
+.ai-question-options small { display: block; margin-top: 1px; color: color-mix(in srgb, var(--el-text-color-primary) 60%, transparent); font-size: 9.5px; line-height: 1.35; }
+.ai-question-free { display: flex; gap: 6px; margin-top: 8px; }
+.ai-question-free input { flex: 1; min-width: 0; height: 28px; padding: 0 8px; border: 1px solid var(--md-border); border-radius: 6px; background: var(--md-surface); color: var(--el-text-color-primary); font-size: 11px; outline: none; }
+.ai-question-free input:focus { border-color: #3f6f9f; }
+.ai-question-free button { flex: 0 0 auto; padding: 0 12px; border: 1px solid #3f6f9f; border-radius: 6px; background: #3f6f9f; color: #fff; font-size: 11px; cursor: pointer; }
+.ai-question-free button:disabled { opacity: .5; cursor: default; }
+.ai-question-error { margin: 6px 0 0; color: var(--el-color-danger); font-size: 10px; line-height: 1.45; }
+
 .ai-approval { flex: 0 0 auto; width: calc(100% - 2 * clamp(16px, 4vw, 36px)); max-width: 880px; margin: 0 auto 8px; padding: 9px 11px; border: 1px solid color-mix(in srgb, #c08a30 55%, var(--md-border)); border-radius: 10px; background: color-mix(in srgb, #f6e7c8 72%, var(--md-surface)); }
 .ai-approval-head { display: flex; align-items: center; gap: 6px; font-size: 11.5px; }
 .ai-approval-tag { padding: 1px 5px; border-radius: 4px; background: #c08a30; color: #fff; font-size: 9px; }
@@ -6325,21 +7099,6 @@ watch(
 .ai-queue-head button,
 .ai-queue-item button { font-size: 10px; }
 .ai-queue-item { font-size: 11px; }
-
-.ai-followup-mode {
-  height: 22px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: 6px;
-  background: var(--md-soft-bg);
-  color: var(--el-text-color-secondary);
-  font-size: 10px;
-}
-
-.ai-followup-mode[data-mode='steer'] {
-  background: color-mix(in srgb, var(--el-color-primary) 9%, transparent);
-  color: var(--el-color-primary);
-}
 
 .ai-steer-tag {
   height: 20px;

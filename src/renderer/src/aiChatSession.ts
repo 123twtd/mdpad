@@ -95,6 +95,8 @@ export interface ChatRunSnapshot {
   delegate?: boolean
   /** 演示模式不请求真实模型 */
   demo?: boolean
+  /** 本轮主代理专家 id；空/缺省表示默认 MdPad AI */
+  expert?: string
   /** 本轮开始时可用的团队成员 id */
   team?: string[]
 }
@@ -121,6 +123,8 @@ export interface ChatTurn {
   files?: AgentAttachment[]
   /** 本次运行装配的技能（不是声称“已调用”，只如实展示可用集合） */
   skills?: string[]
+  /** 本轮主代理专家 id；空/缺省表示默认 MdPad AI，用于历史气泡显示真实作者 */
+  expert?: string
   meta?: string
   hint?: string
   steps?: number
@@ -143,6 +147,8 @@ export interface ChatTurn {
   cacheSteps?: ChatCacheStep[]
   /** 最近一次请求的估算分布（system/tools/conversation/mcp/skills） */
   contextBreakdown?: Record<string, number>
+  /** 本轮执行清单；随 turn 落盘，刷新/重开对话后仍可回看 */
+  checklist?: ChecklistSnapshot
 }
 
 export interface ApprovalCard {
@@ -157,10 +163,44 @@ export interface ApprovalCard {
   grant?: { kind?: string; path?: string; argv?: string[] } | null
 }
 
+export interface QuestionOption {
+  label: string
+  description?: string
+}
+
+export interface QuestionCard {
+  id: string
+  question: string
+  context?: string
+  options: QuestionOption[]
+  allowFreeText: boolean
+}
+
+export interface ChecklistItemView {
+  id: string
+  title: string
+  status: string
+  intent?: string
+  acceptance?: string
+  verification?: string
+  evidence?: string
+  note?: string
+  files?: string[]
+}
+
+export interface ChecklistSnapshot {
+  goal: string
+  done: number
+  total: number
+  revision?: number
+  items: ChecklistItemView[]
+}
+
 const STORAGE_KEY = 'mdpad.aiChat.v2'
 /** 每个对话最近一次的 system / 前缀指纹，用来解释缓存命中率变化 */
 const lastRunHashes = new Map<string, { system?: string; prefix?: string }>()
-export const MAX_TURNS = 30
+/** 单条对话保留的最大回合数（user+assistant 各算一条）；200 约等于 100 轮。 */
+export const MAX_TURNS = 200
 
 export function nowLabel(): string {
   return new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
@@ -201,6 +241,34 @@ export function parseDenial(result: Record<string, unknown>): AgentDenialRecord 
     argv,
     command: textOf(denial.command) || argv?.[0] || undefined,
     at: Date.now()
+  }
+}
+
+/** 内核 checklist 快照 → 渲染层结构；字段坏了就跳过，不让一条脏数据拖垮整轮。 */
+export function parseChecklist(raw: unknown): ChecklistSnapshot {
+  const data = asRecord(raw)
+  const items = (Array.isArray(data.items) ? data.items : [])
+    .map((item) => asRecord(item))
+    .map((item) => ({
+      id: textOf(item.id),
+      title: textOf(item.title) || '未命名条目',
+      status: textOf(item.status) || 'pending',
+      intent: textOf(item.intent) || undefined,
+      acceptance: textOf(item.acceptance) || undefined,
+      verification: textOf(item.verification) || undefined,
+      evidence: textOf(item.evidence) || undefined,
+      note: textOf(item.note) || undefined,
+      files: Array.isArray(item.files) ? item.files.map((file) => String(file)) : undefined
+    }))
+    .filter((item) => item.id || item.title)
+  const total = Number(data.total) || items.length
+  const done = Number.isFinite(Number(data.done)) ? Number(data.done) : items.filter((item) => ['done', 'blocked', 'failed', 'skipped'].includes(item.status)).length
+  return {
+    goal: textOf(data.goal),
+    done,
+    total,
+    revision: Number(data.revision) || undefined,
+    items
   }
 }
 
@@ -264,6 +332,17 @@ export const approval = computed<ApprovalCard | null>({
     approvalsByConversation.value = { ...approvalsByConversation.value, [id]: value }
   }
 })
+const questionsByConversation = ref<Record<string, QuestionCard | null>>({})
+export const question = computed<QuestionCard | null>({
+  get: () => {
+    const id = aiActiveConversationId.value || 'default'
+    return questionsByConversation.value[id] ?? null
+  },
+  set: (value) => {
+    const id = aiActiveConversationId.value || 'default'
+    questionsByConversation.value = { ...questionsByConversation.value, [id]: value }
+  }
+})
 const startedAtByConversation = ref<Record<string, number>>({})
 export const runStartedAt = computed<number>({
   get: () => {
@@ -286,6 +365,69 @@ export const loadedConversationId = ref('')
 export const activeTurnId = ref('')
 const activeTurnsByConversation = new Map<string, string>()
 
+/**
+ * 流式正文先在缓冲区里合并，再每 100ms 刷进响应式 turn.text。
+ * 模型每 token 都触发一次整段消息列表重渲染，会把主线程钉死；合并后
+ * 渲染频率从几十次/秒降到十几次/秒，同时不改变最终正文。
+ */
+const STREAM_FLUSH_MS = 100
+const MAX_TURN_TEXT = 2_000_000
+const MAX_REASONING_TEXT = 200_000
+const streamBuffers = new Map<string, { turn: ChatTurn; text: string; conversationId: string }>()
+let streamFlushTimer: number | null = null
+const streamPersistAt = new Map<string, number>()
+
+function appendCapped(turn: ChatTurn, text: string): void {
+  if (!text) return
+  const room = MAX_TURN_TEXT - turn.text.length
+  if (room <= 0) return
+  turn.text += room >= text.length ? text : text.slice(0, room)
+}
+
+function flushStreamDeltas(persist = true): void {
+  if (streamFlushTimer !== null) {
+    window.clearTimeout(streamFlushTimer)
+    streamFlushTimer = null
+  }
+  if (!streamBuffers.size) return
+  const touched = new Set<string>()
+  for (const [, buffer] of streamBuffers) {
+    appendCapped(buffer.turn, buffer.text)
+    touched.add(buffer.conversationId)
+  }
+  streamBuffers.clear()
+  if (!persist) return
+  const now = Date.now()
+  for (const convId of touched) {
+    // 长流式输出期间也要落盘，但不能每个 80ms 都整份序列化。
+    if (now - (streamPersistAt.get(convId) ?? 0) >= 1500) {
+      streamPersistAt.set(convId, now)
+      persistForConversation(convId)
+    }
+  }
+}
+
+function queueStreamDelta(turn: ChatTurn, conversationId: string, delta: string): void {
+  if (!delta) return
+  const key = `${conversationId}:${turn.id}`
+  const buffer = streamBuffers.get(key)
+  if (buffer) buffer.text += delta
+  else streamBuffers.set(key, { turn, text: delta, conversationId })
+  if (streamFlushTimer === null) {
+    streamFlushTimer = window.setTimeout(() => {
+      streamFlushTimer = null
+      flushStreamDeltas()
+    }, STREAM_FLUSH_MS)
+  }
+}
+
+function trimActivity(turn: ChatTurn): void {
+  if (turn.activity.length <= 400) return
+  const running = turn.activity.filter((item) => item.status === 'running')
+  const finished = turn.activity.filter((item) => item.status !== 'running').slice(-380)
+  turn.activity = [...finished, ...running].slice(-400)
+}
+
 let conversationLoadToken = 0
 let persistTimer: number | null = null
 
@@ -294,7 +436,8 @@ const conversationCache = new Map<string, ChatTurn[]>()
 /** 同一对话的落盘按顺序排队，避免“旧内容后写”覆盖“新内容”。 */
 const saveQueues = new Map<string, Promise<void>>()
 
-function validTurns(raw: unknown[]): ChatTurn[] {
+function validTurns(raw: unknown[], conversationId?: string): ChatTurn[] {
+  const liveRun = conversationId ? isConversationRunning(conversationId) : false
   const parsed = raw
     .filter((item) => item && typeof item === 'object' && typeof (item as ChatTurn).id === 'string')
     .map((item): ChatTurn => {
@@ -323,7 +466,9 @@ function validTurns(raw: unknown[]): ChatTurn[] {
       return {
         ...turn,
         role: turn.role === 'user' ? 'user' : 'assistant',
-        status: turn.status === 'running' ? 'stopped' : turn.status ?? 'done',
+        // 只有“确实没有活着的运行”才把磁盘里的 running 改成 stopped；
+        // 否则切走再切回来会把仍在执行的任务误标成已停止。
+        status: turn.status === 'running' && !liveRun ? 'stopped' : turn.status ?? 'done',
         activity,
         skills: Array.isArray(turn.skills) ? turn.skills.filter((name) => typeof name === 'string').slice(0, 30) : undefined
       }
@@ -392,7 +537,7 @@ function storedTurns(id: string): ChatTurn[] | null {
     const raw = localStorage.getItem(`${STORAGE_KEY}.${id}`)
     if (!raw) return null
     const parsed = JSON.parse(raw) as unknown
-    return Array.isArray(parsed) ? validTurns(parsed) : null
+    return Array.isArray(parsed) ? validTurns(parsed, id) : null
   } catch {
     return null
   }
@@ -413,12 +558,38 @@ function recoverTurns(id: string, disk: ChatTurn[]): { turns: ChatTurn[]; recove
   return { turns: cached, recovered }
 }
 
+/** 粗略估算正文体积，避免为了判断“要不要写 localStorage”而先整份深拷贝。 */
+function turnsSize(turns: ChatTurn[]): number {
+  let size = 0
+  for (const turn of turns) {
+    size += (turn.text?.length || 0) + 160
+    for (const item of turn.activity ?? []) {
+      size += (item.text?.length || 0) + (item.output?.length || 0) + (item.args?.length || 0) + (item.detail?.length || 0) + 80
+      if (size > 500_000) return size
+    }
+  }
+  return size
+}
+
+const LOCAL_CACHE_MAX_CHARS = 400_000
+
 /** 同步写 localStorage 只做窗口缓存；真正历史必须进 agent-workspace/conversations。 */
 function writeCache(id: string, turns: ChatTurn[]): void {
-  const plain = persistPayload(turns)
-  conversationCache.set(id, validTurns(plain))
+  // 关键：缓存里放“活”的回合数组，不要再 validTurns 复制一份。
+  // 复制会把 running 改成 stopped，切走再回来就会把仍在跑的任务显示成已停止。
+  conversationCache.set(id, turns)
+  const key = `${STORAGE_KEY}.${id}`
+  // 1MB 级会话每次落盘都写 localStorage 会持续分配大字符串，直接把缓存降级为“只留磁盘”。
+  if (turnsSize(turns) > LOCAL_CACHE_MAX_CHARS) {
+    try {
+      localStorage.removeItem(key)
+    } catch {
+      /* 忽略 */
+    }
+    return
+  }
   try {
-    localStorage.setItem(`${STORAGE_KEY}.${id}`, JSON.stringify(plain.slice(-MAX_TURNS)))
+    localStorage.setItem(key, JSON.stringify(persistPayload(turns).slice(-MAX_TURNS)))
   } catch {
     /* 存储满不影响当前会话 */
   }
@@ -434,10 +605,7 @@ function enqueueSave(id: string, turns: ChatTurn[]): void {
         const meta = await window.mdpad.agent.saveConversation(id, { turns: payload })
         // 只更新侧栏元数据，不碰当前正文；否则慢请求会把用户刚看到的内容换掉
         const item = aiConversations.value.find((entry) => entry.id === id)
-        if (item) {
-          item.turns = meta.turns
-          item.updatedAt = meta.updatedAt
-        }
+        if (item) Object.assign(item, meta)
         if (id === loadedConversationId.value) conversationSaveError.value = ''
       } catch (error) {
         const message = (error as Error).message || '未知错误'
@@ -455,10 +623,13 @@ function enqueueSave(id: string, turns: ChatTurn[]): void {
 
 /** 切到某个对话前，先等它自己的旧保存任务结束，避免读到半旧文件。 */
 function flushSave(id: string): Promise<void> {
+  flushScheduledPersist(id)
   return saveQueues.get(id) ?? Promise.resolve()
 }
 
 export function persistNow(targetId = loadedConversationId.value): void {
+  // 用户点停止/切走/关闭前，先把 100ms 缓冲里的正文刷进 turn.text，不能丢最后一段。
+  flushStreamDeltas(false)
   if (persistTimer !== null) {
     window.clearTimeout(persistTimer)
     persistTimer = null
@@ -466,6 +637,7 @@ export function persistNow(targetId = loadedConversationId.value): void {
   // 只允许把当前正文写回“当前已加载”的对话。
   // 切走后的旧事件、加载中的空正文都不能再覆盖任何对话文件。
   if (!targetId || targetId !== loadedConversationId.value) return
+  cancelScheduledPersist(targetId)
   const turns = messages.value
   writeCache(targetId, turns)
   enqueueSave(targetId, turns)
@@ -478,20 +650,63 @@ export function retryConversationSave(): void {
   persistNow()
 }
 
-/** 流式 token 每来一次都会改 messages；落盘按 400ms 合并。 */
+/** 流式 token 每来一次都会改 messages；落盘按 1200ms 合并。 */
 export function persistLater(): void {
   if (persistTimer !== null) return
   persistTimer = window.setTimeout(() => {
     persistTimer = null
     persistNow()
-  }, 400)
+  }, 1200)
 }
 
 /** 只持久化指定对话：切换旧对话时用，绝不能把旧正文写到新 active id。 */
 export function persistConversation(id: string, turns: ChatTurn[]): void {
   if (!id) return
+  cancelScheduledPersist(id)
   writeCache(id, turns)
   enqueueSave(id, turns)
+}
+
+/**
+ * 旧对话的流式事件不应该每个都同步深拷贝 1MB 正文。
+ * 先更新内存缓存，真正落盘合并到一个短延迟里；切回该对话或退出前再强制 flush。
+ */
+const scheduledPersist = new Map<string, number>()
+
+function cancelScheduledPersist(id: string): void {
+  const timer = scheduledPersist.get(id)
+  if (timer === undefined) return
+  window.clearTimeout(timer)
+  scheduledPersist.delete(id)
+}
+
+function scheduleConversationPersist(id: string, turns: ChatTurn[], delay = 1200): void {
+  if (!id) return
+  // 只更新活缓存，不在这里同步 JSON.stringify / localStorage；落盘时再统一写一次。
+  conversationCache.set(id, turns)
+  if (scheduledPersist.has(id)) return
+  const timer = window.setTimeout(() => {
+    scheduledPersist.delete(id)
+    const latest = conversationCache.get(id)
+    if (latest) {
+      writeCache(id, latest)
+      enqueueSave(id, latest)
+    }
+  }, delay)
+  scheduledPersist.set(id, timer)
+}
+
+function flushScheduledPersist(id: string): void {
+  const timer = scheduledPersist.get(id)
+  if (timer === undefined) return
+  window.clearTimeout(timer)
+  scheduledPersist.delete(id)
+  const latest = conversationCache.get(id)
+  if (latest) enqueueSave(id, latest)
+}
+
+function flushAllScheduledPersist(): void {
+  for (const id of [...scheduledPersist.keys()]) flushScheduledPersist(id)
 }
 
 export async function openConversation(id: string, force = false): Promise<void> {
@@ -529,7 +744,7 @@ export async function openConversation(id: string, force = false): Promise<void>
     if (token !== conversationLoadToken || aiActiveConversationId.value !== id) return
     const data = await window.mdpad.agent.readConversation(id)
     if (token !== conversationLoadToken || aiActiveConversationId.value !== id) return
-    const diskTurns = validTurns(Array.isArray(data.turns) ? data.turns : [])
+    const diskTurns = validTurns(Array.isArray(data.turns) ? data.turns : [], id)
     const recovered = recoverTurns(id, diskTurns)
     conversationCache.set(id, recovered.turns)
     loadedConversationId.value = id
@@ -581,11 +796,110 @@ function closeRunningTools(turn: ChatTurn | null, status: 'error' | 'stopped'): 
   }
 }
 
+/** 运行结束时把仍在“正在思考”的卡片收口；否则历史记录会永久停在运行态。 */
+function closeRunningReasoning(
+  turn: ChatTurn | null,
+  status: 'ok' | 'error' | 'stopped'
+): void {
+  if (!turn) return
+  for (const item of turn.activity) {
+    if (item.kind === 'reasoning' && item.status === 'running') item.status = status
+  }
+}
+
 /**
- * 把回答里提到的真实工作区文件收成文件卡。
- * 只认工作区清单里存在的文件，避免把 URL 或幻觉路径渲染成可点击入口。
+ * 文件卡只收“本轮实际创建/修改/生成”的文件。
+ * 仅被读取、打开、提到或作为当前选项卡引用的文件不附卡；读取不算交付。
  */
 type WorkspaceFile = AgentWorkspaceFile
+
+const FILE_CARD_WRITE_TOOLS = new Set([
+  'fs_write',
+  'fs_edit',
+  'fs_move',
+  'doc_create',
+  'xlsx_create',
+  'pptx_create'
+])
+const FILE_CARD_PATH_KEYS = new Set([
+  'path',
+  'file',
+  'filepath',
+  'file_path',
+  'filename',
+  'file_name',
+  'name',
+  'target',
+  'targetpath',
+  'target_path',
+  'destination',
+  'dest',
+  'output',
+  'outputpath',
+  'output_path',
+  'out',
+  'files'
+])
+const FILE_CARD_EXT = /\.(?:md|markdown|html?|docx?|xlsx?|pptx?|pdf|txt|csv|json|ya?ml)$/i
+
+function collectPathCandidates(value: unknown, out: Set<string>, depth = 0): void {
+  if (depth > 5) return
+  if (typeof value === 'string') {
+    const text = value.trim()
+    if (text && FILE_CARD_EXT.test(text)) out.add(text)
+    return
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectPathCandidates(item, out, depth + 1)
+    return
+  }
+  if (!value || typeof value !== 'object') return
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    if (FILE_CARD_PATH_KEYS.has(key.toLowerCase())) collectPathCandidates(item, out, depth + 1)
+  }
+}
+
+function parseToolArgs(raw: unknown): Record<string, unknown> {
+  if (typeof raw === 'string') {
+    try {
+      return asRecord(JSON.parse(raw))
+    } catch {
+      return {}
+    }
+  }
+  return asRecord(raw)
+}
+
+/** 只取写入目标；fs_move 取 destination，不把 source 当成新交付。 */
+function writtenPathsFromTool(toolName: string, rawArgs: unknown): string[] {
+  const args = parseToolArgs(rawArgs)
+  if (toolName === 'fs_move') {
+    const dest =
+      textOf(args.destination) ||
+      textOf(args.target) ||
+      textOf(args.target_path) ||
+      textOf(args.to) ||
+      textOf(args.new_path) ||
+      textOf(args.output) ||
+      ''
+    return dest && FILE_CARD_EXT.test(dest) ? [dest] : []
+  }
+  const out = new Set<string>()
+  collectPathCandidates(args, out)
+  return [...out]
+}
+
+function fileMatchesCandidate(file: WorkspaceFile, candidate: string): boolean {
+  const normalized = candidate.replace(/\\/g, '/').toLowerCase()
+  const path = file.path.replace(/\\/g, '/').toLowerCase()
+  const relative = file.relative.replace(/\\/g, '/').toLowerCase()
+  const base = normalized.split('/').pop() || normalized
+  return normalized === path || normalized === relative || base === file.name.toLowerCase()
+}
+
+function isAbsolutePath(value: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(value) || /^\\\\/.test(value) || value.startsWith('/')
+}
 
 async function loadWorkspaceFiles(conversationId: string): Promise<WorkspaceFile[]> {
   const projectId = aiConversations.value.find((item) => item.id === conversationId)?.projectId || null
@@ -596,32 +910,64 @@ async function hydrateGeneratedFiles(
   turn: ChatTurn | null,
   conversationId: string,
   force = false,
-  workspaceFiles?: WorkspaceFile[]
+  workspaceFiles?: WorkspaceFile[],
+  allowExternal = false
 ): Promise<boolean> {
   if (!turn || turn.role !== 'assistant') return false
   if (!force && turn.files?.length) return false
   const text = turn.text.trim()
-  if (!text) return false
   try {
     const files = workspaceFiles ?? (await loadWorkspaceFiles(conversationId))
-    if (!files.length) return false
-    const written = new Set<string>()
+    const writtenPaths = new Set<string>()
     for (const item of turn.activity) {
-      if (item.kind !== 'tool' || !['fs_write', 'fs_edit', 'fs_move', 'doc_create', 'xlsx_create', 'pptx_create'].includes(item.toolName || '')) continue
-      const args = item.args || ''
-      for (const file of files) {
-        if (args.includes(file.name)) written.add(file.path)
+      if (item.kind !== 'tool' || !FILE_CARD_WRITE_TOOLS.has(item.toolName || '')) continue
+      if (item.ok === false || (item.status && item.status !== 'ok')) continue
+      for (const path of writtenPathsFromTool(item.toolName || '', item.args)) writtenPaths.add(path)
+    }
+    const matched = new Set<string>()
+    const picked = new Map<string, AgentAttachment>()
+    const add = (file: AgentAttachment): void => {
+      if (picked.size >= 6 || picked.has(file.path)) return
+      picked.set(file.path, file)
+    }
+    for (const candidate of writtenPaths) {
+      const file = files.find((item) => fileMatchesCandidate(item, candidate))
+      if (file) {
+        matched.add(candidate)
+        add({ path: file.path, name: file.name, kind: file.kind, size: file.size })
       }
     }
-    const picked = new Map<string, AgentAttachment>()
-    const add = (file: WorkspaceFile): void => {
-      if (picked.size >= 6 || picked.has(file.path)) return
-      picked.set(file.path, { path: file.path, name: file.name, kind: file.kind, size: file.size })
+    // 生成到项目工作区之外的文件（例如导出到桌面）也应有卡片；
+    // 只在当前轮结束后做这次存在性检查，历史回填不逐条访问磁盘。
+    if (allowExternal) {
+      for (const candidate of writtenPaths) {
+        if (matched.has(candidate) || picked.size >= 6 || !isAbsolutePath(candidate)) continue
+        try {
+          add(await window.mdpad.agent.inspectAttachment(candidate))
+        } catch {
+          /* 路径不存在或没有权限：不附卡，也不影响正文 */
+        }
+      }
     }
-    // 工具实际写入的文件优先；其次是正文明确提到的文件。
-    for (const file of files) if (written.has(file.path)) add(file)
-    for (const file of files) if (text.includes(file.name)) add(file)
-    if (!picked.size) return false
+    // 正文回退只认“已生成 / 已写入 / 已保存”等完成语义，并且必须在文件名附近；
+    // 仅提到文件名，或“无未保存修改”这种否定句，不再生成文件卡。
+    if (text) {
+      const completion = /(?:已生成|已写入|已保存|已修改|已更新|已创建|已导出|生成好了|写好了|保存好了|修改好了|更新好了|创建好了|导出好了)/
+      for (const file of files) {
+        if (picked.size >= 6) break
+        const index = text.indexOf(file.name)
+        if (index < 0) continue
+        const context = text.slice(Math.max(0, index - 60), index + file.name.length + 60)
+        if (completion.test(context)) add({ path: file.path, name: file.name, kind: file.kind, size: file.size })
+      }
+    }
+    if (!picked.size) {
+      if (force && turn.files?.length) {
+        turn.files = []
+        return true
+      }
+      return false
+    }
     turn.files = [...picked.values()]
     return true
   } catch {
@@ -660,6 +1006,8 @@ function note(kind: Activity['kind'], text: string, ok?: boolean, conversationId
 }
 
 function summarizeToolCall(name: string, rawArgs: unknown): string {
+  // Pi 的 MCP 工具名是 mcp__mdpad__read；显示时折叠成和 kernel 一致的工具语义。
+  name = name.replace(/^mcp__[^_]+__/, '')
   const args = asRecord(
     typeof rawArgs === 'string'
       ? (() => {
@@ -673,6 +1021,34 @@ function summarizeToolCall(name: string, rawArgs: unknown): string {
   )
   const target = textOf(args.path) || textOf(args.file_path) || textOf(args.file_name) || textOf(args.name)
   switch (name) {
+    case 'read':
+      return target ? `读取 ${target}${args.start_line ? ` (L${args.start_line})` : ''}` : '读取文件'
+    case 'list':
+      return `列目录 ${target || '.'}`
+    case 'search':
+      return `搜索 "${textOf(args.query).slice(0, 32)}"${target && target !== '.' ? ` · ${target}` : ''}`
+    case 'write':
+      return target ? `写入 ${target}` : '写入文件'
+    case 'edit':
+      return target ? `局部编辑 ${target}` : '局部编辑文件'
+    case 'doc_read':
+      return target ? `读取文档 ${target}` : '读取办公文档'
+    case 'memory_read':
+      return '读取长期记忆'
+    case 'memory_remember':
+      return '写入长期记忆'
+    case 'memory_update_profile':
+      return '更新记忆画像'
+    case 'memory_forget':
+      return '删除记忆条目'
+    case 'ask_user':
+      return '等待你决定'
+    case 'doc_create':
+      return target ? `生成 Word ${target}` : '生成 Word 文档'
+    case 'xlsx_create':
+      return target ? `生成 Excel ${target}` : '生成 Excel 工作簿'
+    case 'pptx_create':
+      return target ? `生成 PPT ${target}` : '生成 PowerPoint'
     case 'fs_read':
       return target ? `读取 ${target}${args.start_line ? ` (L${args.start_line})` : ''}` : '读取文件'
     case 'fs_list':
@@ -683,12 +1059,6 @@ function summarizeToolCall(name: string, rawArgs: unknown): string {
       return target ? `局部编辑 ${target}` : '局部编辑文件'
     case 'fs_write':
       return target ? `写入 ${target}` : '写入文件'
-    case 'doc_create':
-      return target ? `生成 Word ${target}` : '生成 Word 文档'
-    case 'xlsx_create':
-      return target ? `生成 Excel ${target}` : '生成 Excel 工作簿'
-    case 'pptx_create':
-      return target ? `生成 PPT ${target}` : '生成 PowerPoint'
     case 'fs_delete':
       return target ? `删除 ${target}` : '删除文件'
     case 'fs_move':
@@ -712,6 +1082,13 @@ function summarizeToolCall(name: string, rawArgs: unknown): string {
     }
     case 'ui_list_tabs':
       return '查看已打开选项卡'
+    case 'ui_scroll_tabs': {
+      const direction = textOf(args.direction)
+      if (target) return `滚动到选项卡 ${baseName(target)}`
+      if (direction === 'left') return '向左滚动选项卡栏'
+      if (direction === 'right') return '向右滚动选项卡栏'
+      return '滚动选项卡栏'
+    }
     case 'ui_open_file':
       return target ? `在编辑器打开 ${baseName(target)}` : '打开文件选项卡'
     case 'ui_switch_tab':
@@ -739,6 +1116,22 @@ function persistForConversation(conversationId?: string): void {
     return
   }
   const cached = conversationCache.get(convId)
+  if (cached) scheduleConversationPersist(convId, cached, 1200)
+}
+
+/**
+ * result / run_end / exit 是终态：延迟合并只适合流式中间态，
+ * 终态必须立刻落盘，否则刚结束的清单、答案和停止原因会留在内存里，
+ * 崩溃或立即切走时就丢。
+ */
+function persistFinishedConversation(conversationId?: string): void {
+  const convId = conversationId || loadedConversationId.value
+  if (!convId) return
+  if (convId === loadedConversationId.value) {
+    persistNow(convId)
+    return
+  }
+  const cached = conversationCache.get(convId)
   if (cached) persistConversation(convId, cached)
 }
 
@@ -748,11 +1141,15 @@ function toolName(call: unknown): string {
   return textOf(record.name) || textOf(fn.name) || '工具'
 }
 
+function isAskUserToolName(name: string): boolean {
+  return name.replace(/^mcp__[^_]+__/, '') === 'ask_user'
+}
+
 /** 工具调用前的模型文本是“中间思考/说明”，移到思考卡，不混进最终答案。 */
 function captureReasoning(turn: ChatTurn): void {
   const text = turn.text.trim()
   if (!text) return
-  turn.activity.push({ kind: 'reasoning', text })
+  turn.activity.push({ kind: 'reasoning', text, status: 'ok' })
   turn.text = ''
 }
 
@@ -777,6 +1174,8 @@ function readUsage(raw: unknown): ChatTurnUsage | null {
 export function handleEvent(event: AgentEvent): void {
   const name = event.event
   const convId = textOf(event.conversationId) || loadedConversationId.value || aiActiveConversationId.value || 'default'
+  // 非流式事件到达时，先把上一段流式正文落到 turn.text，保证工具调用/结果看到完整前文。
+  if (name !== 'model_delta') flushStreamDeltas()
 
   if (name === 'ui_action_request') {
     const rid = textOf(event.id)
@@ -798,9 +1197,9 @@ export function handleEvent(event: AgentEvent): void {
       if (!turn || !delta) break
       const last = turn.activity[turn.activity.length - 1]
       if (last && last.kind === 'reasoning' && last.status === 'running') {
-        last.text += delta
+        last.text = (last.text + delta).slice(-MAX_REASONING_TEXT)
       } else {
-        turn.activity.push({ kind: 'reasoning', text: delta, status: 'running' })
+        turn.activity.push({ kind: 'reasoning', text: delta.slice(-MAX_REASONING_TEXT), status: 'running' })
       }
       break
     }
@@ -835,6 +1234,9 @@ export function handleEvent(event: AgentEvent): void {
             ? '前缀变了（工具定义/历史消息/模型变化）'
             : '指纹未变；低命中更可能是服务商缓存过期或网关未报告缓存'
       lastRunHashes.set(convId, { system: systemHash, prefix: prefixHash })
+      if (event.checklist && typeof event.checklist === 'object') {
+        turn.checklist = parseChecklist(event.checklist)
+      }
       break
     }
     case 'model_response': {
@@ -871,13 +1273,18 @@ export function handleEvent(event: AgentEvent): void {
       if (turn) {
         const last = turn.activity[turn.activity.length - 1]
         if (last && last.kind === 'reasoning' && last.status === 'running') last.status = 'ok'
-        turn.text += textOf(event.text)
+        queueStreamDelta(turn, convId, textOf(event.text))
       }
-      break
+      // 高频 token 不在这里整份落盘；由 flushStreamDeltas 限频保存。
+      return
     }
     case 'tool_call': {
       const turn = activeTurn(convId)
       if (!turn) break
+      const previous = turn.activity[turn.activity.length - 1]
+      if (previous && previous.kind === 'reasoning' && previous.status === 'running') {
+        previous.status = 'ok'
+      }
       captureReasoning(turn)
       const call = asRecord(event.call)
       const tool = toolName(event.call)
@@ -925,7 +1332,7 @@ export function handleEvent(event: AgentEvent): void {
         block.output = output
         block.denial = denial
         block.durationMs = block.startedAt ? Date.now() - block.startedAt : undefined
-      } else if (turn) {
+      } else if (turn && !isAskUserToolName(tool)) {
         turn.activity.push({
           kind: 'tool',
           toolName: tool,
@@ -938,6 +1345,9 @@ export function handleEvent(event: AgentEvent): void {
           denial,
           durationMs: undefined
         })
+      }
+      if (!ok && isAskUserToolName(tool)) {
+        note('warn', `询问失败：${output}`, false, convId)
       }
       break
     }
@@ -972,6 +1382,42 @@ export function handleEvent(event: AgentEvent): void {
     case 'approval_timeout':
       approvalsByConversation.value = { ...approvalsByConversation.value, [convId]: null }
       note('warn', '审批超时，已按拒绝处理', false, convId)
+      break
+    case 'question_request': {
+      const rawOptions = Array.isArray(event.options) ? event.options : []
+      const options: QuestionOption[] = rawOptions
+        .map((option) => asRecord(option))
+        .map((option) => ({
+          label: textOf(option.label),
+          description: textOf(option.description) || undefined
+        }))
+        .filter((option) => option.label)
+      const card: QuestionCard = {
+        id: textOf(event.id),
+        question: textOf(event.question) || '需要你确认一下',
+        context: textOf(event.context) || undefined,
+        options,
+        allowFreeText: event.allow_free_text !== false
+      }
+      questionsByConversation.value = { ...questionsByConversation.value, [convId]: card }
+      note('info', '等待回答 · 需要你决定', undefined, convId)
+      break
+    }
+    case 'question_timeout':
+      questionsByConversation.value = { ...questionsByConversation.value, [convId]: null }
+      note('warn', '询问超时，智能体已按“未回答”继续', false, convId)
+      break
+    case 'checklist': {
+      const turn = activeTurn(convId)
+      const snapshot = parseChecklist(event.checklist)
+      if (turn) turn.checklist = snapshot
+      break
+    }
+    case 'checklist_reminder':
+      note('warn', '执行清单还有未完成项，已提醒智能体先收口', false, convId)
+      break
+    case 'checklist_incomplete':
+      note('warn', '执行清单未全部完成，回答可能只覆盖了一部分', false, convId)
       break
     case 'plan': {
       const turn = activeTurn(convId)
@@ -1139,7 +1585,10 @@ export function handleEvent(event: AgentEvent): void {
       const after = Number(event.tokens_after || event.after) || 0
       const entry = note('context', `上下文已压缩：${before} → ${after} tokens`, true, convId)
       if (entry) {
-        entry.detail = '更早的回合已替换为结构化摘要，原文仍保存在会话文件中，可回放与分支。'
+        const summary = textOf(event.summary)
+        entry.detail = summary
+          ? `更早的回合已替换为结构化摘要，原文仍保存在会话文件中，可回放与分支。\n\n${summary}`
+          : '更早的回合已替换为结构化摘要，原文仍保存在会话文件中，可回放与分支。'
       }
       break
     }
@@ -1149,6 +1598,7 @@ export function handleEvent(event: AgentEvent): void {
         turn.status = 'stopped'
         turn.meta = `已停止 · ${textOf(event.reason) || '手动取消'}`
         closeRunningTools(turn, 'stopped')
+        closeRunningReasoning(turn, 'stopped')
       }
       setConversationRunning(convId, false)
       break
@@ -1160,6 +1610,7 @@ export function handleEvent(event: AgentEvent): void {
         turn.status = 'error'
         turn.meta = message.slice(0, 160)
         closeRunningTools(turn, 'error')
+        closeRunningReasoning(turn, 'error')
       }
       // provider 报错后内核不一定还能发出 run_end；这里先解除输入锁。
       setConversationRunning(convId, false)
@@ -1193,8 +1644,8 @@ export function handleEvent(event: AgentEvent): void {
         .filter(Boolean)
         .join(' · ')
       closeRunningTools(turn, 'error')
-      setConversationRunning(convId, false)
-      void hydrateGeneratedFiles(turn, convId).then((changed) => {
+      closeRunningReasoning(turn, ok ? 'ok' : 'error')
+      void hydrateGeneratedFiles(turn, convId, true, undefined, true).then((changed) => {
         if (changed) persistForConversation(convId)
       })
       break
@@ -1207,23 +1658,33 @@ export function handleEvent(event: AgentEvent): void {
           turn.status = ok ? 'done' : 'error'
           if (!turn.meta) turn.meta = `${Number(event.steps) || 0} 步`
           closeRunningTools(turn, 'error')
+          closeRunningReasoning(turn, ok ? 'ok' : 'error')
         }
         const duration = Number(event.duration_s)
         if (Number.isFinite(duration) && duration > 0) turn.durationS = duration
         const steps = Number(event.steps) || 0
         if (steps) turn.steps = steps
-        void hydrateGeneratedFiles(turn, convId).then((changed) => {
+        if (event.checklist && typeof event.checklist === 'object') {
+          turn.checklist = parseChecklist(event.checklist)
+        }
+        void hydrateGeneratedFiles(turn, convId, true, undefined, true).then((changed) => {
           if (changed) persistForConversation(convId)
         })
       }
-      // 只要内核报告本轮结束，就先解锁输入；进程退出事件可能晚到或丢失。
-      setConversationRunning(convId, false)
+      // 运行态只在 agent:exit 解锁：内核先发 run_end/result，进程随后才退出；
+      // 若这里提前解锁，排队消息会在主进程仍持有 activeRuns 时启动，报“已有任务在运行”。
       break
     }
     default:
       break
   }
-  persistForConversation(convId)
+  const currentTurn = activeTurn(convId)
+  if (currentTurn) trimActivity(currentTurn)
+  if (event.event === 'result' || event.event === 'run_end' || event.event === 'error') {
+    persistFinishedConversation(convId)
+  } else {
+    persistForConversation(convId)
+  }
 }
 
 export function handleLog(log: AgentLog): void {
@@ -1236,9 +1697,12 @@ export function handleLog(log: AgentLog): void {
 }
 
 export function handleExit(payload: { code: number | null; reason: string; message?: string; conversationId?: string }): void {
+  // 进程退出前可能还有最后几十毫秒的输出在缓冲区里，先落到 turn.text 再收尾。
+  flushStreamDeltas(false)
   const convId = payload.conversationId || loadedConversationId.value || aiActiveConversationId.value || 'default'
   setConversationRunning(convId, false)
   approvalsByConversation.value = { ...approvalsByConversation.value, [convId]: null }
+  questionsByConversation.value = { ...questionsByConversation.value, [convId]: null }
   const turn = activeTurn(convId)
   if (!turn || turn.status !== 'running') {
     persistForConversation(convId)
@@ -1248,17 +1712,21 @@ export function handleExit(payload: { code: number | null; reason: string; messa
     turn.status = 'error'
     turn.text = payload.message ?? '进程启动失败'
     closeRunningTools(turn, 'error')
+    closeRunningReasoning(turn, 'error')
   } else if (payload.code === 0) {
     turn.status = 'done'
     if (!turn.text.trim()) turn.text = '运行结束。'
     closeRunningTools(turn, 'error')
+    closeRunningReasoning(turn, 'ok')
   } else if (payload.code === 130) {
     turn.status = 'stopped'
     closeRunningTools(turn, 'stopped')
+    closeRunningReasoning(turn, 'stopped')
   } else {
     turn.status = 'error'
     if (!turn.text.trim()) turn.text = `内核退出（code ${payload.code ?? 'null'}）`
     closeRunningTools(turn, 'error')
+    closeRunningReasoning(turn, 'error')
   }
   if (convId === loadedConversationId.value) persistNow(convId)
   else {
@@ -1278,7 +1746,10 @@ export function bindAgentSession(): void {
     agent.onLog(handleLog),
     agent.onExit(handleExit)
   ]
-  window.addEventListener('beforeunload', () => persistNow())
+  window.addEventListener('beforeunload', () => {
+    persistNow()
+    flushAllScheduledPersist()
+  })
 }
 
 if (typeof window !== 'undefined') bindAgentSession()
@@ -1287,7 +1758,9 @@ if (typeof window !== 'undefined') bindAgentSession()
 watch(aiActiveConversationId, (id, oldId) => {
   // 只有旧对话确实已经加载完成时才保存它；加载中的半成品不能覆盖磁盘。
   if (oldId && oldId !== id && loadedConversationId.value === oldId) {
-    persistConversation(oldId, messages.value)
+    flushStreamDeltas(false)
+    // 切走时先更新内存缓存，把 1MB 级深拷贝/落盘让到切换动画之后，避免点击后整段卡住。
+    scheduleConversationPersist(oldId, messages.value, 800)
   }
   loadedConversationId.value = ''
   activeTurnId.value = ''
@@ -1309,12 +1782,22 @@ watch(aiConversationRevision, () => {
 })
 
 watch(
-  messages,
+  () => {
+    const list = messages.value
+    const last = list[list.length - 1]
+    return [
+      list.length,
+      last?.id || '',
+      last?.status || '',
+      last?.text.length || 0,
+      last?.activity.length || 0
+    ] as const
+  },
   () => {
     if (!loadedConversationId.value) return
     persistLater()
   },
-  { deep: true }
+  { flush: 'post' }
 )
 
 export function setSkills(next: AgentSkill[]): void {

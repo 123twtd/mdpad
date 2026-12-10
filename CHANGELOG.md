@@ -1,4 +1,124 @@
-# Changelog
+## 1.8.0-alpha.8 — 定位条窗口化（2026-12-07）
+
+- **回合多时不再挤成一片**：定位条超过 14 轮只显示当前附近 14 个刻度，形成固定长度窗口；当前轮或滚轮浏览峰靠近边缘时才平移窗口。
+- **滚轮只浏览定位条**：指针停在定位条上滚动时，只移动刻度窗口和悬停峰，不滚动对话、不改变当前轮；当前轮被移出窗口时，窗口上下边缘保留黑色小标记提示方位。
+- **交互不变**：悬停仍是渐变峰，点击刻度才跳转；回到底部按钮、对话贴底逻辑保持 alpha.7。
+- **回归**：typecheck 通过；npm test 66/66；test:ui 18/18；test:agent:ui 27/27。
+
+## 1.8.0-alpha.7 — 定位条滚动隔离与悬停峰（2026-12-07）
+
+- **定位条滚轮不再碰对话**：鼠标停在右侧定位条上滚动时，不滚动对话、不切换刻度，只有点击刻度才跳转；不会再出现“滚一下定位条，对话跟着跑”的干扰。
+- **悬停改为局部渐变峰**：鼠标移到某一轮刻度时，该刻度变成最长最深的凸起，上下相邻刻度按距离逐级变短变浅，形成渐变峰；悬停只改变视觉，不改变当前轮，也不触发跳转。
+- **当前轮不再用大长条**：当前阅读位置缩成短而低调的深色刻度，避免整条定位条上出现一根突兀的黑色长条。
+- **回归**：`npm run typecheck` 通过；`npm test` **66/66**；真实大对话实测悬停峰 18px→8px 渐变、active 不变、定位条滚轮前后 `scrollTop` 不变。
+
+## 1.8.0-alpha.6 — 对话贴底与定位条（2026-12-07）
+
+- **打开对话直接停在最新消息**：切换/重开对话时先锁住“贴底”状态，等消息挂载后再补滚；新增 `ResizeObserver` 跟随图片、代码块、KaTeX 的延迟撑高，不再出现“每次打开都在顶部、要滑很久”。空 DOM 触发的 `scroll` 也不会再把贴底状态误判成用户上滚。
+- **右侧定位条改为逐轮刻度**：不再只显示 12 个 tick 的小窗口，所有回合固定等比铺满；当前轮用黑色粗凸起标记，鼠标悬停只显示轮次卡片，不切换、不滚动，必须点击才跳转。
+- **定位条滚轮只滚对话**：指针停在定位条上滚轮时，只改变对话滚动位置，刻度集合保持固定，不再同时翻 12 个 tick 的窗口；点击末轮直接贴底。
+- **上滚后回到底部**：离开底部时右下角出现「回到底部」按钮，点击强制贴底并同步定位条高亮，不再需要手动长滑。
+- **回归**：`npm run typecheck` 通过；`npm test` **66/66**；`npm run test:ui` **18/18**；`npm run test:agent:ui` **27/27**；`npm run build` 通过。
+
+## 1.8.0-alpha.5 — 卡顿与卡退恢复（2026-12-07）
+
+- **长对话不再整段挂 DOM**：AI 对话只渲染最近 12 个回合，顶部「加载更早」按 24 条扩窗；历史执行轨迹折叠时不挂载子节点。45 回合 / 495 条 activity 的主对话从约 **11,635 个 DOM 节点、497ms 长任务** 降到约 **2,042 个节点、12 个消息块**；展开一条历史轨迹后约 3,147 个节点。
+- **切走旧对话不再触发保存风暴**：流式事件先更新内存缓存，按对话合并 1200ms 再落盘；切走旧对话延迟 800ms，把深拷贝和写盘让到切换之后。`result` / `run_end` / `error` 终态改为立即落盘，刚结束的清单和答案不会因延迟写丢。
+- **侧栏和大图预览不再逐帧重排**：侧栏宽度过渡改为只过渡透明度/位移，宽度一帧落位；预览图片加 `loading="lazy"` / `decoding="async"`。侧栏切换长任务从约 **497ms 降到 97ms**，主对话 ↔ 普通对话往返约 **110–180ms**。
+- **渲染进程崩溃后自动恢复界面**：`render-process-gone` 不再只写日志，主进程会在 600ms 后自动 `reload` 渲染层，5 分钟内最多恢复 3 次；内核子进程和正在跑的任务不随白屏窗口一起被用户关掉。真实强制结束渲染进程后已验证自动回到主对话（12 个消息块）。
+- **工作区快照限预算**：启动/结束任务时的同步快照加 12MB 总预算，普通 `.md` 单文件上限 2MB，当前文档 5MB，避免工作区文件多时把主进程读穿。
+- **回归**：`npm run typecheck` 通过；`npm test` **66/66**；`npm run test:agent:ui` **27/27**；`npm run build` 通过。
+
+## 1.8.0-alpha.4 — 卡退稳定性修复（2026-12-06）
+
+- **旧实例假死不再静默闪退**：主进程每 4 秒写实例心跳；第二次启动若发现旧实例 15 秒无心跳，弹出「结束旧实例并重启」，不再拿到锁失败后直接退出。正常退出会清理心跳文件。
+- **全文搜索移出主线程阻塞路径**：历史/分类搜索改为异步 `stat/readFile`，每读完一个文件让出事件循环，并加 64MB 总读取预算；跨 OneDrive 或网络盘搜索不再把窗口消息泵一起卡死。
+- **崩溃日志补齐**：记录 `child-process-gone`、主进程未捕获异常与未处理 Promise；`crash.log` 超过 1MB 自动轮换，便于定位下一次卡退。
+- **回归**：`npm run typecheck` 通过；`npm test` **63/63**（新增历史正文异步搜索回归）；`npm run build` 通过。
+
+## 1.8.0-alpha.3 — 询问卡去重（2026-12-06）
+
+- **询问只保留需求卡**：`ask_user` 的工具调用不再作为普通工具卡渲染，`options` 原始 JSON 不再重复摊在询问卡上方；问题、上下文、选项和自由输入只由宿主询问卡呈现。
+- **失败仍可见**：`ask_user` 调用失败时改记一条警告轨迹，不把错误吞掉；工具总结补上「等待你决定」，委派轨迹里也不会露出内部工具名。
+- **回归**：`npm run typecheck` 通过；`npm run build` 通过；`npm test` 62/62；`tests/agent-ui-smoke.mjs` 27/27（询问场景新增“工具卡不得出现 `ask_user` / `"options"`”断言）。
+
+## 1.8.0-alpha.2 — 通用 CLI 主代理与 Pi 入口退役（2026-12-06）
+
+- **通用 `cli-main` 主代理**：`runner='cli'` 且 `mainAgentEligible!==false` 的专家现在可以从 `/agent` 选择器直接当主代理。宿主把身份、职责、验收、会话上下文、当前文档、工作区与工具边界写成 `task.md`，把 MCP 配置写成 `mcp.json`，再启动一次性 CLI 进程；stdout 流式回传，退出后统一发 `result` / `agent:exit`。
+- **CLI 参数与生命周期加固**：支持 `{task}` / `{workspace}` / `{session}` / `{mcpConfig}` / `{task_file}` 占位符；没有 `{task}` 时任务只走 stdin，避免 Windows 32K 命令行上限和只读 argv/stdin 的 CLI 收到两份任务；`.cmd/.bat` 只传任务书路径指针；POSIX 建独立进程组，Windows 用 `taskkill /t /f` 杀整棵进程树；stdout 上限 800 万字符，超出保留最后一段并标注。
+- **宿主 MCP 桥统一**：`/checklist`、`/question`、`/approval`、`/ui` 共用一次性随机 token 的 `127.0.0.1` 回环桥；CLI 与 Pi 共用同一份 MCP 服务器脚本，清单、轮内询问、记忆条目、工作区读写与 UI 动作都通过 `mdpad` MCP 暴露。清单状态在 MCP 进程内存，跨 run 重置。
+- **Pi 用户可见入口退役**：`AgentConfig` 不再有 `engine`；README 与设置页不再提供「运行内核：MdPad / Pi RPC」选择器；Pi 只作为 CLI 专家预设存在，其 RPC 适配器仅在 `isPiCommand()` 的单一 preset 分支内使用，不再是独立引擎选项。Pi 自定义绝对路径现在真正生效，不再被全局 `whichPi()` 覆盖。
+- **CLI 主代理 UI 修正**：`ChatTurn.expert` / `ChatRunSnapshot.expert` 记录当轮主代理；气泡作者按当轮专家显示，切换专家后旧回答不误标；顶部状态显示「外部 CLI」，模型条显示专家名并禁用内置模型切换；开工资讯与运行摘要识别 CLI，不再误显示「演示 / DeepSeek / 未配置模型」。
+- **CLI 写入审查**：CLI 主代理运行前后做工作区文本快照，退出结果发出前计算 `diff`，写过的文件进入既有修改审查与文件卡，不再因为“不是内核”而静默改文件。
+- **团队设置**：CLI 专家详情新增「可当主代理 / 仅子代理」开关；参数模板说明明确未写 `{task}` 时任务书走 stdin；Pi 预设说明改为可选主代理/子代理，不再暗示独立引擎。
+- **回归**：`npm run typecheck` 通过；`npm test` **62/62**（新增 Windows `.cmd` 指针链路与 CLI 退出前 diff 回调回归）；`npm run build` 通过；`tests/ui-1.8-cli-main.mjs` 真实 Electron UI 通过（专家选择器可见 Fake CLI；一轮任务 `ok=true / task_chars=801 / has_task_file=true / has_mcp_config=true`）；真实 Pi 主代理 `PI MAIN E2E OK`；真实 Pi MCP 清单+询问 `PI MCP E2E OK`（清单 `CHECKLIST`、询问 `host-q-...`、final_text `收到`）；自动沉淀真实模型 + 内核落库 `MEMORY DISTILL E2E OK`（`G-FLOW-001` / `G-PREF-001`，来源 `inbox/2026-12-06-e2e.md`）。
+
+## 1.8.0-alpha.1 — 专家身份/工具模型与 Pi 解耦（2026-12-06）
+
+- **专家是身份 + 工具策略，不是运行时**：`AgentTeamMember` 增加 `mainAgentEligible`、`baseTools`、`specialTools`；默认/自建专家跑 MdPad 内核，外部 CLI 专家只在子代理位置由内核调用。
+- **基础工具 + 特殊工具**：主代理工具改为 `allowedTools + specialTools` 并集；`allowedTools` 为空时仍表示全部基础工具。子代理专家按 `baseTools + specialTools` 注册，不再把成员 `tools` 当白名单裁成只会特殊工具。
+- **CLI 主代理止血**：`runner='cli'` 专家不再进入对话主代理选择器；`agentBridge` 拒绝把 CLI 专家当 kernel 主代理并返回明确错误。历史对话里选过 CLI 专家的会回退默认主代理。
+- **Pi 解耦**：删除代码模式自动注入 `pi-worker`、`piWorkerNote` 强制派发、每轮 PATH 探测和 `piAutoRoute` 配置；Pi 改为团队里手动创建的可选 CLI 专家，保留 `engine:'pi'` 旧主代理通道作为过渡。
+- **团队编辑语义**：工具区改为「特殊工具」，明确基础工具自动继承；CLI 专家标记为当前只当子代理。Pi 预设改名为「Pi 专家」。
+- **清单驱动执行**：内核新增 `Checklist` / `ChecklistStore` 与 `checklist_create/append/revise/update`；写入/执行前必须有 active 条目，终答还有未完成项会先提醒一次，仍未收口则发出 `checklist_incomplete`。清单随会话落盘，但新一轮不继承上一轮。
+- **记忆只读层**：新增 `MemoryEntry` / `MemoryCatalog`，条目写入 `entries/<id>.md`，从 entries 重建 `catalog.json` 与 `overview.md`；旧 `profile.md` 可解析为 legacy 虚拟条目，迁移时备份 `profile.legacy.md`。
+- **记忆目录与检索**：新增 `memory_overview`、`memory_search`、`memory_migrate`，扩展 `memory_read` 支持按 ID / 分类读取；`memory_remember` 支持 `category/title/source/importance` 写独立条目，不传分类仍兼容旧画像追加。
+- **读取意识**：每轮 `host_state` 注入 `<memory_map>`（分类数、条数、最近更新、工具名）；静态指令要求先查目录、再检索、最后读全文；自动召回先取条目 top 3，再拼旧 inbox 召回，trace 分别记录 `entries` 与 `inbox`。
+- **记忆 UI**：设置页「规则与记忆」新增记忆条目卡，支持全局/项目范围、分类筛选、条目详情、legacy 标记与迁移按钮。
+- **记忆写入与审计**：新增 `memory_update`、`memory_archive`、`memory_delete`、`memory_rebuild_profile` 与 `--memory-apply-batch`；条目支持编辑、归档/恢复、永久删除（`confirm=true` 必填）和从 active 条目重建画像，写盘前统一脱敏 `apiKey/token/password/secret/authorization`。
+- **画像派生**：`profile.md` 不再由模型整篇重写，而是从高重要度 active 条目确定性生成；删除唯一 active 条目后会清掉旧画像残留，同时保留 `## 手动补充`。
+- **自动沉淀改批次**：宿主 `memoryDistill.ts` 统一构造“条目批次”提示词、解析严格 JSON、调用内核 `apply_batch`；手动提炼和后台自动沉淀都改为 create/update/archive/supersede 操作，整批校验失败不产生部分写入，inbox 保留可重试。
+- **记忆编辑 UI**：条目卡支持编辑标题/正文/分类/重要度/标签、归档/恢复、删除确认、View Source（legacy 虚拟条目隐藏源码入口）、重建画像和「本轮注入预览」；注入预览展示画像、`memory_map` 与关键词召回。
+- **轮内询问**：新增 `ask_user` 工具、`QuestionBroker` 与 `answer_question` 控制命令；AI 对话面板出现询问卡，用户选择或输入后同一轮继续，不另起用户消息。停止本轮会立刻释放等待中的询问，不卡满 300 秒。
+- **UI**：执行清单可折叠面板、询问卡与选项/自由输入；浅色与暗色都使用自适应背景，不弹系统对话框。
+- **PDF 预览**：`pdf` 纳入 Office 打开路径，标签栏直接进入 PDF.js 版式预览，不再把 `%PDF` 二进制塞进 CodeMirror；顶部按钮改为「打开」，调用系统默认 PDF 应用。宿主对 PDF 直接读原文件字节，并校验 `%PDF` 文件头。
+- **二进制读取护栏**：文本编辑器读到未知二进制、NUL 字节占比异常或超过 64 MB 时直接拒绝，避免把渲染进程拖死；UTF-16 文本跳过 NUL 判断。
+- **安全退出**：关闭窗口时持久化最多等待 2 秒，失败或 IPC 卡住也强制关闭；主进程 `before-quit` 终止所有内核子进程并清理 WPS/Office 预览宿主，渲染进程崩溃写入 `crash.log`。
+- **回归**：`npm run typecheck` 通过；`npm test` 57/57；内核 `pytest tests` 448 passed；`npm run build` 通过；`tests/ui-1.8-memory-catalog.mjs` 覆盖 legacy 迁移、编辑、View Source、归档/恢复、注入预览和删除（浅色截图已生成）；`tests/ui-1.8-pdf.mjs` 用 5.3 MB / 8 页真实 PDF 验证版式预览与关闭退出。全量 UI 套件受既有截图/浮窗用例超时影响，重跑结果不稳定，未作为 P1 全绿证据。
+
+## 1.7.41 — 思考折叠收口、标准 diff 与压缩摘要可回看（2026-12-06）
+
+- **完成态不再显示“正在思考…”**：`result` / `run_end` / `error` / `run_cancelled` / 内核退出都会把仍在 running 的思考项收口为 `ok` / `error` / `stopped`；只有本轮仍运行且是当前最后一条思考时才显示“正在思考…”并自动展开。
+- **执行轨迹不再残留展开**：轨迹 `<details>` 的 key 加入回合状态，运行中自动展开、完成后按“默认展开执行轨迹”设置重新折叠；历史里 `running` 残留不会再让内层思考全部展开。
+- **标准 diff**：修改审查的“前后对比”改为标准 unified diff 口径，每个 hunk 带 `@@ -a,b +c,d @@`、3 行上下文和双行号；新增「并排 / 统一」切换与「复制 unified」，并排视图按行配对，不再整块红删/绿增。
+- **压缩摘要可回看**：内核 `compaction` 事件附带摘要正文，AI 执行轨迹里的“上下文已压缩”可展开查看目标 / 进展 / 决策 / 未决 / 涉及文件，不再只有 token 数字。
+- **回归**：`npm run typecheck` 通过；`npm test` 54/54；内核 `pytest tests/test_compaction.py` 9/9。
+
+## 1.7.40 — HTML 预览默认执行脚本（2026-12-06）
+
+- **默认执行脚本**：HTML 预览的 `执行脚本` 从默认关闭改为默认开启。由 JS 生成主体的页面（如 Canvas 游戏）打开预览即可显示，不再要求用户先找到并勾选开关。
+- **仍可退回静态页**：取消勾选「执行脚本」后，iframe 切回 `allow-same-origin` 只渲染静态 HTML；再次勾选恢复沙箱脚本执行。
+- **切换反馈保持一致**：取消/开启脚本都会走单次 iframe 重建，显示“正在加载页面…”/“正在运行页面脚本…”，并保留 load 后的 resize 补偿。
+- **文案与宿主知识同步**：功能说明、预览工具栏提示与 `host_runtime` 都改为“默认执行脚本，可手动关闭”，避免再让用户误以为必须勾选才显示。
+- **回归**：新增 `tests/ui-1.7.40-html-scripts-default.mjs`，验证默认即绘制、取消后静态页、再开启恢复绘制、两次切换各只重建一个 iframe；1.7.39 的旧默认关闭探针移除。
+
+## 1.7.39 — HTML 脚本预览重载与黑屏修复（2026-12-06）
+
+- **脚本开关单次重载**：`执行脚本` 不再先改 sandbox 再改 iframe key 触发两次重载；sandbox 与 key 在同一次刷新中切换，避免勾选后短暂黑屏或停在旧静态页。
+- **加载反馈**：HTML 预览重建时显示“正在加载页面…”/“正在运行页面脚本…”，加载完成后自动消失；4 秒兜底，避免提示永久遮挡。
+- **Canvas 尺寸兜底**：iframe 的 load 后补发 0/120/480ms 三次 resize，修复游戏/Canvas 页面在布局完成前拿到 0 宽高、画布锁死的问题。
+- **打包态 CSP**：根因之一是打包后 `script-src 'self'` 拦截了 `srcdoc` 里的内联脚本。改为每次启动生成 nonce，CSP 仅放行该 nonce，HTML 预览在把页面交给 iframe 前给所有 `<script>` 补 nonce；主窗口仍不放开 `'unsafe-inline'`，Markdown 预览的内联事件仍受 CSP 限制。
+- **AI 宿主知识**：`host_runtime` 明确 HTML 预览的「执行脚本」开关与 sandbox 行为；页面因脚本未执行而空白时，先提示勾选开关，不再误说“预览层不支持脚本”或直接改用系统浏览器。
+- **功能说明同步**：功能说明改为“Markdown + HTML 预览”，边界说明写明 HTML 沙箱预览默认不执行脚本、需手动勾选「执行脚本」。
+- **回归**：`npm run typecheck`、`npm run build`、`npm test` 53/53、`npm run test:ui` 18/18、`npm run test:agent:ui` 26/26 通过；1.7.37/1.7.38/1.7.39 专项探针通过；安装版真实“卡牌世界-2.5D.html”在勾选脚本后 canvas 1691×1044、手牌 4 张、非黑采样 17655，确认打包态 CSP 不再拦截内联脚本。
+
+## 1.7.38 — 修改前后对比与选项卡可见性（2026-12-05）
+
+- **修改审查前后对比**：审查栏新增“前后对比”，按 hunk 并排显示修改前（红色删除行）与修改后（绿色新增行），带原/新行号、逐处定位与 Esc 关闭；编辑器内联红删绿增标记保留。
+- **选项卡可见性完整口径**：`ui_list_tabs` 现在返回每个标签的 `visibility=full/partial/hidden`、`fullyVisibleCount`、`partiallyVisibleCount`、`hiddenCount` 以及 `scrollLeft/scrollWidth/clientWidth/canScrollLeft/canScrollRight`；`visibleCount` 明确为“完全+部分可见”，不能当总数。
+- **选项卡滚动能力**：新增 `ui_scroll_tabs`，支持按 `tab_id`/`index` 定位、按 `direction` 左右滚动、滚动到 `start/end`；滚动后重新调用 `ui_list_tabs` 即可拿到新的可见集合。内核工具描述同步纠正 `ui_list_tabs` 的 `include_other` 默认值。
+- **记忆沉淀过滤**：自动沉淀只读取上次沉淀后新增的溯源记录，并在提炼提示词中明确丢弃一次性提问、闲聊、报错和重复内容，减少无用信息进入画像。
+- **回归**：`npm run typecheck` 通过；`npm test` 52/52；`npm run build` 通过；`npm run test:ui` 18/18；`MDPAD_KERNEL_ROOT=... npm run test:agent:ui` 26/26；1.7.38 专项探针通过（3 个 hunk 同时显示前/后对照，12 个长标签 `full/partial/hidden` 计数与滚动后可见集合均变化）；1.7.37 回归探针继续通过；内核 `pytest` 425 项通过。
+
+## 1.7.37 — HTML 预览护栏、上下文恢复与选项卡总数口径（2026-12-05）
+
+- **HTML 预览刷新**：预览工具栏和右键菜单新增“刷新”，通过重建 iframe 真正重载页面，脚本开关保持不变。
+- **点击白屏护栏**：拦截 iframe 内的相对链接、`file:` 链接与表单提交，外链只交给系统浏览器；若 iframe 仍发生整页导航，自动恢复原页面并提示，不再白屏。
+- **重启恢复对话**：新增跨项目“最后一次打开的对话”记忆；重启或重装清掉项目记忆后，优先回到原对话，而不是项目第一条或空对话。
+- **上下文不再伪 0%**：没有 usage 时显示“—”，旧对话用 `contextBreakdown` 合计兜底；有 usage 时仍按最近一次请求的真实 prompt tokens 计算。
+- **选项卡总数口径**：`ui_list_tabs` 默认返回应用内全部打开项，`count/openCount` 是总数；`visibleCount` 只表示横向滚动可见数；`inScopeCount`/`returnedCount` 分别表示当前项目范围与本次返回数量，并改掉“以 visibleCount 为准”的错误提示。
+- **文件卡规则**：只附本轮由工具实际写入/生成的文件；仅读取、打开、提及或作为当前选项卡引用的文件不再附卡；生成到工作区外的文件做存在性检查；卡片区标注“本轮写入 / 生成”。
+- **回归**：`npm run typecheck` 通过；`npm test` 51/51；`npm run build` 通过；1.7.37 专项 UI 探针通过（重启上下文 78%→78%、HTML 刷新/点击护栏、11 个选项卡 `count=11`/`visibleCount=10`）。
 
 ## 1.7.36 — 上下文短进度条与超预算标记（2026-12-05）
 
@@ -102,6 +222,7 @@
 - **上下文与工具预算**：默认上下文预算 32k → 64k，旧配置自动迁移；裁剪默认保留最近 3 个回合；`fs_read` / `fs_search` / `doc_read` / `web_fetch` / `shell_run` 等重结果工具增加 `max_result_tokens`，避免一次读取吃掉整个窗口。
 - **写入安全**：`fs_edit` 支持一次多段 `edits`，并拒绝 `.docx/.xlsx/.pptx` 等二进制/Office 文件；`fs_write` 同样拒绝 Office 扩展名；Office 生成工具覆盖已有文件必须同时具备 `overwrite=true` 与用户明确覆盖授权（`--allow-overwrite`）。
 - **标签页与路径**：`ui_list_tabs` 默认只返回当前项目的标签，附带 `count/total/hidden/visible`；标签栏显示总数；`ui_open_file` 等相对路径先在 kernel 侧按同一工作区边界解析成绝对路径，避免 UI 与 `fs_*` 指向不同文件。
+- **Pi 工具桥（Step 1 部分）**：Pi MCP 新增 doc_read / doc_create / xlsx_create / pptx_create / memory_* / ui_*；写入与 Office 生成走 MdPad 审批桥；UI 走宿主桥；Python tool bridge 复用内核工具；Pi 原生 write/edit 已关闭，bash 仅 L6 保留。
 - **界面权限与任务模式解耦**：`allowUi` 现在是独立授权，不再被 doc/office/code/research 模式的白名单裁掉；L6 且允许操控界面时，任何模式都能调用 `ui_*`，不会再出现“权限开着但 ui_list_tabs 工具未启用”。
 - **Pi worker 预设**：外部 CLI 团队成员新增 `Pi worker`（`pi --print {task}`），作为自包含代码工人使用；它仍是 CLI 子进程，不是第二大脑。代码模式检测到本机 `pi` 时会自动准备 `pi-worker`，由主 Agent 决定是否 `delegate_task`。
 - **Pi RPC 内核（实验）**：AI 工作台 → 运行与权限顶部新增「运行内核」卡片，可选 MdPad / Pi RPC。Pi 模式下用 `pi --mode rpc` 跑对话，模型由 MdPad 当前 profile 生成到临时 `models.json`，当前 profile 的技能目录通过 `--skill` 注入，读写/命令按 MdPad 权限档收窄 Pi 工具；UI 复用现有思考/工具/回答事件。MdPad 的文档/Office/UI 工具与审批桥尚未接入。
