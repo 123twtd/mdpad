@@ -79,6 +79,34 @@
           "parallax": 1,
           "animate": "float",
           "speed": 0.8
+        },
+        {
+          "id": "status-scales",
+          "plane": "frame",
+          "target": "status-bar",
+          "asset": "assets/scales.svg",
+          "repeat": "repeat-x",
+          "size": "56px 56px",
+          "position": "left bottom",
+          "opacity": 0.11,
+          "blend": "normal",
+          "parallax": 0,
+          "animate": "none",
+          "speed": 1
+        },
+        {
+          "id": "empty-scales",
+          "plane": "frame",
+          "target": "empty-state",
+          "asset": "assets/scales.svg",
+          "repeat": "repeat",
+          "size": "72px 72px",
+          "position": "center",
+          "opacity": 0.08,
+          "blend": "normal",
+          "parallax": 0,
+          "animate": "none",
+          "speed": 1
         }
       ],
       "frameVeil": 0.72,
@@ -159,7 +187,9 @@
         "maxReadingTranslucency": 0.279,
         "frameCaps": {
           "sidebar-scales": 0.205,
-          "title-scales": 0.205
+          "title-scales": 0.205,
+          "status-scales": 0.205,
+          "empty-scales": 0.205
         }
       }
     },
@@ -235,6 +265,34 @@
           "parallax": 1,
           "animate": "float",
           "speed": 0.8
+        },
+        {
+          "id": "status-scales",
+          "plane": "frame",
+          "target": "status-bar",
+          "asset": "assets/scales.svg",
+          "repeat": "repeat-x",
+          "size": "56px 56px",
+          "position": "left bottom",
+          "opacity": 0.11,
+          "blend": "normal",
+          "parallax": 0,
+          "animate": "none",
+          "speed": 1
+        },
+        {
+          "id": "empty-scales",
+          "plane": "frame",
+          "target": "empty-state",
+          "asset": "assets/scales.svg",
+          "repeat": "repeat",
+          "size": "72px 72px",
+          "position": "center",
+          "opacity": 0.08,
+          "blend": "normal",
+          "parallax": 0,
+          "animate": "none",
+          "speed": 1
         }
       ],
       "frameVeil": 0.72,
@@ -315,7 +373,9 @@
         "maxReadingTranslucency": 0.5,
         "frameCaps": {
           "sidebar-scales": 0.118,
-          "title-scales": 0.118
+          "title-scales": 0.118,
+          "status-scales": 0.118,
+          "empty-scales": 0.118
         }
       }
     }

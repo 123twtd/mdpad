@@ -79,6 +79,34 @@
           "parallax": 1,
           "animate": "float",
           "speed": 0.8
+        },
+        {
+          "id": "status-waves",
+          "plane": "frame",
+          "target": "status-bar",
+          "asset": "assets/waves.svg",
+          "repeat": "repeat-x",
+          "size": "120px 60px",
+          "position": "left bottom",
+          "opacity": 0.09,
+          "blend": "normal",
+          "parallax": 0,
+          "animate": "none",
+          "speed": 1
+        },
+        {
+          "id": "empty-waves",
+          "plane": "frame",
+          "target": "empty-state",
+          "asset": "assets/waves.svg",
+          "repeat": "repeat",
+          "size": "120px 60px",
+          "position": "center",
+          "opacity": 0.08,
+          "blend": "normal",
+          "parallax": 0,
+          "animate": "none",
+          "speed": 1
         }
       ],
       "frameVeil": 0.74,
@@ -159,7 +187,9 @@
         "maxReadingTranslucency": 0.314,
         "frameCaps": {
           "sidebar-waves": 0.098,
-          "title-waves": 0.098
+          "title-waves": 0.098,
+          "status-waves": 0.098,
+          "empty-waves": 0.098
         }
       }
     },
@@ -235,6 +265,34 @@
           "parallax": 1,
           "animate": "float",
           "speed": 0.8
+        },
+        {
+          "id": "status-waves",
+          "plane": "frame",
+          "target": "status-bar",
+          "asset": "assets/waves.svg",
+          "repeat": "repeat-x",
+          "size": "120px 60px",
+          "position": "left bottom",
+          "opacity": 0.09,
+          "blend": "normal",
+          "parallax": 0,
+          "animate": "none",
+          "speed": 1
+        },
+        {
+          "id": "empty-waves",
+          "plane": "frame",
+          "target": "empty-state",
+          "asset": "assets/waves.svg",
+          "repeat": "repeat",
+          "size": "120px 60px",
+          "position": "center",
+          "opacity": 0.08,
+          "blend": "normal",
+          "parallax": 0,
+          "animate": "none",
+          "speed": 1
         }
       ],
       "frameVeil": 0.74,
@@ -315,7 +373,9 @@
         "maxReadingTranslucency": 0.267,
         "frameCaps": {
           "sidebar-waves": 0.115,
-          "title-waves": 0.115
+          "title-waves": 0.115,
+          "status-waves": 0.115,
+          "empty-waves": 0.115
         }
       }
     }

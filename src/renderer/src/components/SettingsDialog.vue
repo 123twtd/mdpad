@@ -597,6 +597,7 @@ async function purgeMissing(): Promise<void> {
                 >
                   <span class="skin-thumb">
                     <img v-if="skinThumb(skin)" :src="skinThumb(skin)!" alt="" draggable="false" />
+                    <span class="tt-fx" :data-fx="variantOf(skin)?.fx ?? 'none'"></span>
                     <span class="tt-top"></span>
                     <span class="tt-side"></span>
                     <span class="tt-body">
@@ -1772,7 +1773,8 @@ async function purgeMissing(): Promise<void> {
 .tt-side {
   inset: 11px auto 0 0;
   width: 28%;
-  background: var(--tt-panel);
+  /* 略微透一点：让壁纸与材质纹样能从侧栏透出来，卡片之间才看得出差别 */
+  background: color-mix(in srgb, var(--tt-panel) 84%, transparent);
   border-right: 1px solid color-mix(in srgb, var(--tt-text) 12%, transparent);
 }
 
@@ -2285,6 +2287,85 @@ async function purgeMissing(): Promise<void> {
 .skin-thumb .tt-side,
 .skin-thumb .tt-body {
   z-index: 1;
+}
+
+/* 材质示意：把该皮肤 fx 的代表纹样画进卡片，18 张卡才看得出差别 */
+.skin-thumb .tt-fx {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+}
+
+.skin-thumb .tt-fx[data-fx='soft'] {
+  background:
+    radial-gradient(ellipse at 16% 10%, color-mix(in srgb, var(--tt-accent) 28%, transparent), transparent 60%),
+    radial-gradient(ellipse at 88% 92%, color-mix(in srgb, var(--tt-accent) 20%, transparent), transparent 55%);
+}
+
+.skin-thumb .tt-fx[data-fx='rule'] {
+  background:
+    linear-gradient(90deg, color-mix(in srgb, var(--tt-accent) 75%, transparent) 0 2px, transparent 2px),
+    repeating-linear-gradient(180deg, color-mix(in srgb, var(--tt-text) 13%, transparent) 0 1px, transparent 1px 8px);
+}
+
+.skin-thumb .tt-fx[data-fx='news'] {
+  background:
+    linear-gradient(180deg, transparent calc(100% - 2px), color-mix(in srgb, var(--tt-text) 42%, transparent) calc(100% - 2px)),
+    repeating-linear-gradient(180deg, color-mix(in srgb, var(--tt-text) 13%, transparent) 0 1px, transparent 1px 7px);
+}
+
+.skin-thumb .tt-fx[data-fx='grid'] {
+  background:
+    linear-gradient(color-mix(in srgb, var(--tt-accent) 24%, transparent) 1px, transparent 1px),
+    linear-gradient(90deg, color-mix(in srgb, var(--tt-accent) 24%, transparent) 1px, transparent 1px);
+  background-size: 8px 8px;
+}
+
+.skin-thumb .tt-fx[data-fx='clouds'] {
+  background:
+    radial-gradient(ellipse 50% 34% at 24% 26%, color-mix(in srgb, var(--tt-text) 17%, transparent), transparent 70%),
+    radial-gradient(ellipse 56% 36% at 74% 66%, color-mix(in srgb, var(--tt-accent) 20%, transparent), transparent 72%);
+}
+
+.skin-thumb .tt-fx[data-fx='hud'] {
+  background:
+    linear-gradient(color-mix(in srgb, var(--tt-accent) 24%, transparent) 1px, transparent 1px),
+    linear-gradient(90deg, color-mix(in srgb, var(--tt-accent) 24%, transparent) 1px, transparent 1px),
+    repeating-linear-gradient(0deg, color-mix(in srgb, var(--tt-accent) 13%, transparent) 0 1px, transparent 1px 3px);
+  background-size: 14px 14px, 14px 14px, 100% 3px;
+}
+
+.skin-thumb .tt-fx[data-fx='book'] {
+  background:
+    linear-gradient(180deg, transparent calc(100% - 3px), color-mix(in srgb, var(--tt-accent) 55%, transparent) calc(100% - 3px)),
+    linear-gradient(180deg, transparent calc(100% - 1px), color-mix(in srgb, var(--tt-accent) 85%, transparent) calc(100% - 1px));
+}
+
+.skin-thumb .tt-fx[data-fx='glow'] {
+  background:
+    radial-gradient(ellipse at 14% 22%, color-mix(in srgb, var(--tt-accent) 36%, transparent), transparent 58%),
+    radial-gradient(ellipse at 86% 80%, color-mix(in srgb, var(--tt-accent) 28%, transparent), transparent 58%);
+}
+
+.skin-thumb .tt-fx[data-fx='cut'] {
+  background:
+    linear-gradient(135deg, color-mix(in srgb, var(--tt-accent) 28%, transparent) 0 18%, transparent 18%),
+    linear-gradient(315deg, color-mix(in srgb, var(--tt-accent) 22%, transparent) 0 14%, transparent 14%);
+}
+
+.skin-thumb .tt-fx[data-fx='scan'] {
+  background: repeating-linear-gradient(0deg, color-mix(in srgb, var(--tt-accent) 22%, transparent) 0 1px, transparent 1px 3px);
+}
+
+.skin-thumb .tt-fx[data-fx='orbit'] {
+  background:
+    radial-gradient(circle at 62% 58%, transparent 0 24%, color-mix(in srgb, var(--tt-accent) 34%, transparent) 24% 25%, transparent 25%),
+    radial-gradient(circle at 62% 58%, transparent 0 38%, color-mix(in srgb, var(--tt-accent) 22%, transparent) 38% 39%, transparent 39%);
+}
+
+.skin-thumb .tt-fx[data-fx='paper'] {
+  background: repeating-linear-gradient(180deg, color-mix(in srgb, var(--tt-text) 13%, transparent) 0 1px, transparent 1px 5px);
 }
 
 .skin-card-tools {

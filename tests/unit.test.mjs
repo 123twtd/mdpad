@@ -2078,6 +2078,38 @@ test('皮肤：随包图案皮肤的纹样保持可见，透底行程由契约�
   }
 })
 
+test('皮肤材质：每个 fx 覆盖四个非阅读表面，且至少一个表面带动效', () => {
+  const css = fs.readFileSync(path.join(process.cwd(), 'src/renderer/src/assets/theme-atmosphere.css'), 'utf-8')
+  const surfaces = ['.title-bar::after', '.sidebar::after', '.status-bar::after', '.empty-state::before']
+
+  for (const fx of FX) {
+    if (fx === 'none') continue
+    const blocks = [...css.matchAll(new RegExp(`html\\[data-skin-fx='${fx}'\\][^{}]*\\{[^}]*\\}`, 'g'))].map((m) => m[0])
+    for (const surface of surfaces) {
+      assert.ok(
+        blocks.some((block) => block.includes(surface)),
+        `${fx} 缺少 ${surface} 的材质：四个非阅读表面必须全部覆盖`
+      )
+    }
+    assert.ok(
+      blocks.some((block) => /animation:/.test(block)),
+      `${fx} 没有任何表面带动效：打开文档后必须还看得到动效`
+    )
+  }
+
+  // 阅读区铁律不能被材质层破坏
+  assert.ok(
+    /\.editor-area[\s\S]{0,200}?background-image:\s*none\s*!important/.test(css),
+    '阅读区必须保持纯色，材质层不得铺进编辑/预览区'
+  )
+
+  // 材质层必须服从「皮肤动效策略」，不能只管图层不管材质
+  const offBlock = css.match(/^html\.md-skin-motion-off[^{]*\{[^}]*\}/m)
+  assert.ok(offBlock && /animation:\s*none\s*!important/.test(offBlock[0]), '动效策略为 off 时材质必须全停')
+  const alwaysBlock = css.match(/^html\.md-skin-motion-always[^{]*\{[^}]*\}/m)
+  assert.ok(alwaysBlock && /animation-play-state:\s*running/.test(alwaysBlock[0]), '动效策略为 always 时材质应常开')
+})
+
 test('皮肤：令牌按 data-skin-id 注入，双变体各写各的、单变体两种模式同套', () => {
   const { prebuilt } = loadBundledSkin('ink-wash')
   const dual = skinCss('ink-wash', prebuilt.variants)
