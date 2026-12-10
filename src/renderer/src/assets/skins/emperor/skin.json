@@ -2,9 +2,9 @@
   "format": "mdpad-skin/1",
   "id": "emperor",
   "name": "帝王金",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "author": "MdPad",
-  "description": "墨黑底 · 暗金龙纹 · 祥云角花",
+  "description": "墨黑底 · 团金龙纹 · 龙鳞祥云",
   "frameVeil": 0.72,
   "layers": [
     {
@@ -26,39 +26,37 @@
       "asset": "assets/scales.svg",
       "repeat": "repeat",
       "size": "72px 72px",
+      "opacity": 0.07
+    },
+    {
+      "id": "sidebar-dragon",
+      "plane": "frame",
+      "target": "sidebar",
+      "asset": "assets/dragon-medallion.webp",
+      "repeat": "no-repeat",
+      "size": "330px 330px",
+      "position": "center 62%",
       "opacity": 0.1
     },
     {
-      "id": "title-scales",
+      "id": "title-dragon",
       "plane": "frame",
       "target": "title-bar",
-      "asset": "assets/scales.svg",
+      "asset": "assets/dragon-band.webp",
       "repeat": "repeat-x",
-      "size": "56px 56px",
-      "position": "left bottom",
+      "size": "300px 75px",
+      "position": "left center",
       "opacity": 0.1
     },
     {
-      "id": "corner-cloud",
-      "plane": "foreground",
-      "asset": "assets/cloud.svg",
-      "size": "460px 460px",
-      "position": "right bottom",
-      "repeat": "no-repeat",
-      "opacity": 0.35,
-      "parallax": 1,
-      "animate": "float",
-      "speed": 0.8
-    },
-    {
-      "id": "status-scales",
+      "id": "status-dragon",
       "plane": "frame",
       "target": "status-bar",
-      "asset": "assets/scales.svg",
+      "asset": "assets/dragon-band.webp",
       "repeat": "repeat-x",
-      "size": "56px 56px",
-      "position": "left bottom",
-      "opacity": 0.11
+      "size": "240px 60px",
+      "position": "left center",
+      "opacity": 0.1
     },
     {
       "id": "empty-scales",
@@ -68,6 +66,30 @@
       "repeat": "repeat",
       "size": "72px 72px",
       "opacity": 0.08
+    },
+    {
+      "id": "corner-cloud",
+      "plane": "foreground",
+      "asset": "assets/cloud.svg",
+      "size": "420px 420px",
+      "position": "left bottom",
+      "repeat": "no-repeat",
+      "opacity": 0.3,
+      "parallax": 1,
+      "animate": "float",
+      "speed": 0.8
+    },
+    {
+      "id": "corner-dragon",
+      "plane": "foreground",
+      "asset": "assets/dragon-medallion.webp",
+      "size": "520px 520px",
+      "position": "right -40px bottom -8px",
+      "repeat": "no-repeat",
+      "opacity": 0.2,
+      "parallax": 0.7,
+      "animate": "float",
+      "speed": 0.5
     }
   ],
   "variants": {
@@ -118,39 +140,37 @@
           "asset": "assets/scales.svg",
           "repeat": "repeat",
           "size": "72px 72px",
-          "opacity": 0.1
+          "opacity": 0.07
         },
         {
-          "id": "title-scales",
+          "id": "sidebar-dragon",
+          "plane": "frame",
+          "target": "sidebar",
+          "asset": "assets/dragon-medallion.webp",
+          "repeat": "no-repeat",
+          "size": "330px 330px",
+          "position": "center 62%",
+          "opacity": 0.09
+        },
+        {
+          "id": "title-dragon",
           "plane": "frame",
           "target": "title-bar",
-          "asset": "assets/scales.svg",
+          "asset": "assets/dragon-band.webp",
           "repeat": "repeat-x",
-          "size": "56px 56px",
-          "position": "left bottom",
-          "opacity": 0.1
+          "size": "300px 75px",
+          "position": "left center",
+          "opacity": 0.16
         },
         {
-          "id": "corner-cloud",
-          "plane": "foreground",
-          "asset": "assets/cloud.svg",
-          "size": "460px 460px",
-          "position": "right bottom",
-          "repeat": "no-repeat",
-          "opacity": 0.35,
-          "parallax": 1,
-          "animate": "float",
-          "speed": 0.8
-        },
-        {
-          "id": "status-scales",
+          "id": "status-dragon",
           "plane": "frame",
           "target": "status-bar",
-          "asset": "assets/scales.svg",
+          "asset": "assets/dragon-band.webp",
           "repeat": "repeat-x",
-          "size": "56px 56px",
-          "position": "left bottom",
-          "opacity": 0.11
+          "size": "240px 60px",
+          "position": "left center",
+          "opacity": 0.14
         },
         {
           "id": "empty-scales",
@@ -159,7 +179,31 @@
           "asset": "assets/scales.svg",
           "repeat": "repeat",
           "size": "72px 72px",
-          "opacity": 0.08
+          "opacity": 0.07
+        },
+        {
+          "id": "corner-cloud",
+          "plane": "foreground",
+          "asset": "assets/cloud.svg",
+          "size": "420px 420px",
+          "position": "left bottom",
+          "repeat": "no-repeat",
+          "opacity": 0.28,
+          "parallax": 1,
+          "animate": "float",
+          "speed": 0.8
+        },
+        {
+          "id": "corner-dragon",
+          "plane": "foreground",
+          "asset": "assets/dragon-medallion.webp",
+          "size": "520px 520px",
+          "position": "right -40px bottom -8px",
+          "repeat": "no-repeat",
+          "opacity": 0.15,
+          "parallax": 0.7,
+          "animate": "float",
+          "speed": 0.5
         }
       ]
     }
