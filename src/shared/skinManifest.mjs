@@ -2,7 +2,7 @@
  * 皮肤包（skin package）共享模块：格式定义、校验、令牌求解。
  *
  * 同一份逻辑被四处复用：
- *  - scripts/generate-skins.mjs：生成随包 16 套纯色皮肤包与默认 themes.css；
+ *  - scripts/generate-skins.mjs：生成随包 15 套纯色皮肤包与默认 themes.css；
  *  - src/main/skinStore.ts：导入 zip 时校验皮肤包；
  *  - src/renderer/src/lib/bundledSkins.ts：校验随包皮肤（含明暗双变体）；
  *  - 渲染层：皮肤令牌 CSS 注入。
@@ -19,13 +19,15 @@
 
 export const SKIN_FORMAT = 'mdpad-skin/1'
 
-/** 内置皮肤 id（自定义皮肤不得占用） */
+/** 内置皮肤 id（自定义皮肤不得占用）
+ *  「极简留白」与「极简黑白」已合并成一套「极简」（浅色纯白 / 深色纯黑），旧的 void id 不再随包：
+ *  存了 void 的旧设置在 normalizeSettings 里会被判为未知皮肤，自动回落到默认的 minimal-void。 */
 export const BUILTIN_SKIN_IDS = [
   'minimal-void', 'cream-soft', 'editorial', 'newsprint', 'blueprint', 'ink-wash',
-  'void', 'starship', 'gothic', 'synth', 'cyber', 'terminal', 'mist', 'graphite', 'midnight', 'warm'
+  'starship', 'gothic', 'synth', 'cyber', 'terminal', 'mist', 'graphite', 'midnight', 'warm'
 ]
 
-/** 随包分发的图案皮肤 id：与内置 16 套一样，不允许被自定义皮肤包占用 */
+/** 随包分发的图案皮肤 id：与内置纯色皮肤一样，不允许被自定义皮肤包占用 */
 export const BUNDLED_PATTERN_SKIN_IDS = ['emperor', 'jiangnan']
 
 /** 全部随包皮肤 id（画廊里的「随包」一档） */
@@ -34,8 +36,9 @@ export const BUNDLED_SKIN_IDS = [...BUILTIN_SKIN_IDS, ...BUNDLED_PATTERN_SKIN_ID
 /** 所有不可被自定义皮肤占用的 id */
 export const RESERVED_SKIN_IDS = BUNDLED_SKIN_IDS
 
+/** 默认皮肤：浅色纯白、深色纯黑两个变体都在同一套「极简」里 */
 export const DEFAULT_LIGHT_SKIN = 'minimal-void'
-export const DEFAULT_DARK_SKIN = 'void'
+export const DEFAULT_DARK_SKIN = 'minimal-void'
 
 /** 材质纹路：只按名字取值，具体画法在 theme-atmosphere.css 里按 html[data-skin-fx] 决定 */
 export const FX = [

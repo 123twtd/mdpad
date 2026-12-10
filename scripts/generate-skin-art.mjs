@@ -1,5 +1,5 @@
 /**
- * 16 套随包皮肤的壁纸素材生成器。
+ * 15 套随包皮肤的壁纸素材生成器。
  * 运行：node scripts/generate-skin-art.mjs
  * 产物：src/renderer/src/assets/skins/<id>/assets/wallpaper.webp（2048×1152）
  *
@@ -145,7 +145,7 @@ function backdrop({ from, to, glows = [], angle = ['0', '0', '1', '1'] }) {
   return [defs.join(''), body.join('')]
 }
 
-/* ---------------- 16 套壁纸构图 ---------------- */
+/* ---------------- 15 套壁纸构图 ---------------- */
 
 const ART = {
   /* 极简留白：几乎全白，右下角一团暖灰与点阵 */
@@ -299,28 +299,6 @@ const ART = {
         pathEl(ridgePath({ base: 730, amp: 120, rand, step: 55 }), { fill: 'url(#ink)', opacity: 0.15, extra: 'filter="url(#b4)"' }),
         rect(1390, 720, 58, 58, '#a8321f', 0.3),
         rect(1402, 732, 34, 34, 'none', 0.45, 'stroke="#f6f1e4" stroke-width="2.4"')
-      ].join('')
-    }
-  },
-
-  /* 极简黑白：与极简留白同构，纯黑底上换成冷灰 */
-  void: () => {
-    const rand = mulberry32(41)
-    const [defs, base] = backdrop({
-      from: '#070709',
-      to: '#111317',
-      glows: [
-        [1300, 780, 520, '#1d2026', 0.9],
-        [260, 160, 380, '#14161a', 0.7]
-      ]
-    })
-    return {
-      defs: [defs, fadeMask('m', 1340, 800, 820)].join(''),
-      body: [
-        base,
-        `<g mask="url(#m)">${dotField({ step: 26, r: 1.4, fill: '#ffffff', opacity: 0.16, rand })}</g>`,
-        line(0, 660, W, 430, '#ffffff', 0.1, 1.4),
-        line(0, 730, W, 500, '#ffffff', 0.06, 1.2)
       ].join('')
     }
   },

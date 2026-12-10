@@ -33,6 +33,15 @@ html.md-skin-wallpaper .app-container {
   isolation: isolate;
 }
 
+/* ---------- 窗口基底 ----------
+   有壁纸时 .app-container / html / body 都不铺底色，壁纸宿主（z-index:-1）直接叠在窗口画布上。
+   Electron 的 BrowserWindow.backgroundColor 只在创建窗口时按当时的明暗算一次，运行时切换明暗 / 皮肤不会更新它：
+   于是「深色启动 → 切浅色」之后基底仍是黑的，深色壁纸按 0.22 叠在黑底上依旧发黑，
+   观感就是「素材丢了 / 侧栏状态栏发黑」。这里让 html 始终铺当前皮肤的不透明 chrome 色，基底永远跟着皮肤走。 */
+html {
+  background: var(--md-skin-chrome, var(--md-chrome-bg, #ffffff));
+}
+
 /* 有壁纸时：容器自身不再铺底色，框架表面改成半透明叠在底图上。
    注意特异度：令牌由 skinRegistry 注入的 <style id="md-skin-tokens"> 提供，选择器是
    html.dark[data-skin-id] / html:not(.dark)[data-skin-id]（0,2,1），而且运行时注入在打包样式之后。
@@ -40,7 +49,9 @@ html.md-skin-wallpaper .app-container {
 html.md-skin-wallpaper.md-skin-layers[data-skin-id] {
   --md-chrome-bg: color-mix(in srgb, var(--md-skin-chrome) var(--md-skin-frame-veil, 82%), transparent);
   --md-sidebar-bg: color-mix(in srgb, var(--md-skin-sidebar) var(--md-skin-frame-veil, 82%), transparent);
-  --md-surface: color-mix(in srgb, var(--md-skin-surface) var(--md-skin-frame-veil, 82%), transparent);
+  /* --md-surface 故意不遮罩：它被两百多处消费（设置对话框、弹窗、卡片、输入框、下拉），
+     一旦跟着透底，设置页与浮层就会变成半透明、正文从面板后面透出来。
+     透底只给 chrome / sidebar 这两个真正的「框」，内容卡片保持不透明。 */
 }
 
 /* 阅读区透出底图（滑块 > 0 时才生效）：正文底色变成半透明，浓度由 --md-skin-reading-veil 决定 */
@@ -61,6 +72,12 @@ html.md-skin-layers .sidebar,
 html.md-skin-layers .status-bar,
 html.md-skin-layers .empty-state {
   isolation: isolate;
+}
+
+/* 状态栏自身是 transparent（StatusBar.vue），有壁纸时按 veil 压住底图，
+   否则壁纸在状态栏以满浓度透出，和标题栏 / 侧栏不是同一个观感。 */
+html.md-skin-wallpaper.md-skin-layers .status-bar {
+  background: var(--md-chrome-bg);
 }
 
 /* ---------- 图层 ---------- */

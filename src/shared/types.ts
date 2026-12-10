@@ -120,7 +120,6 @@ export type BuiltinSkinId =
   | 'graphite'
   | 'midnight'
   | 'warm'
-  | 'void'
   | 'starship'
   | 'gothic'
   | 'synth'

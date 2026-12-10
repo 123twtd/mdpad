@@ -255,36 +255,12 @@ function setupContentSecurityPolicy(): void {
 function createWindow(): void {
   const settings = getSettings()
   const { windowBounds, maximized } = settings
-  // 窗口底色与皮肤 chrome 对齐，避免启动瞬间闪白/闪黑；自定义皮肤没有登记时用中性色兜底
-  const skinBackgrounds: Record<string, string> = {
-    'minimal-void': '#ffffff',
-    'cream-soft': '#f3eee6',
-    editorial: '#f6f4ef',
-    newsprint: '#ece7d9',
-    blueprint: '#e8eff6',
-    'ink-wash': '#f1ebdd',
-    void: '#000000',
-    starship: '#050b18',
-    gothic: '#0b0907',
-    synth: '#0b0816',
-    cyber: '#03100d',
-    terminal: '#040c04',
-    mist: '#0e1517',
-    graphite: '#101012',
-    midnight: '#0a1124',
-    warm: '#15110e'
-  }
-  const lightSkinIds = new Set(['minimal-void', 'cream-soft', 'editorial', 'newsprint', 'blueprint', 'ink-wash'])
+  // 窗口底色只影响启动瞬间的第一帧：渲染层会用当前皮肤的不透明 chrome 色铺满 html
+  // （skin-layers.css 的「窗口基底」规则），所以这里按模式取中性色、不闪白 / 不闪黑即可。
+  // 随包皮肤现在都带明暗两套配色，旧的「按皮肤主模式回落到另一套默认皮肤」启发式已不成立。
   const dark =
     settings.theme === 'dark' || (settings.theme === 'system' && nativeTheme.shouldUseDarkColors)
-  const effectiveSkin = lightSkinIds.has(settings.darkPalette)
-    ? dark
-      ? 'void'
-      : settings.darkPalette
-    : dark
-      ? settings.darkPalette
-      : 'minimal-void'
-  const initialBackground = skinBackgrounds[effectiveSkin] ?? (dark ? '#101010' : '#ffffff')
+  const initialBackground = dark ? '#101010' : '#ffffff'
 
   mainWindow = new BrowserWindow({
     width: windowBounds.width,

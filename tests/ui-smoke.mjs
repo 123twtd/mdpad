@@ -151,7 +151,7 @@ try {
     await sleep(400)
     let detail = ''
     try {
-      // 皮肤画廊是统一的一批（随包 18 套 + 导入包）；测试先固定浅色，避免跟随系统时落到深色
+      // 皮肤画廊是统一的一批（随包 17 套 + 导入包）；测试先固定浅色，避免跟随系统时落到深色
       await page.locator('.appearance-segment button', { hasText: '浅色' }).click()
       await sleep(350)
       await page.locator('.skin-card-main', { hasText: '奶油柔光' }).click()
@@ -191,7 +191,7 @@ try {
     try {
       const before = await readFrame()
       const cards = await page.locator('.skin-card').count()
-      if (cards !== 18) throw new Error(`外观皮肤卡=${cards}，应是统一画廊里的 18 套随包皮肤`)
+      if (cards !== 17) throw new Error(`外观皮肤卡=${cards}，应是统一画廊里的 17 套随包皮肤`)
       const scroll = await page.locator('.settings-panel').evaluate((el) => ({
         client: el.clientHeight,
         scroll: el.scrollHeight,

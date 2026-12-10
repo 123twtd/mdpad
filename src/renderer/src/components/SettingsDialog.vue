@@ -89,10 +89,13 @@ const AI_CAP_MODES: Array<{ id: AiCapPanelMode; label: string; desc: string }> =
 ]
 
 /**
- * 统一皮肤画廊：随包 18 套（都带壁纸层，emperor / jiangnan 另有框架纹样与角花）+ 用户导入包。
+ * 统一皮肤画廊：随包 17 套（都带壁纸层，emperor / jiangnan 另有框架纹样与角花）+ 用户导入包。
  * 不再分「主题」和「图案皮肤」两批；卡片预览一律按当前明暗模式取对应变体。
  */
 const currentMode = computed<'light' | 'dark'>(() => (isDarkTheme.value ? 'dark' : 'light'))
+
+/** 画廊说明里的随包数量：直接数，不写死，合并 / 新增皮肤时不会漂移 */
+const bundledCount = computed(() => allSkins.value.filter((skin) => isBundledSkin(skin.id)).length)
 
 function variantOf(skin: InstalledSkin): SkinVariant | null {
   return skin.variants[currentMode.value] ?? skin.variants.light ?? skin.variants.dark ?? null
@@ -546,7 +549,7 @@ async function purgeMissing(): Promise<void> {
             <div class="theme-section-head theme-mode-head">
               <div>
                 <strong>皮肤</strong>
-                <span>随包 18 套与导入的皮肤包都在这里；先选明暗模式，再挑一套配色或图案</span>
+                <span>随包 {{ bundledCount }} 套与导入的皮肤包都在这里；先选明暗模式，再挑一套配色或图案</span>
               </div>
               <div class="appearance-segment" role="radiogroup" aria-label="外观模式">
                 <button
@@ -2289,7 +2292,7 @@ async function purgeMissing(): Promise<void> {
   z-index: 1;
 }
 
-/* 材质示意：把该皮肤 fx 的代表纹样画进卡片，18 张卡才看得出差别 */
+/* 材质示意：把该皮肤 fx 的代表纹样画进卡片，17 张卡才看得出差别 */
 .skin-thumb .tt-fx {
   position: absolute;
   inset: 0;

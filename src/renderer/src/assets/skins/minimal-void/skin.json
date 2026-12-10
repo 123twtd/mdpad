@@ -1,10 +1,10 @@
 {
   "format": "mdpad-skin/1",
   "id": "minimal-void",
-  "name": "极简留白",
+  "name": "极简",
   "version": "1.1.0",
   "author": "MdPad",
-  "description": "纯白底 · 纯黑字 · 无纹路",
+  "description": "浅色纯白 · 深色纯黑 · 无纹路",
   "frameVeil": 0.7,
   "layers": [
     {
@@ -34,17 +34,18 @@
     },
     "dark": {
       "colors": {
-        "chrome": "#101012",
-        "sidebar": "#161618",
-        "surface": "#1d1d20",
-        "editor": "#111113",
-        "accent": "#e6e6ea"
+        "chrome": "#000000",
+        "sidebar": "#080808",
+        "surface": "#101010",
+        "editor": "#000000",
+        "accent": "#ffffff"
       },
       "tint": [
         0,
         0
       ],
       "fx": "none",
+      "frameVeil": 0.86,
       "layers": [
         {
           "id": "wallpaper",
@@ -53,7 +54,7 @@
           "size": "cover",
           "position": "center",
           "repeat": "no-repeat",
-          "opacity": 0.2
+          "opacity": 0.06
         }
       ]
     }

@@ -2,9 +2,9 @@
  * 随包皮肤生成器。
  * 运行：node scripts/generate-skins.mjs
  * 产物：
- *   - src/renderer/src/assets/skins/<id>/skin.json   16 套纯色皮肤包（明暗双变体）
+ *   - src/renderer/src/assets/skins/<id>/skin.json   15 套纯色皮肤包（明暗双变体）
  *   - src/renderer/src/assets/themes.css             只留默认块（:root / html.dark），避免首屏闪烁
- * 校验：生成完把 18 套随包皮肤（含手写的 emperor / jiangnan）全部过一遍
+ * 校验：生成完把 17 套随包皮肤（含手写的 emperor / jiangnan）全部过一遍
  *       validateSkinManifest，任何一套不满足对比度契约就退出 1。
  */
 import fs from 'node:fs'
@@ -25,13 +25,14 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const skinsDir = path.join(root, 'src/renderer/src/assets/skins')
 const outCss = path.join(root, 'src/renderer/src/assets/themes.css')
 
-/* ---------------- 16 套纯色皮肤规格（主模式 = 原来的那套配色） ---------------- */
+/* ---------------- 15 套纯色皮肤规格（主模式 = 原来的那套配色） ---------------- */
 
 const SKINS = [
   {
-    id: 'minimal-void', name: '极简留白', note: '纯白底 · 纯黑字 · 无纹路', mode: 'light', fx: 'none', tint: [0, 0],
+    // 「极简留白」与「极简黑白」合并后的默认皮肤：浅色纯白、深色纯黑，同一套 id 跟模式走
+    id: 'minimal-void', name: '极简', note: '浅色纯白 · 深色纯黑 · 无纹路', mode: 'light', fx: 'none', tint: [0, 0],
     colors: { chrome: '#ffffff', sidebar: '#ffffff', surface: '#ffffff', editor: '#ffffff', accent: '#1a1a1a' },
-    counterpart: { chrome: '#101012', sidebar: '#161618', surface: '#1d1d20', editor: '#111113', accent: '#e6e6ea' }
+    counterpart: { chrome: '#000000', sidebar: '#080808', surface: '#101010', editor: '#000000', accent: '#ffffff' }
   },
   {
     id: 'cream-soft', name: '奶油柔光', note: '暖纸 · 两侧柔光晕', mode: 'light', fx: 'soft', tint: [28, 0.16],
@@ -52,11 +53,6 @@ const SKINS = [
   {
     id: 'ink-wash', name: '水墨纸本', note: '宣纸 · 祥云缭绕', mode: 'light', fx: 'clouds', tint: [34, 0.18],
     colors: { chrome: '#f1ebdd', sidebar: '#ebe4d4', surface: '#fcfaf4', editor: '#fcfaf4', accent: '#a8321f' }
-  },
-  {
-    id: 'void', name: '极简黑白', note: '纯黑底 · 纯白字 · 无纹路', mode: 'dark', fx: 'none', tint: [0, 0],
-    colors: { chrome: '#000000', sidebar: '#080808', surface: '#101010', editor: '#000000', accent: '#ffffff' },
-    counterpart: { chrome: '#f7f7f5', sidebar: '#f1f0ee', surface: '#fbfbf9', editor: '#f7f7f5', accent: '#141414' }
   },
   {
     id: 'starship', name: '星舰指挥舱', note: '深蓝 · HUD 扫描线', mode: 'dark', fx: 'hud', tint: [212, 0.28],
@@ -105,13 +101,13 @@ const hsl = (h, s, l) => rgbToHex(hslToRgb([h, s, l]))
  * animate 只给「氛围型」构图，技术图纸保持静止。
  */
 const WALLPAPER = {
-  'minimal-void': { opacity: 0.9, veil: 0.7, mirror: 0.2 },
+  // 深色变体沿用同一张近白底图，但只留极淡的一层：叠在纯黑上必须仍然读作纯黑
+  'minimal-void': { opacity: 0.9, veil: 0.7, mirror: 0.06, mirrorVeil: 0.86 },
   'cream-soft': { opacity: 0.9, veil: 0.7, mirror: 0.18, mirrorVeil: 0.84, animate: 'drift', speed: 0.5, parallax: 0.2 },
   editorial: { opacity: 0.9, veil: 0.7, mirror: 0.18, mirrorVeil: 0.8 },
   newsprint: { opacity: 0.9, veil: 0.7, mirror: 0.18, mirrorVeil: 0.78 },
   blueprint: { opacity: 0.9, veil: 0.7, mirror: 0.18 },
   'ink-wash': { opacity: 0.9, veil: 0.7, mirror: 0.18, mirrorVeil: 0.84, animate: 'drift', speed: 0.45, parallax: 0.2 },
-  void: { opacity: 0.85, veil: 0.7, mirror: 0.2, mirrorVeil: 0.86 },
   starship: { opacity: 0.9, veil: 0.7, mirror: 0.18 },
   gothic: { opacity: 0.9, veil: 0.7, mirror: 0.18 },
   synth: { opacity: 0.9, veil: 0.7, mirror: 0.18, animate: 'drift', speed: 0.5, parallax: 0.2 },
@@ -233,7 +229,7 @@ for (const id of BUNDLED_SKIN_IDS) {
     continue
   }
   solved.set(id, result.skin)
-  // 渲染层直接读预构建结果：18 套皮肤在启动时现算要 800ms+，预构建后只剩读 JSON
+  // 渲染层直接读预构建结果：17 套皮肤在启动时现算要 800ms+，预构建后只剩读 JSON
   fs.writeFileSync(
     path.join(dir, 'skin.prebuilt.json'),
     JSON.stringify(result.skin, null, 2) + '\n',
@@ -273,8 +269,8 @@ let css = `/* ==================================================================
    阅读区（编辑/预览）禁止任何纹路与动效。
    ========================================================================== */\n\n`
 
-css += block(':root', lightDefault, '/* 浅色默认：极简留白（纯白底 + 纯黑字） */')
-css += '\n' + block('html.dark', darkDefault, '/* 深色默认：极简黑白（纯黑底 + 纯白字） */')
+css += block(':root', lightDefault, '/* 浅色默认：极简（纯白底 + 纯黑字） */')
+css += '\n' + block('html.dark', darkDefault, '/* 深色默认：极简（纯黑底 + 纯白字） */')
 
 fs.writeFileSync(outCss, css, 'utf-8')
 

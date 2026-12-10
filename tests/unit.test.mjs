@@ -2012,7 +2012,7 @@ function loadBundledSkin(id) {
   return { manifest, result, prebuilt }
 }
 
-test('皮肤：随包 18 套都有预构建产物，且与现场校验逐字段一致', () => {
+test('皮肤：随包 17 套都有预构建产物，且与现场校验逐字段一致', () => {
   for (const id of BUNDLED_SKIN_IDS) {
     const { result, prebuilt } = loadBundledSkin(id)
     assert.equal(result.ok, true, `${id}：${result.errors.join('；')}`)
@@ -2044,7 +2044,7 @@ test('皮肤：随包皮肤都带明暗两套配色，且每个变体都满足�
   }
 })
 
-test('皮肤：16 套随包皮肤都带壁纸层，透底行程由契约给出', () => {
+test('皮肤：15 套随包皮肤都带壁纸层，透底行程由契约给出', () => {
   for (const id of BUILTIN_SKIN_IDS) {
     const { result, prebuilt } = loadBundledSkin(id)
     assert.equal(result.ok, true, `${id}：${result.errors.join('；')}`)
@@ -2228,7 +2228,7 @@ test('皮肤包：导入包写 variants 一律拒绝', () => {
 test('皮肤包：清单里的危险与越界写法一律拒绝', () => {
   const cases = [
     [baseManifest({ format: 'mdpad-skin/2' }), /format/],
-    [baseManifest({ id: 'void' }), /已被占用/],
+    [baseManifest({ id: 'graphite' }), /已被占用/],
     [baseManifest({ id: 'Bad Id' }), /id 只能是/],
     [baseManifest({ mode: 'sepia' }), /mode/],
     [baseManifest({ fx: 'sparkle' }), /fx/],
@@ -2299,7 +2299,7 @@ test('皮肤包：导入 / 列出 / 导出 / 删除闭环', () => {
     assert.equal(skinStore.removeInstalledSkin('my-skin'), true)
     assert.equal(skinStore.listInstalledSkins().length, 0)
     // 内置 id 不允许被删
-    assert.equal(skinStore.removeInstalledSkin('void'), false)
+    assert.equal(skinStore.removeInstalledSkin('graphite'), false)
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }
