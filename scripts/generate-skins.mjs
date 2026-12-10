@@ -98,6 +98,43 @@ const SKINS = [
 
 const hsl = (h, s, l) => rgbToHex(hslToRgb([h, s, l]))
 
+/**
+ * 每套皮肤的壁纸层：素材由 scripts/generate-skin-art.mjs 生成（assets/wallpaper.webp）。
+ * opacity 是壁纸自身浓度，veil 是框架表面压在底图上的不透明度（越高越不透底）。
+ * 主模式用满浓度；另一模式沿用同一张图但只留淡影（mirror），因为底图色调与该模式相反。
+ * animate 只给「氛围型」构图，技术图纸保持静止。
+ */
+const WALLPAPER = {
+  'minimal-void': { opacity: 0.9, veil: 0.7, mirror: 0.2 },
+  'cream-soft': { opacity: 0.9, veil: 0.7, mirror: 0.18, mirrorVeil: 0.84, animate: 'drift', speed: 0.5, parallax: 0.2 },
+  editorial: { opacity: 0.9, veil: 0.7, mirror: 0.18, mirrorVeil: 0.8 },
+  newsprint: { opacity: 0.9, veil: 0.7, mirror: 0.18, mirrorVeil: 0.78 },
+  blueprint: { opacity: 0.9, veil: 0.7, mirror: 0.18 },
+  'ink-wash': { opacity: 0.9, veil: 0.7, mirror: 0.18, mirrorVeil: 0.84, animate: 'drift', speed: 0.45, parallax: 0.2 },
+  void: { opacity: 0.85, veil: 0.7, mirror: 0.2, mirrorVeil: 0.86 },
+  starship: { opacity: 0.9, veil: 0.7, mirror: 0.18 },
+  gothic: { opacity: 0.9, veil: 0.7, mirror: 0.18 },
+  synth: { opacity: 0.9, veil: 0.7, mirror: 0.18, animate: 'drift', speed: 0.5, parallax: 0.2 },
+  cyber: { opacity: 0.9, veil: 0.7, mirror: 0.18 },
+  terminal: { opacity: 0.9, veil: 0.7, mirror: 0.18 },
+  mist: { opacity: 0.9, veil: 0.7, mirror: 0.18, animate: 'drift', speed: 0.5, parallax: 0.2 },
+  graphite: { opacity: 0.85, veil: 0.7, mirror: 0.18 },
+  midnight: { opacity: 0.9, veil: 0.7, mirror: 0.18, animate: 'drift', speed: 0.4, parallax: 0.2 },
+  warm: { opacity: 0.9, veil: 0.7, mirror: 0.18 }
+}
+
+const wallpaperLayer = (art, opacity) => ({
+  id: 'wallpaper',
+  plane: 'wallpaper',
+  asset: 'assets/wallpaper.webp',
+  size: 'cover',
+  position: 'center',
+  repeat: 'no-repeat',
+  opacity,
+  ...(art.animate ? { animate: art.animate, speed: art.speed ?? 0.5 } : {}),
+  ...(art.parallax ? { parallax: art.parallax } : {})
+})
+
 /** 另一模式的配色：沿用同一色相与材质，只翻转明度，文字色交给求解器反推 */
 function mirrorColors(spec, toMode) {
   if (spec.counterpart) return spec.counterpart
@@ -126,16 +163,35 @@ function mirrorColors(spec, toMode) {
 function manifestFor(spec) {
   const other = spec.mode === 'light' ? 'dark' : 'light'
   const variant = (mode, colors) => ({ colors, tint: spec.tint, fx: spec.fx })
-  return {
+  const art = WALLPAPER[spec.id]
+  const base = {
     format: 'mdpad-skin/1',
     id: spec.id,
     name: spec.name,
-    version: '1.0.0',
+    version: art ? '1.1.0' : '1.0.0',
     author: 'MdPad',
-    description: spec.note,
+    description: spec.note
+  }
+  if (!art) {
+    return {
+      ...base,
+      variants: {
+        [spec.mode]: variant(spec.mode, spec.colors),
+        [other]: variant(other, mirrorColors(spec, other))
+      }
+    }
+  }
+  return {
+    ...base,
+    frameVeil: art.veil,
+    layers: [wallpaperLayer(art, art.opacity)],
     variants: {
       [spec.mode]: variant(spec.mode, spec.colors),
-      [other]: variant(other, mirrorColors(spec, other))
+      [other]: {
+        ...variant(other, mirrorColors(spec, other)),
+        ...(art.mirrorVeil ? { frameVeil: art.mirrorVeil } : {}),
+        layers: [wallpaperLayer(art, art.mirror)]
+      }
     }
   }
 }

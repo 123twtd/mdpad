@@ -2,9 +2,21 @@
   "format": "mdpad-skin/1",
   "id": "void",
   "name": "极简黑白",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "MdPad",
   "description": "纯黑底 · 纯白字 · 无纹路",
+  "frameVeil": 0.7,
+  "layers": [
+    {
+      "id": "wallpaper",
+      "plane": "wallpaper",
+      "asset": "assets/wallpaper.webp",
+      "size": "cover",
+      "position": "center",
+      "repeat": "no-repeat",
+      "opacity": 0.85
+    }
+  ],
   "variants": {
     "dark": {
       "colors": {
@@ -32,7 +44,19 @@
         0,
         0
       ],
-      "fx": "none"
+      "fx": "none",
+      "frameVeil": 0.86,
+      "layers": [
+        {
+          "id": "wallpaper",
+          "plane": "wallpaper",
+          "asset": "assets/wallpaper.webp",
+          "size": "cover",
+          "position": "center",
+          "repeat": "no-repeat",
+          "opacity": 0.2
+        }
+      ]
     }
   }
 }

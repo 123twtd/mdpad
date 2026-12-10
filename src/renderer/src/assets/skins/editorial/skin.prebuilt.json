@@ -2,7 +2,7 @@
   "format": "mdpad-skin/1",
   "id": "editorial",
   "name": "编辑排版",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "MdPad",
   "description": "暖白 · 朱红规则线",
   "preview": null,
@@ -23,9 +23,24 @@
         0.08
       ],
       "fx": "rule",
-      "layers": [],
-      "frameVeil": 0.82,
-      "readingVeil": 1,
+      "layers": [
+        {
+          "id": "wallpaper",
+          "plane": "wallpaper",
+          "target": "all",
+          "asset": "assets/wallpaper.webp",
+          "repeat": "no-repeat",
+          "size": "cover",
+          "position": "center",
+          "opacity": 0.9,
+          "blend": "normal",
+          "parallax": 0,
+          "animate": "none",
+          "speed": 1
+        }
+      ],
+      "frameVeil": 0.7,
+      "readingVeil": 0.833,
       "tokens": {
         "--md-chrome-bg": "#f6f4ef",
         "--md-sidebar-bg": "#f1eee7",
@@ -97,9 +112,9 @@
         "mode": "light"
       },
       "limits": {
-        "minFrameVeil": 1,
-        "minReadingVeil": 1,
-        "maxReadingTranslucency": 0,
+        "minFrameVeil": 0.626,
+        "minReadingVeil": 0.833,
+        "maxReadingTranslucency": 0.167,
         "frameCaps": {}
       }
     },
@@ -119,9 +134,24 @@
         0.08
       ],
       "fx": "rule",
-      "layers": [],
-      "frameVeil": 0.82,
-      "readingVeil": 1,
+      "layers": [
+        {
+          "id": "wallpaper",
+          "plane": "wallpaper",
+          "target": "all",
+          "asset": "assets/wallpaper.webp",
+          "repeat": "no-repeat",
+          "size": "cover",
+          "position": "center",
+          "opacity": 0.18,
+          "blend": "normal",
+          "parallax": 0,
+          "animate": "none",
+          "speed": 1
+        }
+      ],
+      "frameVeil": 0.8,
+      "readingVeil": 0.941,
       "tokens": {
         "--md-chrome-bg": "#0f0e0d",
         "--md-sidebar-bg": "#171514",
@@ -193,9 +223,9 @@
         "mode": "dark"
       },
       "limits": {
-        "minFrameVeil": 1,
-        "minReadingVeil": 1,
-        "maxReadingTranslucency": 0,
+        "minFrameVeil": 0.789,
+        "minReadingVeil": 0.941,
+        "maxReadingTranslucency": 0.059,
         "frameCaps": {}
       }
     }

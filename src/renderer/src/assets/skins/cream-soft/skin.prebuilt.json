@@ -2,7 +2,7 @@
   "format": "mdpad-skin/1",
   "id": "cream-soft",
   "name": "奶油柔光",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "MdPad",
   "description": "暖纸 · 两侧柔光晕",
   "preview": null,
@@ -23,9 +23,24 @@
         0.16
       ],
       "fx": "soft",
-      "layers": [],
-      "frameVeil": 0.82,
-      "readingVeil": 1,
+      "layers": [
+        {
+          "id": "wallpaper",
+          "plane": "wallpaper",
+          "target": "all",
+          "asset": "assets/wallpaper.webp",
+          "repeat": "no-repeat",
+          "size": "cover",
+          "position": "center",
+          "opacity": 0.9,
+          "blend": "normal",
+          "parallax": 0.2,
+          "animate": "drift",
+          "speed": 0.5
+        }
+      ],
+      "frameVeil": 0.7,
+      "readingVeil": 0.548,
       "tokens": {
         "--md-chrome-bg": "#f3eee6",
         "--md-sidebar-bg": "#efe9df",
@@ -37,9 +52,9 @@
         "--md-line": "rgba(209, 202, 193, 0.72)",
         "--md-line-strong": "#d1cac1",
         "--md-text-strong": "#4a3f36",
-        "--md-text-regular": "#5b5046",
-        "--md-text-secondary": "#70665d",
-        "--md-text-placeholder": "#8a7f75",
+        "--md-text-regular": "#554b42",
+        "--md-text-secondary": "#665c54",
+        "--md-text-placeholder": "#7e746b",
         "--md-text-disabled": "#9b938d",
         "--md-selection-bg": "rgba(180, 85, 63, 0.24)",
         "--md-selection-fg": "#4a3f36",
@@ -58,9 +73,9 @@
         "--el-color-primary-light-9": "#f8eeec",
         "--el-color-primary-dark-2": "#904432",
         "--el-text-color-primary": "#4a3f36",
-        "--el-text-color-regular": "#5b5046",
-        "--el-text-color-secondary": "#70665d",
-        "--el-text-color-placeholder": "#8a7f75",
+        "--el-text-color-regular": "#554b42",
+        "--el-text-color-secondary": "#665c54",
+        "--el-text-color-placeholder": "#7e746b",
         "--el-text-color-disabled": "#9b938d",
         "--el-bg-color": "#fbf8f2",
         "--el-bg-color-page": "#fbf8f2",
@@ -76,15 +91,15 @@
         "--el-border-color-lighter": "#e8e4dc",
         "--el-border-color-extra-light": "#f1ede6",
         "--md-code-bg": "#f2efe9",
-        "--md-code-text": "#453f3b",
-        "--md-code-comment": "#6c6c6c",
-        "--md-code-keyword": "#c5382e",
-        "--md-code-string": "#326eab",
-        "--md-code-number": "#8252c5",
-        "--md-code-title": "#9f40bf",
-        "--md-code-builtin": "#9b5d27",
-        "--md-code-attr": "#297a51",
-        "--md-code-meta": "#6c6c6c",
+        "--md-code-text": "#403b37",
+        "--md-code-comment": "#636363",
+        "--md-code-keyword": "#b6342b",
+        "--md-code-string": "#2e669e",
+        "--md-code-number": "#7a47c2",
+        "--md-code-title": "#943bb1",
+        "--md-code-builtin": "#8f5624",
+        "--md-code-attr": "#25704b",
+        "--md-code-meta": "#636363",
         "--md-fx-accent": "180 85 63",
         "--md-fx-ink": "74 63 54",
         "--md-fx-surface": "251 248 242"
@@ -97,9 +112,9 @@
         "mode": "light"
       },
       "limits": {
-        "minFrameVeil": 1,
-        "minReadingVeil": 1,
-        "maxReadingTranslucency": 0,
+        "minFrameVeil": 0,
+        "minReadingVeil": 0.548,
+        "maxReadingTranslucency": 0.452,
         "frameCaps": {}
       }
     },
@@ -119,9 +134,24 @@
         0.16
       ],
       "fx": "soft",
-      "layers": [],
-      "frameVeil": 0.82,
-      "readingVeil": 1,
+      "layers": [
+        {
+          "id": "wallpaper",
+          "plane": "wallpaper",
+          "target": "all",
+          "asset": "assets/wallpaper.webp",
+          "repeat": "no-repeat",
+          "size": "cover",
+          "position": "center",
+          "opacity": 0.18,
+          "blend": "normal",
+          "parallax": 0.2,
+          "animate": "drift",
+          "speed": 0.5
+        }
+      ],
+      "frameVeil": 0.84,
+      "readingVeil": 0.938,
       "tokens": {
         "--md-chrome-bg": "#100e0c",
         "--md-sidebar-bg": "#191512",
@@ -193,9 +223,9 @@
         "mode": "dark"
       },
       "limits": {
-        "minFrameVeil": 1,
-        "minReadingVeil": 1,
-        "maxReadingTranslucency": 0,
+        "minFrameVeil": 0.835,
+        "minReadingVeil": 0.938,
+        "maxReadingTranslucency": 0.062,
         "frameCaps": {}
       }
     }

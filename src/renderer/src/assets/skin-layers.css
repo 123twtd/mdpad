@@ -33,14 +33,18 @@ html.md-skin-wallpaper .app-container {
   isolation: isolate;
 }
 
-html.md-skin-wallpaper {
+/* 有壁纸时：容器自身不再铺底色，框架表面改成半透明叠在底图上。
+   注意特异度：令牌由 skinRegistry 注入的 <style id="md-skin-tokens"> 提供，选择器是
+   html.dark[data-skin-id] / html:not(.dark)[data-skin-id]（0,2,1），而且运行时注入在打包样式之后。
+   这里的遮罩规则必须比它更具体（0,3,1），否则半透明会被令牌里的不透明色覆盖。 */
+html.md-skin-wallpaper.md-skin-layers[data-skin-id] {
   --md-chrome-bg: color-mix(in srgb, var(--md-skin-chrome) var(--md-skin-frame-veil, 82%), transparent);
   --md-sidebar-bg: color-mix(in srgb, var(--md-skin-sidebar) var(--md-skin-frame-veil, 82%), transparent);
   --md-surface: color-mix(in srgb, var(--md-skin-surface) var(--md-skin-frame-veil, 82%), transparent);
 }
 
 /* 阅读区透出底图（滑块 > 0 时才生效）：正文底色变成半透明，浓度由 --md-skin-reading-veil 决定 */
-html.md-skin-wallpaper.md-skin-reading-translucent {
+html.md-skin-wallpaper.md-skin-reading-translucent[data-skin-id] {
   --md-reading-bg: color-mix(in srgb, var(--md-editor-bg) var(--md-skin-reading-veil, 86%), transparent);
 }
 

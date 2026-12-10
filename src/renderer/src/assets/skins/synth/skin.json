@@ -2,9 +2,24 @@
   "format": "mdpad-skin/1",
   "id": "synth",
   "name": "霓虹午夜",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "MdPad",
   "description": "紫夜 · 霓虹光晕",
+  "frameVeil": 0.7,
+  "layers": [
+    {
+      "id": "wallpaper",
+      "plane": "wallpaper",
+      "asset": "assets/wallpaper.webp",
+      "size": "cover",
+      "position": "center",
+      "repeat": "no-repeat",
+      "opacity": 0.9,
+      "animate": "drift",
+      "speed": 0.5,
+      "parallax": 0.2
+    }
+  ],
   "variants": {
     "dark": {
       "colors": {
@@ -32,7 +47,21 @@
         268,
         0.26
       ],
-      "fx": "glow"
+      "fx": "glow",
+      "layers": [
+        {
+          "id": "wallpaper",
+          "plane": "wallpaper",
+          "asset": "assets/wallpaper.webp",
+          "size": "cover",
+          "position": "center",
+          "repeat": "no-repeat",
+          "opacity": 0.18,
+          "animate": "drift",
+          "speed": 0.5,
+          "parallax": 0.2
+        }
+      ]
     }
   }
 }

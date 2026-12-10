@@ -2044,12 +2044,26 @@ test('皮肤：随包皮肤都带明暗两套配色，且每个变体都满足�
   }
 })
 
-test('皮肤：纯色皮肤不带图层，透底上限为 0', () => {
+test('皮肤：16 套随包皮肤都带壁纸层，透底行程由契约给出', () => {
   for (const id of BUILTIN_SKIN_IDS) {
-    const { prebuilt } = loadBundledSkin(id)
+    const { result, prebuilt } = loadBundledSkin(id)
+    assert.equal(result.ok, true, `${id}：${result.errors.join('；')}`)
+    assert.ok(
+      !result.warnings.some((w) => /超过对比度上限|低于对比度下限/.test(w)),
+      `${id} 不应触发对比度收口：${result.warnings.join('；')}`
+    )
     for (const [mode, variant] of Object.entries(prebuilt.variants)) {
-      assert.equal(variant.layers.length, 0, `${id}/${mode} 纯色皮肤不应带图层`)
-      assert.equal(variant.limits.maxReadingTranslucency, 0, `${id}/${mode} 没有底图时透底上限应为 0`)
+      const wallpaper = variant.layers.find((l) => l.plane === 'wallpaper')
+      assert.ok(wallpaper, `${id}/${mode} 缺少壁纸层`)
+      assert.ok(wallpaper.opacity > 0.05, `${id}/${mode} 壁纸浓度被压到 ${wallpaper.opacity}，图案会看不见`)
+      assert.ok(
+        variant.frameVeil >= 0.7 && variant.frameVeil <= 1,
+        `${id}/${mode} frameVeil 越界：${variant.frameVeil}`
+      )
+      assert.ok(
+        variant.limits.maxReadingTranslucency >= 0.05,
+        `${id}/${mode} 透底行程被压到 ${variant.limits.maxReadingTranslucency}`
+      )
     }
   }
 })

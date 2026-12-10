@@ -89,7 +89,7 @@ const AI_CAP_MODES: Array<{ id: AiCapPanelMode; label: string; desc: string }> =
 ]
 
 /**
- * 统一皮肤画廊：随包 18 套（16 套纯色 + 2 套图案）+ 用户导入包。
+ * 统一皮肤画廊：随包 18 套（都带壁纸层，emperor / jiangnan 另有框架纹样与角花）+ 用户导入包。
  * 不再分「主题」和「图案皮肤」两批；卡片预览一律按当前明暗模式取对应变体。
  */
 const currentMode = computed<'light' | 'dark'>(() => (isDarkTheme.value ? 'dark' : 'light'))

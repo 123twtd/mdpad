@@ -1,3 +1,12 @@
+## 1.8.0-alpha.15 — 16 套皮肤补壁纸 + 修掉遮罩从未生效（2026-12-10）
+
+- **修掉「框架遮罩从未生效」**：皮肤令牌由 `skinRegistry` 在运行时注入 `<style id="md-skin-tokens">`，选择器 `html.dark[data-skin-id]` / `html:not(.dark)[data-skin-id]`（特异度 0,2,1）且注入在打包样式之后；`skin-layers.css` 里把 `--md-chrome-bg / --md-sidebar-bg / --md-surface` 改成半透明的规则只有 0,1,1，**一直输给令牌**——所以此前所有皮肤（含帝王金 / 烟雨江南）的标题栏、侧栏、状态栏都是不透明纯色，底图只在卡片缝隙里露出来。现在遮罩规则提到 0,3,1（`html.md-skin-wallpaper.md-skin-layers[data-skin-id]`），半透明真正生效；阅读区透底规则同样提到 0,3,1，避免以后被令牌覆盖。
+- **16 套纯色皮肤全部补上壁纸层**：每套新增 `assets/wallpaper.webp`（2048×1152），构图写在 `scripts/generate-skin-art.mjs`（渐变底 + 大光晕 + 少量主题结构），用 Electron canvas 光栅化；皮肤目录里不落 SVG 源文件，避免多出一批可索引文本。清单写入顶层 `layers` 与 `frameVeil`，另一模式写淡壁纸层与可选 `mirrorVeil`。
+- **壁纸参数按契约求解**：主模式 `opacity 0.9 / frameVeil 0.7`（graphite、void 为 0.85），另一模式壁纸浓度 0.18（minimal-void / void 为 0.2）；cream-soft、ink-wash、synth、mist、midnight 带 `drift` 动效与 `parallax: 0.2`，其余静态。18 套随包皮肤校验全部通过，没有「低于对比度下限 / 超过对比度上限」收口告警。
+- **透底上限随壁纸重算**：主模式框架透出上限 blueprint 0.105、cream-soft 0.452、cyber 0.422、editorial 0.167、gothic 0.5、graphite 0.301、ink-wash 0.262、midnight 0.5、minimal-void 0.164、mist 0.424、newsprint 0.316、starship 0.481、synth 0.373、terminal 0.114、void 0.275、warm 0.5。
+- **单测改为新口径**：16 套不再断言「纯色不带图层、透底上限为 0」，改为「16 套都带壁纸层、壁纸浓度 > 0.05、frameVeil 在 0.7–1、透底至少 0.05、无收口告警」。
+- **回归**：`npm run typecheck:node`、`npm run typecheck:web` 通过；`npm test` **85/85**；`npm run build` 通过；`npm run test:ui` **18/18**；`npm run test:agent:ui` **27/27**；实机探针确认遮罩变量真的变成 `color-mix(... 70%, transparent)`、侧栏 / 标题栏计算背景带 alpha、阅读区默认不透明、透底 0.4 时正文底色变半透明，blueprint / starship / emperor / cream-soft / gothic 截图确认底图可见且文字可读。
+
 ## 1.8.0-alpha.14 — 材质与明暗收尾（2026-12-10）
 
 - **材质层补齐四个表面**：实测发现状态栏在 18 套皮肤里**全部**是纯色（通用规则建了 `::after` 却没有任何 fx 给它上材质），侧栏只有 4/12 个 fx 有花纹，标题栏只有 8/12。现在 12 个 fx 一律覆盖标题栏 + 侧栏 + 状态栏 + 空状态。

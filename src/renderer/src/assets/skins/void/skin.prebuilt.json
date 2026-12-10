@@ -2,7 +2,7 @@
   "format": "mdpad-skin/1",
   "id": "void",
   "name": "极简黑白",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "MdPad",
   "description": "纯黑底 · 纯白字 · 无纹路",
   "preview": null,
@@ -23,9 +23,24 @@
         0
       ],
       "fx": "none",
-      "layers": [],
-      "frameVeil": 0.82,
-      "readingVeil": 1,
+      "layers": [
+        {
+          "id": "wallpaper",
+          "plane": "wallpaper",
+          "target": "all",
+          "asset": "assets/wallpaper.webp",
+          "repeat": "no-repeat",
+          "size": "cover",
+          "position": "center",
+          "opacity": 0.2,
+          "blend": "normal",
+          "parallax": 0,
+          "animate": "none",
+          "speed": 1
+        }
+      ],
+      "frameVeil": 0.86,
+      "readingVeil": 0.939,
       "tokens": {
         "--md-chrome-bg": "#f7f7f5",
         "--md-sidebar-bg": "#f1f0ee",
@@ -97,9 +112,9 @@
         "mode": "light"
       },
       "limits": {
-        "minFrameVeil": 1,
-        "minReadingVeil": 1,
-        "maxReadingTranslucency": 0,
+        "minFrameVeil": 0.847,
+        "minReadingVeil": 0.939,
+        "maxReadingTranslucency": 0.061,
         "frameCaps": {}
       }
     },
@@ -119,9 +134,24 @@
         0
       ],
       "fx": "none",
-      "layers": [],
-      "frameVeil": 0.82,
-      "readingVeil": 1,
+      "layers": [
+        {
+          "id": "wallpaper",
+          "plane": "wallpaper",
+          "target": "all",
+          "asset": "assets/wallpaper.webp",
+          "repeat": "no-repeat",
+          "size": "cover",
+          "position": "center",
+          "opacity": 0.85,
+          "blend": "normal",
+          "parallax": 0,
+          "animate": "none",
+          "speed": 1
+        }
+      ],
+      "frameVeil": 0.7,
+      "readingVeil": 0.725,
       "tokens": {
         "--md-chrome-bg": "#000000",
         "--md-sidebar-bg": "#080808",
@@ -193,9 +223,9 @@
         "mode": "dark"
       },
       "limits": {
-        "minFrameVeil": 1,
-        "minReadingVeil": 1,
-        "maxReadingTranslucency": 0,
+        "minFrameVeil": 0,
+        "minReadingVeil": 0.725,
+        "maxReadingTranslucency": 0.275,
         "frameCaps": {}
       }
     }

@@ -2,7 +2,7 @@
   "format": "mdpad-skin/1",
   "id": "graphite",
   "name": "石墨制图",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "MdPad",
   "description": "石墨 · 工程网格",
   "preview": null,
@@ -23,9 +23,24 @@
         0.1
       ],
       "fx": "grid",
-      "layers": [],
-      "frameVeil": 0.82,
-      "readingVeil": 1,
+      "layers": [
+        {
+          "id": "wallpaper",
+          "plane": "wallpaper",
+          "target": "all",
+          "asset": "assets/wallpaper.webp",
+          "repeat": "no-repeat",
+          "size": "cover",
+          "position": "center",
+          "opacity": 0.18,
+          "blend": "normal",
+          "parallax": 0,
+          "animate": "none",
+          "speed": 1
+        }
+      ],
+      "frameVeil": 0.7,
+      "readingVeil": 0.649,
       "tokens": {
         "--md-chrome-bg": "#f3f3f4",
         "--md-sidebar-bg": "#eaebed",
@@ -37,9 +52,9 @@
         "--md-line": "rgba(203, 204, 208, 0.72)",
         "--md-line-strong": "#cbccd0",
         "--md-text-strong": "#3c414a",
-        "--md-text-regular": "#4d515a",
-        "--md-text-secondary": "#63676f",
-        "--md-text-placeholder": "#81858d",
+        "--md-text-regular": "#484c55",
+        "--md-text-secondary": "#5c6068",
+        "--md-text-placeholder": "#71757d",
         "--md-text-disabled": "#919499",
         "--md-selection-bg": "rgba(49, 91, 135, 0.24)",
         "--md-selection-fg": "#3c414a",
@@ -58,9 +73,9 @@
         "--el-color-primary-light-9": "#eaeff3",
         "--el-color-primary-dark-2": "#27496c",
         "--el-text-color-primary": "#3c414a",
-        "--el-text-color-regular": "#4d515a",
-        "--el-text-color-secondary": "#63676f",
-        "--el-text-color-placeholder": "#81858d",
+        "--el-text-color-regular": "#484c55",
+        "--el-text-color-secondary": "#5c6068",
+        "--el-text-color-placeholder": "#71757d",
         "--el-text-color-disabled": "#919499",
         "--el-bg-color": "#fbfbfb",
         "--el-bg-color-page": "#f6f7f7",
@@ -76,15 +91,15 @@
         "--el-border-color-lighter": "#e3e4e5",
         "--el-border-color-extra-light": "#ebeced",
         "--md-code-bg": "#edeeee",
-        "--md-code-text": "#3d3f44",
-        "--md-code-comment": "#6b6b6b",
-        "--md-code-keyword": "#c3382e",
-        "--md-code-string": "#316eaa",
-        "--md-code-number": "#8151c5",
-        "--md-code-title": "#9e3fbe",
-        "--md-code-builtin": "#995c26",
-        "--md-code-attr": "#287950",
-        "--md-code-meta": "#6b6b6b",
+        "--md-code-text": "#393b3f",
+        "--md-code-comment": "#636363",
+        "--md-code-keyword": "#b5342a",
+        "--md-code-string": "#2e659d",
+        "--md-code-number": "#7946c1",
+        "--md-code-title": "#923bb0",
+        "--md-code-builtin": "#8e5523",
+        "--md-code-attr": "#256f4a",
+        "--md-code-meta": "#636363",
         "--md-fx-accent": "49 91 135",
         "--md-fx-ink": "60 65 74",
         "--md-fx-surface": "251 251 251"
@@ -97,9 +112,9 @@
         "mode": "light"
       },
       "limits": {
-        "minFrameVeil": 1,
-        "minReadingVeil": 1,
-        "maxReadingTranslucency": 0,
+        "minFrameVeil": 0.448,
+        "minReadingVeil": 0.649,
+        "maxReadingTranslucency": 0.351,
         "frameCaps": {}
       }
     },
@@ -119,9 +134,24 @@
         0.1
       ],
       "fx": "grid",
-      "layers": [],
-      "frameVeil": 0.82,
-      "readingVeil": 1,
+      "layers": [
+        {
+          "id": "wallpaper",
+          "plane": "wallpaper",
+          "target": "all",
+          "asset": "assets/wallpaper.webp",
+          "repeat": "no-repeat",
+          "size": "cover",
+          "position": "center",
+          "opacity": 0.85,
+          "blend": "normal",
+          "parallax": 0,
+          "animate": "none",
+          "speed": 1
+        }
+      ],
+      "frameVeil": 0.7,
+      "readingVeil": 0.699,
       "tokens": {
         "--md-chrome-bg": "#101012",
         "--md-sidebar-bg": "#161618",
@@ -193,9 +223,9 @@
         "mode": "dark"
       },
       "limits": {
-        "minFrameVeil": 1,
-        "minReadingVeil": 1,
-        "maxReadingTranslucency": 0,
+        "minFrameVeil": 0.148,
+        "minReadingVeil": 0.699,
+        "maxReadingTranslucency": 0.301,
         "frameCaps": {}
       }
     }
