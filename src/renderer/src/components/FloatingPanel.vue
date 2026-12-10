@@ -93,10 +93,18 @@ function captureGeometry(): void {
 }
 
 const floatingWidth = computed(() =>
-  props.panel.collapsed ? Math.min(280, props.panel.width) : resizing.value ? live.width : props.panel.width
+  props.panel.collapsed
+    ? Math.min(280, props.panel.width)
+    : resizing.value
+      ? Math.max(FLOATING_PANEL_MIN_WIDTH, live.width)
+      : Math.max(FLOATING_PANEL_MIN_WIDTH, props.panel.width)
 )
 const floatingHeight = computed(() =>
-  props.panel.collapsed ? 44 : resizing.value ? live.height : props.panel.height
+  props.panel.collapsed
+    ? 44
+    : resizing.value
+      ? Math.max(FLOATING_PANEL_MIN_HEIGHT, live.height)
+      : Math.max(FLOATING_PANEL_MIN_HEIGHT, props.panel.height)
 )
 const dockWidth = computed(() => (resizing.value ? live.width : props.panel.width))
 const dockHeight = computed(() => (resizing.value ? live.height : props.panel.height))
@@ -605,7 +613,7 @@ onBeforeUnmount(() => {
       </span>
     </header>
 
-    <div v-if="!panel.collapsed || isDocked" class="fp-body">
+    <div class="fp-body" :inert="panel.collapsed && !isDocked">
       <div class="fp-ambient" aria-hidden="true"></div>
       <AiChatPane
         :docked="isDocked"
@@ -650,8 +658,8 @@ onBeforeUnmount(() => {
   position: absolute;
   display: flex;
   flex-direction: column;
-  min-width: 360px;
-  min-height: 220px;
+  min-width: 0;
+  min-height: 0;
   overflow: hidden;
   border: 1px solid color-mix(in srgb, var(--md-border) 82%, transparent);
   border-radius: 16px;
@@ -664,8 +672,8 @@ onBeforeUnmount(() => {
     inset 0 1px 0 rgba(255, 255, 255, 0.08);
   backdrop-filter: blur(18px) saturate(130%);
   transition:
-    width 0.24s cubic-bezier(0.22, 0.8, 0.24, 1),
-    height 0.24s cubic-bezier(0.22, 0.8, 0.24, 1),
+    width 0.3s cubic-bezier(0.33, 0, 0.2, 1),
+    height 0.3s cubic-bezier(0.33, 0, 0.2, 1),
     border-radius 0.2s ease,
     box-shadow 0.18s ease,
     border-color 0.18s ease;
@@ -728,9 +736,12 @@ onBeforeUnmount(() => {
 }
 
 .floating-panel.collapsed {
-  min-height: 44px;
-  height: 44px !important;
+  min-height: 0;
   border-radius: 14px;
+}
+
+.floating-panel.collapsed .fp-body {
+  pointer-events: none;
 }
 
 .fp-header {

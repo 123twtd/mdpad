@@ -294,9 +294,28 @@ function setupLogObservers(): void {
  */
 const INITIAL_VISIBLE_TURNS = 12
 const LOAD_MORE_TURNS = 24
+const HUGE_TURN_CHARS = 600_000
+const LARGE_TURN_CHARS = 180_000
 const visibleTurnLimit = ref(INITIAL_VISIBLE_TURNS)
 const expandedTraceIds = reactive(new Set<string>())
 let loadingEarlier = false
+
+/**
+ * 1.5MB 级对话即使只挂 12 个回合，Markdown 解析和活动块挂载仍然能打出 200ms+ 长任务。
+ * 首屏按正文体积再收一档，用户仍可用“加载更早”或定位条按需扩窗。
+ */
+function initialVisibleLimit(): number {
+  let chars = 0
+  for (const turn of messages.value) {
+    chars += turn.text?.length || 0
+    if (chars > HUGE_TURN_CHARS) return 6
+    for (const item of turn.activity ?? []) {
+      chars += (item.text?.length || 0) + (item.output?.length || 0)
+      if (chars > HUGE_TURN_CHARS) return 6
+    }
+  }
+  return chars > LARGE_TURN_CHARS ? 9 : INITIAL_VISIBLE_TURNS
+}
 
 const visibleTurnStart = computed(() => {
   const list = messages.value
@@ -366,7 +385,7 @@ function pinConversationBottom(): void {
 }
 
 watch(loadedConversationId, () => {
-  visibleTurnLimit.value = INITIAL_VISIBLE_TURNS
+  visibleTurnLimit.value = initialVisibleLimit()
   expandedTraceIds.clear()
   loadingEarlier = false
   outlineWindowStart.value = Number.MAX_SAFE_INTEGER

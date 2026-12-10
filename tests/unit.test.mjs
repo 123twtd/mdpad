@@ -1018,7 +1018,9 @@ test('切走对话不断流：缓存先画、运行态按对话隔离、只有�
   assert.ok(pane.includes('contain-intrinsic-size: auto 520px'), '消息高度估值回退了')
 
   const panel = fs.readFileSync(path.join(process.cwd(), 'src/renderer/src/components/FloatingPanel.vue'), 'utf-8')
-  assert.ok(panel.includes('height 0.24s cubic-bezier'), '浮窗高度切换仍然生硬')
+  assert.ok(panel.includes('height 0.3s cubic-bezier(0.33, 0, 0.2, 1)'), '浮窗高度切换仍然生硬')
+  assert.ok(!panel.includes('height: 44px !important'), '折叠时高度被 !important 钉死，无法过渡')
+  assert.ok(!panel.includes('v-if="!panel.collapsed || isDocked" class="fp-body"'), '折叠会卸载对话正文，展开重新挂载')
 })
 
 test('agentProtocol：坏行一律返回 null，好行原样通过', () => {

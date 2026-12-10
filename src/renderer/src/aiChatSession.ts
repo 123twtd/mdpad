@@ -1860,7 +1860,9 @@ watch(aiActiveConversationId, (id, oldId) => {
 watch(aiConversationRevision, () => {
   const id = aiActiveConversationId.value
   if (!id) return
-  void openConversation(id, true)
+  // 切回已缓存对话时先画内存，不强制读盘：1MB 级 JSON 的解析/校验会卡主线程。
+  // 真正没有缓存（新建、重启）时 openConversation 仍会读盘。
+  void openConversation(id)
 })
 
 watch(
