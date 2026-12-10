@@ -119,6 +119,14 @@ const api: MdPadApi = {
     get: () => invoke('settings:get'),
     set: (patch) => invoke('settings:set', patch)
   },
+  skin: {
+    list: () => invoke('skin:list'),
+    import: () => invoke('skin:import'),
+    importFromPath: (zipPath: string) => invoke('skin:importFromPath', zipPath),
+    remove: (id: string) => invoke('skin:remove', id),
+    export: (id: string, suggestedName: string) => invoke('skin:export', id, suggestedName),
+    template: () => invoke('skin:template')
+  },
   app: {
     getVersion: () => invoke<string>('app:getVersion'),
     getDataDir: () => invoke<string>('app:getDataDir'),

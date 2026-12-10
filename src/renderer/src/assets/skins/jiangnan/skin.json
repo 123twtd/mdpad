@@ -1,0 +1,65 @@
+{
+  "format": "mdpad-skin/1",
+  "id": "jiangnan",
+  "name": "烟雨江南",
+  "version": "1.0.0",
+  "author": "MdPad",
+  "description": "米白底 · 水墨远山 · 剪纸飞鸟",
+  "mode": "light",
+  "colors": {
+    "chrome": "#eef0ee",
+    "sidebar": "#e8eceb",
+    "surface": "#f6f8f7",
+    "editor": "#f3f5f4",
+    "accent": "#4f7a72"
+  },
+  "text": "auto",
+  "code": "auto",
+  "frameVeil": 0.74,
+  "readingVeil": 1,
+  "layers": [
+    {
+      "id": "wallpaper",
+      "plane": "wallpaper",
+      "asset": "assets/wallpaper.jpg",
+      "size": "cover",
+      "position": "center",
+      "repeat": "no-repeat",
+      "opacity": 0.9,
+      "animate": "drift",
+      "speed": 0.5,
+      "parallax": 0.2
+    },
+    {
+      "id": "sidebar-waves",
+      "plane": "frame",
+      "target": "sidebar",
+      "asset": "assets/waves.svg",
+      "repeat": "repeat",
+      "size": "120px 60px",
+      "opacity": 0.09
+    },
+    {
+      "id": "title-waves",
+      "plane": "frame",
+      "target": "title-bar",
+      "asset": "assets/waves.svg",
+      "repeat": "repeat-x",
+      "size": "120px 60px",
+      "position": "left bottom",
+      "opacity": 0.09
+    },
+    {
+      "id": "corner-crane",
+      "plane": "foreground",
+      "asset": "assets/crane.svg",
+      "size": "420px 420px",
+      "position": "right bottom",
+      "repeat": "no-repeat",
+      "opacity": 0.35,
+      "parallax": 1,
+      "animate": "float",
+      "speed": 0.8
+    }
+  ]
+}

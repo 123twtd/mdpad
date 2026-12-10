@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="72" height="72" viewBox="0 0 72 72">
+  <!-- 龙鳞纹：错位排列的弧形鳞片，用作侧栏/标题栏的平铺底纹 -->
+  <g fill="none" stroke="#d9b061" stroke-width="1.2" stroke-linecap="round">
+    <path d="M0 18a18 18 0 0 1 36 0" />
+    <path d="M36 18a18 18 0 0 1 36 0" />
+    <path d="M-18 54a18 18 0 0 1 36 0" />
+    <path d="M18 54a18 18 0 0 1 36 0" />
+    <path d="M54 54a18 18 0 0 1 36 0" />
+    <path d="M6 30a12 12 0 0 1 24 0" opacity="0.55" />
+    <path d="M42 30a12 12 0 0 1 24 0" opacity="0.55" />
+    <path d="M24 66a12 12 0 0 1 24 0" opacity="0.55" />
+  </g>
+</svg>

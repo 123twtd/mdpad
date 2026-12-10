@@ -20,6 +20,9 @@
   --md-font-meta: 11.5px;
   --md-font-body: 12px;
   --md-font-title: 14px;
+
+  /* 阅读区底色：默认等于编辑区底色；皮肤开启「阅读区透出底图」时会把它换成半透明 */
+  --md-reading-bg: var(--md-editor-bg);
 }
 
 ::selection {
@@ -71,7 +74,7 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: var(--md-editor-bg);
+  background: var(--md-reading-bg);
 }
 
 .workspace-row {
@@ -110,7 +113,7 @@
   flex-direction: column;
   overflow: hidden;
   min-width: 0;
-  background: var(--md-editor-bg);
+  background: var(--md-reading-bg);
 }
 
 /*

@@ -359,7 +359,7 @@ onUnmounted(() => {
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  background: var(--md-editor-bg);
+  background: var(--md-reading-bg);
 }
 
 .split-editor-head {

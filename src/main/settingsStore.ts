@@ -11,6 +11,8 @@ import {
   clampSidebarWidth
 } from '../shared/defaults'
 import { readJsonFile, writeJsonFile } from './jsonStore'
+import { installedSkinIds } from './skinStore'
+import { BUNDLED_PATTERN_SKIN_IDS } from '../shared/skinManifest.mjs'
 
 /** 与 src/shared/types.ts 的 DarkPalette 联合类型保持一致；旧版本字段名保留，实际承载完整主题预设 id。 */
 const DARK_PALETTES: DarkPalette[] = [
@@ -33,6 +35,16 @@ const DARK_PALETTES: DarkPalette[] = [
 ]
 
 const APP_ICON_VARIANTS: AppIconVariant[] = ['a', 'b', 'c', 'd', 'e', 'f']
+
+/** 内置 16 套 + 随包分发的图案皮肤 + 已安装的自定义皮肤都算合法 id */
+function isKnownPalette(value: unknown): boolean {
+  if (typeof value !== 'string' || !value) return false
+  return (
+    DARK_PALETTES.includes(value as DarkPalette) ||
+    BUNDLED_PATTERN_SKIN_IDS.includes(value) ||
+    installedSkinIds().includes(value)
+  )
+}
 
 const SIDEBAR_MODULE_ORDERS: SidebarModuleOrder[] = [
   'ai-category-history',
@@ -228,9 +240,19 @@ export function normalizeSettings(input: Partial<AppSettings>): AppSettings {
     appIcon: APP_ICON_VARIANTS.includes(merged.appIcon as AppIconVariant)
       ? (merged.appIcon as AppIconVariant)
       : DEFAULT_SETTINGS.appIcon,
-    darkPalette: DARK_PALETTES.includes(merged.darkPalette as DarkPalette)
+    darkPalette: isKnownPalette(merged.darkPalette)
       ? (merged.darkPalette as DarkPalette)
       : DEFAULT_SETTINGS.darkPalette,
+    skinReadingTranslucent: booleanOr(
+      merged.skinReadingTranslucent,
+      DEFAULT_SETTINGS.skinReadingTranslucent
+    ),
+    skinPatterns: booleanOr(merged.skinPatterns, DEFAULT_SETTINGS.skinPatterns),
+    skinForeground: booleanOr(merged.skinForeground, DEFAULT_SETTINGS.skinForeground),
+    skinMotion:
+      merged.skinMotion === 'off' || merged.skinMotion === 'idle' || merged.skinMotion === 'always'
+        ? merged.skinMotion
+        : DEFAULT_SETTINGS.skinMotion,
     defaultViewMode: isViewMode(merged.defaultViewMode)
       ? merged.defaultViewMode
       : DEFAULT_SETTINGS.defaultViewMode,

@@ -19,6 +19,7 @@ import App from './App.vue'
 import './assets/main.css'
 import './assets/themes.css'
 import './assets/theme-atmosphere.css'
+import './assets/skin-layers.css'
 
 // Element Plus 第一次挂载锁屏/虚拟列表时才测量滚动条宽度，读 offsetWidth 会强制整页布局。
 // 等 9 个标签和工作区都挂满再量，会打出 200ms 级长任务；趁 #app 还是空的先量一次。

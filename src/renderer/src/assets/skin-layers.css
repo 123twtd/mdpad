@@ -1,0 +1,181 @@
+/* ==========================================================================
+   MdPad 皮肤图层（壁纸 / 框架图案 / 阅读区透底 / 前景装饰）
+   图层由 src/renderer/src/lib/skinLayers.ts 按皮肤清单动态挂载，这里只放静态规则。
+   约定：
+   1. 壁纸层与框架层永远在文字之下；前景层压在文字之上，但 pointer-events: none。
+   2. 阅读区默认完全不透明，只有打开「阅读区透出底图」时才把 --md-reading-bg 换成半透明。
+   3. 动效默认暂停：皮肤动效策略为 idle 时，只在 md-fx-idle / md-fx-busy 下运行；
+      prefers-reduced-motion 一律关闭。
+   ========================================================================== */
+
+/* ---------- 宿主 ---------- */
+
+.md-skin-host-wallpaper,
+.md-skin-host-foreground {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.md-skin-host-wallpaper {
+  z-index: -1;
+}
+
+.md-skin-host-foreground {
+  z-index: 30;
+}
+
+/* 有壁纸时：容器自身不再铺底色，框架表面改成半透明叠在底图上 */
+html.md-skin-wallpaper .app-container {
+  background: transparent;
+  isolation: isolate;
+}
+
+html.md-skin-wallpaper {
+  --md-chrome-bg: color-mix(in srgb, var(--md-skin-chrome) var(--md-skin-frame-veil, 82%), transparent);
+  --md-sidebar-bg: color-mix(in srgb, var(--md-skin-sidebar) var(--md-skin-frame-veil, 82%), transparent);
+  --md-surface: color-mix(in srgb, var(--md-skin-surface) var(--md-skin-frame-veil, 82%), transparent);
+}
+
+/* 阅读区透出底图（可关）：正文底色变成半透明，由 --md-skin-reading-veil 控制下限 */
+html.md-skin-wallpaper.md-skin-reading-translucent {
+  --md-reading-bg: color-mix(in srgb, var(--md-editor-bg) var(--md-skin-reading-veil, 86%), transparent);
+}
+
+/* 卡片之间的留白没有任何文字：让底图在这里完全透出，
+   还原参考图那种「整窗插画 + 不透明内容卡片」的观感（框架表面仍然按 veil 压住）。 */
+html.md-skin-wallpaper .app-container .app-body,
+html.md-skin-wallpaper .app-container .workspace-shell {
+  background: transparent;
+}
+
+/* 框架层要压在自身背景之上、文字之下，需要独立层叠上下文 */
+html.md-skin-layers .title-bar,
+html.md-skin-layers .sidebar,
+html.md-skin-layers .status-bar,
+html.md-skin-layers .empty-state {
+  isolation: isolate;
+}
+
+/* ---------- 图层 ---------- */
+
+.md-skin-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  opacity: var(--md-layer-opacity, 1);
+  mix-blend-mode: var(--md-layer-blend, normal);
+  transform: translate3d(
+    calc(var(--md-px, 0px) * var(--md-layer-depth, 0)),
+    calc(var(--md-py, 0px) * var(--md-layer-depth, 0)),
+    0
+  );
+  will-change: transform;
+}
+
+/* 框架层：压在宿主自身背景之上、文字之下 */
+.md-skin-layer.is-behind {
+  z-index: -1;
+}
+
+.md-skin-layer-art {
+  position: absolute;
+  inset: 0;
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: cover;
+  animation-play-state: paused;
+  will-change: transform, opacity;
+}
+
+/* 有循环动效的图层向外放大一圈，位移时不会露边 */
+.md-skin-layer-art.is-animated {
+  inset: -8%;
+}
+
+/* ---------- 动效 ---------- */
+
+@keyframes md-skin-drift {
+  0%,
+  100% {
+    transform: translate3d(-1.6%, -1.2%, 0) scale(1.02);
+  }
+  50% {
+    transform: translate3d(1.6%, 1.2%, 0) scale(1.06);
+  }
+}
+
+@keyframes md-skin-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.5;
+  }
+}
+
+@keyframes md-skin-float {
+  0%,
+  100% {
+    transform: translate3d(0, -1.4%, 0);
+  }
+  50% {
+    transform: translate3d(0, 1.4%, 0);
+  }
+}
+
+@keyframes md-skin-scan {
+  0% {
+    background-position-y: 0;
+  }
+  100% {
+    background-position-y: 96px;
+  }
+}
+
+@keyframes md-skin-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.md-skin-layer-art[data-animate='drift'] {
+  animation: md-skin-drift calc(36s / var(--md-layer-speed, 1)) ease-in-out infinite;
+}
+.md-skin-layer-art[data-animate='breathe'] {
+  animation: md-skin-breathe calc(9s / var(--md-layer-speed, 1)) ease-in-out infinite;
+}
+.md-skin-layer-art[data-animate='float'] {
+  animation: md-skin-float calc(11s / var(--md-layer-speed, 1)) ease-in-out infinite;
+}
+.md-skin-layer-art[data-animate='scan'] {
+  animation: md-skin-scan calc(7s / var(--md-layer-speed, 1)) linear infinite;
+}
+.md-skin-layer-art[data-animate='spin'] {
+  animation: md-skin-spin calc(120s / var(--md-layer-speed, 1)) linear infinite;
+}
+
+/* 动效策略：off 全停；idle 只在闲置与 AI 生成时跑；always 常开 */
+html.md-skin-motion-always .md-skin-layer-art {
+  animation-play-state: running;
+}
+
+html.md-skin-motion-idle.md-fx-idle .md-skin-layer-art,
+html.md-skin-motion-idle.md-fx-busy .md-skin-layer-art {
+  animation-play-state: running;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .md-skin-layer-art {
+    animation: none !important;
+  }
+  .md-skin-layer {
+    transform: none !important;
+  }
+}

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60" viewBox="0 0 120 60">
+  <!-- 水纹：侧栏平铺的细波线 -->
+  <g fill="none" stroke="#5b6b73" stroke-width="1.1" stroke-linecap="round">
+    <path d="M0 14c10-8 20-8 30 0s20 8 30 0 20-8 30 0 20 8 30 0" opacity="0.55" />
+    <path d="M-15 34c10-8 20-8 30 0s20 8 30 0 20-8 30 0 20 8 30 0 20-8 30 0" opacity="0.4" />
+    <path d="M0 54c10-8 20-8 30 0s20 8 30 0 20-8 30 0 20 8 30 0" opacity="0.28" />
+  </g>
+</svg>

@@ -1290,7 +1290,7 @@ onUnmounted(() => {
   flex: 1;
   overflow: hidden;
   height: 100%;
-  background: var(--md-editor-bg);
+  background: var(--md-reading-bg);
   container-type: inline-size;
 }
 

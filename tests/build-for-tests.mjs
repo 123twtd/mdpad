@@ -32,6 +32,8 @@ const entries = {
   settingsStore: 'src/main/settingsStore.ts',
   modelCatalog: 'src/main/modelCatalog.ts',
   versionCompare: 'src/shared/versionCompare.ts',
+  skinManifest: 'src/shared/skinManifest.mjs',
+  skinStore: 'src/main/skinStore.ts',
   // 依赖 electron，只能在 electron 进程里跑（tests/image-copy-probe.cjs）
   imageTools: 'src/main/imageTools.ts'
 }

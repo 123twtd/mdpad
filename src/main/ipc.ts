@@ -16,6 +16,13 @@ import {
 import { loadCategories, saveCategories, renameCategoryFile } from './categoryStore'
 import { getSettings, setSettings } from './settingsStore'
 import {
+  buildTemplateZip,
+  exportInstalledSkin,
+  importSkinZip,
+  listInstalledSkins,
+  removeInstalledSkin
+} from './skinStore'
+import {
   getAgentConfig,
   setAgentConfig,
   startAgentRun,
@@ -504,6 +511,48 @@ export function registerIpc(win: BrowserWindow): void {
     // 图标是唯一需要主进程立即生效的设置项：主题由渲染层 CSS 自己应用
     applyAppIcon(BrowserWindow.fromWebContents(e.sender), updated.appIcon)
     return updated
+  })
+
+  /* ---------- 自定义皮肤包 ---------- */
+  ipcMain.handle('skin:list', () => listInstalledSkins())
+  ipcMain.handle('skin:import', async (e) => {
+    const win = BrowserWindow.fromWebContents(e.sender)
+    const result = await dialog.showOpenDialog(win!, {
+      title: '导入皮肤包',
+      properties: ['openFile'],
+      filters: [{ name: 'MdPad 皮肤包', extensions: ['zip'] }]
+    })
+    if (result.canceled || result.filePaths.length === 0) return null
+    return importSkinZip(result.filePaths[0])
+  })
+  ipcMain.handle('skin:importFromPath', (_e, zipPath: unknown) =>
+    importSkinZip(typeof zipPath === 'string' ? zipPath : '')
+  )
+  ipcMain.handle('skin:remove', (_e, id: unknown) =>
+    removeInstalledSkin(typeof id === 'string' ? id : '')
+  )
+  ipcMain.handle('skin:export', async (e, id: unknown, suggestedName: unknown) => {
+    const skinId = typeof id === 'string' ? id : ''
+    if (!skinId) return null
+    const win = BrowserWindow.fromWebContents(e.sender)
+    const result = await dialog.showSaveDialog(win!, {
+      title: '导出皮肤包',
+      defaultPath: typeof suggestedName === 'string' && suggestedName ? suggestedName : `${skinId}.zip`,
+      filters: [{ name: 'MdPad 皮肤包', extensions: ['zip'] }]
+    })
+    if (result.canceled || !result.filePath) return null
+    return exportInstalledSkin(skinId, result.filePath) ? result.filePath : null
+  })
+  ipcMain.handle('skin:template', async (e) => {
+    const win = BrowserWindow.fromWebContents(e.sender)
+    const result = await dialog.showSaveDialog(win!, {
+      title: '导出皮肤包模板',
+      defaultPath: 'mdpad-skin-template.zip',
+      filters: [{ name: 'MdPad 皮肤包', extensions: ['zip'] }]
+    })
+    if (result.canceled || !result.filePath) return null
+    buildTemplateZip(result.filePath)
+    return result.filePath
   })
 
   /* ---------- 应用信息 ---------- */

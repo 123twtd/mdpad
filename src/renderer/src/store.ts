@@ -4,6 +4,8 @@ import { detectFileCategory } from './utils/fileCategory'
 import { DEFAULT_SETTINGS, clampSidebarWidth } from '../../shared/defaults'
 import { normalizePathKey } from '../../shared/pathUtils'
 import { isOfficeFile } from './lib/officePreview'
+import { skinById, skinMode } from './lib/skinRegistry'
+import { applySkinLayers } from './lib/skinLayers'
 
 /** 全局状态管理 */
 
@@ -185,13 +187,36 @@ export async function updateSettings(patch: Partial<AppSettings>): Promise<void>
   const updated = await window.mdpad.settings.set(patch)
   settings.value = updated
   if (patch.theme || patch.darkPalette) applyTheme(updated.theme)
+  // 皮肤图层相关开关（图案 / 阅读区透底 / 前景 / 动效）不需要重算主题，但要重挂图层
+  if (
+    'skinPatterns' in patch ||
+    'skinReadingTranslucent' in patch ||
+    'skinForeground' in patch ||
+    'skinMotion' in patch
+  ) {
+    syncSkinLayers()
+  }
   // 侧边栏三项在 settings 之外另有独立 ref，任何来源的修改（设置面板、恢复默认）
   // 都要同步回来，否则界面不会跟随变化
   syncSidebarState(patch)
   if ('floatingPanels' in patch) syncFloatingPanels()
 }
 
-function applyTheme(theme: 'light' | 'dark' | 'system'): void {
+/** 当前实际生效的皮肤 id（模式回退之后的结果） */
+export const activeSkinId = ref('')
+
+/** 按当前设置重挂皮肤图层 */
+export function syncSkinLayers(): void {
+  applySkinLayers({
+    skin: skinById(activeSkinId.value),
+    patterns: settings.value.skinPatterns,
+    readingTranslucent: settings.value.skinReadingTranslucent,
+    foreground: settings.value.skinForeground,
+    motion: settings.value.skinMotion
+  })
+}
+
+export function applyTheme(theme: 'light' | 'dark' | 'system'): void {
   const html = document.documentElement
   let dark = false
   if (theme === 'system') {
@@ -201,24 +226,25 @@ function applyTheme(theme: 'light' | 'dark' | 'system'): void {
   }
 
   const preset = settings.value.darkPalette || 'minimal-void'
-  // 浅色主题只在浅色模式下挂载；系统模式跟随系统时自动落到同模式的主题，
-  // 避免出现“浅色主题 id + 深色底色”的半套状态。默认皮肤是纯白纯黑：
-  // 浅色落到 minimal-void，深色落到 void。
-  const effectivePreset = dark
-    ? LIGHT_THEME_PRESETS.has(preset)
-      ? 'void'
-      : preset
-    : LIGHT_THEME_PRESETS.has(preset)
+  // 皮肤只在同模式下挂载；模式对不上时落到该模式的默认皮肤（纯白 / 纯黑）。
+  // 自定义皮肤与内置皮肤走同一套模式判断。
+  const presetMode = skinMode(preset)
+  const effectivePreset =
+    presetMode && presetMode === (dark ? 'dark' : 'light')
       ? preset
-      : 'minimal-void'
+      : dark
+        ? 'void'
+        : 'minimal-void'
 
   html.classList.toggle('dark', dark)
   html.dataset.darkPalette = effectivePreset
+  activeSkinId.value = effectivePreset
   isDarkTheme.value = dark
+  syncSkinLayers()
 }
 
 /** 与设置面板共用：这些 id 属于浅色主题。 */
-const LIGHT_THEME_PRESETS = new Set(['minimal-void', 'cream-soft', 'editorial', 'newsprint', 'blueprint', 'ink-wash'])
+export const LIGHT_THEME_PRESETS = new Set(['minimal-void', 'cream-soft', 'editorial', 'newsprint', 'blueprint', 'ink-wash'])
 
 /** 当前是否为深色主题（跟随系统时会自动更新） */
 export const isDarkTheme = ref(false)

@@ -1382,7 +1382,7 @@ watch(() => props.tab.fileCategory, (next) => {
   flex: 1;
   min-height: 0;
   overflow: hidden;
-  background: var(--md-editor-bg);
+  background: var(--md-reading-bg);
 }
 
 .editor-pane :deep(.cm-ai-diff-add) {
@@ -1466,7 +1466,7 @@ watch(() => props.tab.fileCategory, (next) => {
 
 .editor-pane :deep(.cm-gutters) {
   border-right: 1px solid var(--md-border);
-  background: var(--md-editor-bg);
+  background: var(--md-reading-bg);
 }
 
 .editor-pane :deep(.cm-activeLineGutter) {

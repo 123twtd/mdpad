@@ -6,6 +6,7 @@ import { registerIpc } from './ipc'
 import { initHistoryStore } from './historyStore'
 import { initCategoryStore } from './categoryStore'
 import { initSettingsStore, getSettings, setSettings } from './settingsStore'
+import { initSkinStore } from './skinStore'
 import { initAgentBridge, disposeAgentBridge } from './agentBridge'
 import { initAgentStore } from './agentProjects'
 import { resolveIconPath } from './appIcon'
@@ -159,6 +160,7 @@ if (!gotLock) {
 } else {
   // 只有主实例才碰存储，避免第二实例在旧实例假死时改写同一份数据。
   initSettingsStore(userDataDir)
+initSkinStore(userDataDir)
   initHistoryStore(userDataDir)
   initCategoryStore(userDataDir, () => {
     mainWindow?.webContents.send('category:changed')
@@ -253,28 +255,36 @@ function setupContentSecurityPolicy(): void {
 function createWindow(): void {
   const settings = getSettings()
   const { windowBounds, maximized } = settings
-  const darkBackgrounds = {
-    mist: '#0e1416',
-    graphite: '#0c0c0d',
-    midnight: '#0a1020',
-    warm: '#12100e',
-    void: '#08090a',
-    starship: '#050a18',
-    gothic: '#0a0908',
-    synth: '#0b0813',
-    cyber: '#04110f',
-    terminal: '#061006',
-    'minimal-void': '#f7f7f8',
-    'cream-soft': '#ece7e0',
-    editorial: '#fdfdfb',
-    newsprint: '#f2eee2',
-    blueprint: '#eef4f8',
-    'ink-wash': '#f6f2ea'
+  // 窗口底色与皮肤 chrome 对齐，避免启动瞬间闪白/闪黑；自定义皮肤没有登记时用中性色兜底
+  const skinBackgrounds: Record<string, string> = {
+    'minimal-void': '#ffffff',
+    'cream-soft': '#f3eee6',
+    editorial: '#f6f4ef',
+    newsprint: '#ece7d9',
+    blueprint: '#e8eff6',
+    'ink-wash': '#f1ebdd',
+    void: '#000000',
+    starship: '#050b18',
+    gothic: '#0b0907',
+    synth: '#0b0816',
+    cyber: '#03100d',
+    terminal: '#040c04',
+    mist: '#0e1517',
+    graphite: '#101012',
+    midnight: '#0a1124',
+    warm: '#15110e'
   }
-  const initialBackground =
+  const lightSkinIds = new Set(['minimal-void', 'cream-soft', 'editorial', 'newsprint', 'blueprint', 'ink-wash'])
+  const dark =
     settings.theme === 'dark' || (settings.theme === 'system' && nativeTheme.shouldUseDarkColors)
-      ? darkBackgrounds[settings.darkPalette] ?? darkBackgrounds.mist
-      : '#f5f7fa'
+  const effectiveSkin = lightSkinIds.has(settings.darkPalette)
+    ? dark
+      ? 'void'
+      : settings.darkPalette
+    : dark
+      ? settings.darkPalette
+      : 'minimal-void'
+  const initialBackground = skinBackgrounds[effectiveSkin] ?? (dark ? '#101010' : '#ffffff')
 
   mainWindow = new BrowserWindow({
     width: windowBounds.width,

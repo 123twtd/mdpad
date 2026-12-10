@@ -1,7 +1,17 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { settings, updateSettings, historyList, loadHistory, resetAppSettings, settingsGroup, isDarkTheme } from '../store'
+import { settings, updateSettings, historyList, loadHistory, resetAppSettings, settingsGroup, isDarkTheme, syncSkinLayers, activeSkinId } from '../store'
+import {
+  bundledSkins,
+  extraSkins,
+  skinMode,
+  importSkinPackage,
+  removeSkinPackage,
+  exportSkinPackage,
+  exportSkinTemplate
+} from '../lib/skinRegistry'
+import type { InstalledSkin } from '../../../shared/types'
 import AppIcon from './AppIcon.vue'
 import UpdateDialog from './UpdateDialog.vue'
 import type {
@@ -140,12 +150,100 @@ const lastDarkTheme = ref<DarkPalette>('graphite')
 watch(
   () => settings.value.darkPalette,
   (value) => {
-    const preset = THEME_PRESETS.find((item) => item.value === value)
-    if (preset?.mode === 'light') lastLightTheme.value = value
-    else if (preset?.mode === 'dark') lastDarkTheme.value = value
+    const mode = skinMode(value)
+    if (mode === 'light') lastLightTheme.value = value
+    else if (mode === 'dark') lastDarkTheme.value = value
   },
   { immediate: true }
 )
+
+/** 带图层的皮肤（随包分发 + 用户导入），只列当前明暗模式下的 */
+const patternSkins = computed<InstalledSkin[]>(() =>
+  extraSkins.value.filter((skin) => skin.mode === (isDarkTheme.value ? 'dark' : 'light'))
+)
+
+const isBundledSkin = (id: string): boolean => bundledSkins.some((skin) => skin.id === id)
+
+/** 当前皮肤的底图对比度撑不住正文透底时，锁掉这个开关并说明原因 */
+const readingTranslucentBlocked = computed<boolean>(() => {
+  const skin = extraSkins.value.find((item) => item.id === activeSkinId.value)
+  if (!skin) return false
+  return (skin.limits?.minReadingVeil ?? 1) >= 0.999
+})
+
+/** 缩略图：优先用清单里的 previewAsset，否则取壁纸图层 */
+function skinThumb(skin: InstalledSkin): string | null {
+  if (skin.previewAsset && skin.assets[skin.previewAsset]) return skin.assets[skin.previewAsset]
+  const layer = skin.layers.find((item) => item.plane === 'wallpaper') ?? skin.layers[0]
+  return layer ? (skin.assets[layer.asset] ?? null) : null
+}
+
+function applyPatternSkin(skin: InstalledSkin): void {
+  if (skin.mode === 'light') lastLightTheme.value = skin.id
+  else lastDarkTheme.value = skin.id
+  void updateSettings({ theme: skin.mode, darkPalette: skin.id })
+}
+
+const skinBusy = ref(false)
+
+async function onImportSkin(): Promise<void> {
+  if (skinBusy.value) return
+  skinBusy.value = true
+  try {
+    const result = await importSkinPackage()
+    if (!result) return
+    if (result.ok && result.skin) {
+      ElMessage.success(`已导入「${result.skin.name}」`)
+      syncSkinLayers()
+      return
+    }
+    ElMessage.error(result.errors.join('；') || '皮肤包校验未通过')
+  } finally {
+    skinBusy.value = false
+  }
+}
+
+async function onRemoveSkin(skin: InstalledSkin): Promise<void> {
+  try {
+    await ElMessageBox.confirm(`删除皮肤「${skin.name}」？包内素材会一并删除。`, '删除皮肤', {
+      type: 'warning',
+      confirmButtonText: '删除',
+      cancelButtonText: '取消'
+    })
+  } catch {
+    return
+  }
+  const ok = await removeSkinPackage(skin.id)
+  if (!ok) {
+    ElMessage.error('删除失败')
+    return
+  }
+  // 正在用这套皮肤时退回到该模式的默认皮肤
+  if (settings.value.darkPalette === skin.id) {
+    await updateSettings({
+      darkPalette: skin.mode === 'dark' ? 'void' : 'minimal-void'
+    })
+  } else {
+    syncSkinLayers()
+  }
+  ElMessage.success('已删除')
+}
+
+async function onExportSkin(skin: InstalledSkin): Promise<void> {
+  const path = await exportSkinPackage(skin.id)
+  if (path) ElMessage.success(`已导出到 ${path}`)
+}
+
+async function onExportTemplate(): Promise<void> {
+  const path = await exportSkinTemplate()
+  if (path) ElMessage.success(`模板已导出到 ${path}`)
+}
+
+const SKIN_MOTION_OPTIONS: Array<{ value: 'off' | 'idle' | 'always'; label: string }> = [
+  { value: 'off', label: '关' },
+  { value: 'idle', label: '闲置与生成时' },
+  { value: 'always', label: '始终' }
+]
 
 function applyThemePreset(preset: (typeof THEME_PRESETS)[number]): void {
   if (preset.mode === 'light') lastLightTheme.value = preset.value
@@ -554,6 +652,146 @@ async function purgeMissing(): Promise<void> {
                 <span v-if="settings.darkPalette === preset.value" class="theme-current">当前</span>
               </button>
             </div>
+          </div>
+          <div class="theme-section theme-block">
+            <div class="theme-section-head">
+              <div>
+                <strong>图案皮肤</strong>
+                <span>整窗底图 + 框架纹样 + 前景装饰；图案只落在框架与底图上，正文默认不透明</span>
+              </div>
+              <div class="skin-actions">
+                <button type="button" class="skin-btn" :disabled="skinBusy" @click="onImportSkin">
+                  <AppIcon name="folder-open" :size="13" /><span>导入皮肤包</span>
+                </button>
+                <button type="button" class="skin-btn" @click="onExportTemplate">
+                  <AppIcon name="download" :size="13" /><span>下载模板</span>
+                </button>
+              </div>
+            </div>
+            <div class="skin-toggles">
+              <div class="row">
+                <div class="row-label">
+                  <span>皮肤图案</span>
+                  <span class="row-hint">关掉后所有图层不挂载，皮肤退回纯色</span>
+                </div>
+                <el-switch
+                  :model-value="settings.skinPatterns"
+                  @update:model-value="(v: any) => patch('skinPatterns', !!v)"
+                />
+              </div>
+              <div class="row">
+                <div class="row-label">
+                  <span>阅读区透出底图</span>
+                  <span class="row-hint">
+                    {{
+                      readingTranslucentBlocked
+                        ? '当前皮肤底图对比度不够，透底会破坏正文可读性，已自动锁定'
+                        : '打开后正文区半透，能看到底图；默认关闭以保证阅读对比度'
+                    }}
+                  </span>
+                </div>
+                <el-switch
+                  :model-value="settings.skinReadingTranslucent"
+                  :disabled="!settings.skinPatterns || readingTranslucentBlocked"
+                  @update:model-value="(v: any) => patch('skinReadingTranslucent', !!v)"
+                />
+              </div>
+              <div class="row">
+                <div class="row-label">
+                  <span>前景装饰层</span>
+                  <span class="row-hint">压在文字之上的装饰（祥云、飞鸟等），会随鼠标轻微视差移动</span>
+                </div>
+                <el-switch
+                  :model-value="settings.skinForeground"
+                  :disabled="!settings.skinPatterns"
+                  @update:model-value="(v: any) => patch('skinForeground', !!v)"
+                />
+              </div>
+              <div class="row">
+                <div class="row-label">
+                  <span>图案动效</span>
+                  <span class="row-hint">闲置与生成时：只在无操作或 AI 生成中才动</span>
+                </div>
+                <div class="appearance-segment" role="radiogroup" aria-label="图案动效">
+                  <button
+                    v-for="opt in SKIN_MOTION_OPTIONS"
+                    :key="opt.value"
+                    type="button"
+                    :class="{ active: settings.skinMotion === opt.value }"
+                    :aria-checked="settings.skinMotion === opt.value"
+                    role="radio"
+                    @click="patch('skinMotion', opt.value)"
+                  >
+                    <span>{{ opt.label }}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+            <div v-if="patternSkins.length" class="skin-gallery">
+              <div
+                v-for="skin in patternSkins"
+                :key="skin.id"
+                class="skin-card"
+                :class="{ active: settings.darkPalette === skin.id }"
+              >
+                <button
+                  type="button"
+                  class="skin-card-main"
+                  :aria-pressed="settings.darkPalette === skin.id"
+                  :title="skin.description || skin.name"
+                  @click="applyPatternSkin(skin)"
+                >
+                  <span
+                    class="skin-thumb"
+                    :style="{
+                      background: skin.swatch.swatch,
+                      '--tt-panel': skin.swatch.panel,
+                      '--tt-text': skin.swatch.text,
+                      '--tt-accent': skin.swatch.accent
+                    }"
+                  >
+                    <img v-if="skinThumb(skin)" :src="skinThumb(skin)!" alt="" draggable="false" />
+                    <span class="tt-top"></span>
+                    <span class="tt-side"></span>
+                    <span class="tt-body">
+                      <span class="tt-title"></span>
+                      <span class="tt-sub"></span>
+                      <span class="tt-row">
+                        <span class="tt-card"></span>
+                        <span class="tt-card"></span>
+                        <span class="tt-card"></span>
+                      </span>
+                      <span class="tt-line"></span>
+                      <span class="tt-line short"></span>
+                    </span>
+                  </span>
+                  <span class="theme-info">
+                    <span class="theme-name">{{ skin.name }}</span>
+                    <span class="theme-note">
+                      {{ isBundledSkin(skin.id) ? '随包' : '自定义' }} · {{ skin.layers.length }} 个图层{{
+                        skin.author ? ` · ${skin.author}` : ''
+                      }}
+                    </span>
+                  </span>
+                  <span v-if="settings.darkPalette === skin.id" class="theme-current">当前</span>
+                </button>
+                <div class="skin-card-tools">
+                  <button type="button" class="skin-icon-btn" title="导出为 zip" @click="onExportSkin(skin)">
+                    <AppIcon name="download" :size="13" />
+                  </button>
+                  <button
+                    v-if="!isBundledSkin(skin.id)"
+                    type="button"
+                    class="skin-icon-btn"
+                    title="删除"
+                    @click="onRemoveSkin(skin)"
+                  >
+                    <AppIcon name="trash" :size="13" />
+                  </button>
+                </div>
+              </div>
+            </div>
+            <p v-else class="skin-empty">当前模式下没有图案皮肤。导入一个 .zip 皮肤包，或切换明暗模式看看另一组。</p>
           </div>
           <div class="theme-section">
             <div class="theme-section-head">
@@ -2090,4 +2328,143 @@ async function purgeMissing(): Promise<void> {
 }
 
 @media (max-width: 720px) { .cap-mode-grid { grid-template-columns: 1fr; } }
+
+/* ---------- 图案皮肤 ---------- */
+.skin-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.skin-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--md-line);
+  border-radius: 6px;
+  background: var(--md-surface);
+  color: var(--el-text-color-primary);
+  font: inherit;
+  font-size: var(--md-font-caption);
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.skin-btn:hover:not(:disabled) {
+  border-color: var(--el-color-primary);
+  background: var(--el-fill-color-light);
+}
+
+.skin-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.skin-toggles {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 6px;
+}
+
+.skin-gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.skin-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid transparent;
+  border-radius: var(--md-radius-sm);
+  background: var(--md-surface);
+  transition: border-color 0.15s, background 0.15s, transform 0.15s;
+}
+
+.skin-card:hover {
+  border-color: var(--md-line);
+  transform: translateY(-1px);
+}
+
+.skin-card.active {
+  border-color: var(--tt-accent, var(--el-color-primary));
+  background: var(--el-fill-color-light);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--tt-accent, var(--el-color-primary)) 32%, transparent);
+}
+
+.skin-card-main {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 7px 7px 4px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.skin-thumb {
+  position: relative;
+  display: block;
+  height: 64px;
+  overflow: hidden;
+  border: 1px solid rgba(127, 127, 127, 0.22);
+  border-radius: 6px;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.2);
+}
+
+.skin-thumb > img {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.skin-thumb .tt-top,
+.skin-thumb .tt-side,
+.skin-thumb .tt-body {
+  z-index: 1;
+}
+
+.skin-card-tools {
+  display: flex;
+  justify-content: flex-end;
+  gap: 2px;
+  padding: 0 5px 5px;
+}
+
+.skin-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--el-text-color-secondary);
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.skin-icon-btn:hover {
+  background: var(--el-fill-color);
+  color: var(--el-text-color-primary);
+}
+
+.skin-empty {
+  margin: 10px 0 0;
+  color: var(--el-text-color-secondary);
+  font-size: var(--md-font-caption);
+}
 </style>

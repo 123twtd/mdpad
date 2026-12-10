@@ -10,6 +10,7 @@
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,
     "resolveJsonModule": true,
+    "allowJs": true,
     "outDir": "./out",
     "declaration": true,
     "declarationMap": true,
@@ -18,5 +19,10 @@
       "@shared/*": ["./src/shared/*"]
     }
   },
-  "include": ["src/renderer/src/**/*", "src/renderer/src/assets/*.json", "src/shared/**/*"]
+  "include": [
+    "src/renderer/src/**/*",
+    "src/renderer/src/assets/*.json",
+    "src/renderer/src/assets/skins/**/*.json",
+    "src/shared/**/*"
+  ]
 }

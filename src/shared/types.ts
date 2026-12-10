@@ -114,8 +114,8 @@ export interface FloatingPanelState {
   collapsed: boolean
 }
 
-/** 深色模式下的配色方案 */
-export type DarkPalette =
+/** 内置皮肤 id；自定义皮肤包可以带自己的 id，因此类型上允许任意字符串 */
+export type BuiltinSkinId =
   | 'mist'
   | 'graphite'
   | 'midnight'
@@ -133,6 +133,100 @@ export type DarkPalette =
   | 'blueprint'
   | 'ink-wash'
 
+/** 当前皮肤 id：内置 16 套之一，或已安装的自定义皮肤 */
+export type DarkPalette = BuiltinSkinId | (string & {})
+
+/** 皮肤图层所在平面 */
+export type SkinPlane = 'wallpaper' | 'frame' | 'reading' | 'foreground'
+/** 框架平面的落点 */
+export type SkinFrameTarget = 'all' | 'title-bar' | 'sidebar' | 'status-bar' | 'empty-state'
+export type SkinAnimation = 'none' | 'drift' | 'breathe' | 'float' | 'scan' | 'spin'
+
+/** 皮肤包里的一个图层（已通过校验的规范化形态） */
+export interface SkinLayer {
+  id: string
+  plane: SkinPlane
+  target: SkinFrameTarget
+  /** 包内相对路径，如 assets/dragon.svg */
+  asset: string
+  repeat: 'no-repeat' | 'repeat' | 'repeat-x' | 'repeat-y'
+  size: string
+  position: string
+  opacity: number
+  blend: 'normal' | 'multiply' | 'screen' | 'overlay' | 'soft-light' | 'luminosity'
+  /** 视差强度 0–1：鼠标移动时图层跟随的幅度 */
+  parallax: number
+  animate: SkinAnimation
+  speed: number
+}
+
+/** 已安装的自定义皮肤（渲染层直接可用的形态） */
+export interface InstalledSkin {
+  id: string
+  name: string
+  version: string
+  author: string
+  description: string
+  mode: 'light' | 'dark'
+  colors: {
+    chrome: string
+    sidebar: string
+    surface: string
+    editor: string
+    accent: string
+  }
+  /** 阅读区透出底图时的遮罩不透明度（0.5–1） */
+  readingVeil: number
+  /** 框架表面叠在底图上时的不透明度（0.7–1） */
+  frameVeil: number
+  previewAsset: string | null
+  layers: SkinLayer[]
+  /** 已求解的令牌，直接注入 CSS */
+  tokens: Record<string, string>
+  swatch: { swatch: string; panel: string; accent: string; text: string; mode: 'light' | 'dark' }
+  /** 包内素材相对路径 → file:// URL */
+  assets: Record<string, string>
+  /** 对比度收口结果：阅读区遮罩下限 ≥ 1 说明这套底图不允许透底 */
+  limits?: { minFrameVeil: number; minReadingVeil: number; frameCaps: Record<string, number> }
+}
+
+/** 皮肤包清单校验通过后的规范化形态（src/shared/skinManifest.mjs 的返回） */
+export interface ValidatedSkin {
+  format: string
+  id: string
+  name: string
+  version: string
+  author: string
+  description: string
+  mode: 'light' | 'dark'
+  colors: InstalledSkin['colors']
+  text: 'auto' | Record<string, string>
+  code: 'auto' | Record<string, string>
+  readingVeil: number
+  frameVeil: number
+  preview: string | null
+  layers: SkinLayer[]
+  tokens: Record<string, string>
+  swatch: InstalledSkin['swatch']
+  /** 按最坏情况反推的透底上限：纹样透明度与遮罩浓度的收口依据 */
+  limits: {
+    minFrameVeil: number
+    minReadingVeil: number
+    /** 各框架图层按对比度收口后的透明度上限 */
+    frameCaps: Record<string, number>
+  }
+}
+
+export interface SkinImportResult {
+  ok: boolean
+  skin?: InstalledSkin
+  errors: string[]
+  warnings: string[]
+}
+
+/** 图案动效策略：关 / 仅闲置与 AI 生成时 / 始终 */
+export type SkinMotion = 'off' | 'idle' | 'always'
+
 /** 程序图标变体：设置页可切换；e 为默认（米白衬线 M） */
 export type AppIconVariant = 'a' | 'b' | 'c' | 'd' | 'e' | 'f'
 
@@ -146,6 +240,14 @@ export interface AppSettings {
   appIcon: AppIconVariant
   /** 深色模式配色；浅色模式保持不变 */
   darkPalette: DarkPalette
+  /** 阅读区是否透出皮肤底图（默认关闭：正文区保持完全不透明） */
+  skinReadingTranslucent: boolean
+  /** 皮肤图案总开关：关掉后所有图层不挂载，皮肤退回纯色 */
+  skinPatterns: boolean
+  /** 是否启用压在文字之上的前景装饰层 */
+  skinForeground: boolean
+  /** 图案动效策略 */
+  skinMotion: SkinMotion
   defaultViewMode: ViewMode
   fontSize: number
   fontFamily: string
@@ -1009,6 +1111,19 @@ export interface MdPadApi {
   settings: {
     get: () => Promise<AppSettings>
     set: (patch: Partial<AppSettings>) => Promise<AppSettings>
+  }
+  /** 自定义皮肤包：列表 / 导入 / 删除 / 导出 / 模板 */
+  skin: {
+    list: () => Promise<InstalledSkin[]>
+    /** 打开文件选择框导入；返回 null 表示用户取消 */
+    import: () => Promise<SkinImportResult | null>
+    /** 直接从指定路径导入（拖放场景） */
+    importFromPath: (zipPath: string) => Promise<SkinImportResult>
+    remove: (id: string) => Promise<boolean>
+    /** 导出到用户选择的位置；返回 null 表示取消 */
+    export: (id: string, suggestedName: string) => Promise<string | null>
+    /** 导出一份最小可用的皮肤包模板 */
+    template: () => Promise<string | null>
   }
   app: {
     getVersion: () => Promise<string>

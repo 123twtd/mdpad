@@ -8,7 +8,7 @@ import {
   openFileInTab, categoryData, flattenCategories, addFileToCategoryById, saveCategories,
   loadCategories, persistSession, restoreSession, isDarkTheme, historyList, toggleSidebar,
   floatingPanels, toggleFloatingPanel, closeFloatingPanel, updateFloatingPanel, focusFloatingPanel,
-  moveTabByOffset, settingsVisible, openAiWorkbench
+  moveTabByOffset, settingsVisible, openAiWorkbench, applyTheme
 } from './store'
 import type { StartupAnimationVariant, TabInfo } from '../../shared/types'
 import TitleBar from './components/TitleBar.vue'
@@ -42,6 +42,8 @@ import { isImageFile, isImageMime } from './lib/imageEmbed'
 import { requestImageInsert } from './store'
 import { createAiProjectFromCategory } from './aiWorkspace'
 import { startAmbientFx } from './lib/ambientFx'
+import { loadCustomSkins } from './lib/skinRegistry'
+import { startSkinLayerWatcher, stopSkinLayerWatcher } from './lib/skinLayers'
 
 /* ---------- 生命周期 ---------- */
 
@@ -159,6 +161,11 @@ onMounted(async () => {
   filePollTimer = window.setInterval(() => void pollOpenFiles(), 2000)
   // 氛围材质只在 AI 生成中 / 长时间无操作时才跑
   cleanupAmbientFx = startAmbientFx()
+  // 自定义皮肤包：启动时读一次已安装列表，再按当前设置挂图层
+  await loadCustomSkins()
+  // 自定义皮肤列表要等主进程返回，模式回退得重算一次（applyTheme 内部会重挂图层）
+  applyTheme(settings.value.theme)
+  startSkinLayerWatcher()
 })
 
 onUnmounted(() => {
@@ -166,6 +173,7 @@ onUnmounted(() => {
   cleanupRequestClose?.()
   cleanupCategoryChange?.()
   cleanupAmbientFx?.()
+  stopSkinLayerWatcher()
   if (startupHideTimer !== null) {
     window.clearTimeout(startupHideTimer)
     startupHideTimer = null

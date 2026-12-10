@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="420" height="420" viewBox="0 0 420 420">
+  <!-- 剪纸飞鸟：压在界面右下角的前景装饰，随鼠标视差移动 -->
+  <g fill="none" stroke="#4c5a61" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M96 268c46-58 110-92 186-96-34 22-58 52-70 90" stroke-width="2.2" opacity="0.75" />
+    <path d="M150 268c40-30 86-44 136-42-30 16-52 40-62 72" stroke-width="1.8" opacity="0.6" />
+    <path d="M96 268c-18 22-30 48-34 78" stroke-width="1.8" opacity="0.55" />
+    <path d="M96 268c-30-6-56-20-76-42" stroke-width="1.6" opacity="0.45" />
+    <circle cx="126" cy="252" r="4" fill="#4c5a61" opacity="0.6" stroke="none" />
+    <path d="M330 92c22 4 40 16 52 34" stroke-width="1.4" opacity="0.4" />
+    <path d="M352 78c26 6 46 20 60 40" stroke-width="1.2" opacity="0.3" />
+  </g>
+</svg>

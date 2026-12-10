@@ -1,0 +1,65 @@
+{
+  "format": "mdpad-skin/1",
+  "id": "emperor",
+  "name": "帝王金",
+  "version": "1.0.0",
+  "author": "MdPad",
+  "description": "墨黑底 · 暗金龙纹 · 祥云角花",
+  "mode": "dark",
+  "colors": {
+    "chrome": "#120d06",
+    "sidebar": "#17100a",
+    "surface": "#1f170d",
+    "editor": "#130e07",
+    "accent": "#e0b34f"
+  },
+  "text": "auto",
+  "code": "auto",
+  "frameVeil": 0.72,
+  "readingVeil": 1,
+  "layers": [
+    {
+      "id": "wallpaper",
+      "plane": "wallpaper",
+      "asset": "assets/wallpaper.jpg",
+      "size": "cover",
+      "position": "center",
+      "repeat": "no-repeat",
+      "opacity": 0.85,
+      "animate": "drift",
+      "speed": 0.6,
+      "parallax": 0.2
+    },
+    {
+      "id": "sidebar-scales",
+      "plane": "frame",
+      "target": "sidebar",
+      "asset": "assets/scales.svg",
+      "repeat": "repeat",
+      "size": "72px 72px",
+      "opacity": 0.1
+    },
+    {
+      "id": "title-scales",
+      "plane": "frame",
+      "target": "title-bar",
+      "asset": "assets/scales.svg",
+      "repeat": "repeat-x",
+      "size": "56px 56px",
+      "position": "left bottom",
+      "opacity": 0.1
+    },
+    {
+      "id": "corner-cloud",
+      "plane": "foreground",
+      "asset": "assets/cloud.svg",
+      "size": "460px 460px",
+      "position": "right bottom",
+      "repeat": "no-repeat",
+      "opacity": 0.35,
+      "parallax": 1,
+      "animate": "float",
+      "speed": 0.8
+    }
+  ]
+}
