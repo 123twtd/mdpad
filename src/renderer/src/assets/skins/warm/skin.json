@@ -1,0 +1,38 @@
+{
+  "format": "mdpad-skin/1",
+  "id": "warm",
+  "name": "暖砂手账",
+  "version": "1.0.0",
+  "author": "MdPad",
+  "description": "暖砂 · 纸纹",
+  "variants": {
+    "dark": {
+      "colors": {
+        "chrome": "#15110e",
+        "sidebar": "#1c1712",
+        "surface": "#241d17",
+        "editor": "#171310",
+        "accent": "#d2946a"
+      },
+      "tint": [
+        28,
+        0.2
+      ],
+      "fx": "paper"
+    },
+    "light": {
+      "colors": {
+        "chrome": "#f5f3f2",
+        "sidebar": "#efece9",
+        "surface": "#fcfbfb",
+        "editor": "#f8f7f6",
+        "accent": "#8d522b"
+      },
+      "tint": [
+        28,
+        0.2
+      ],
+      "fx": "paper"
+    }
+  }
+}

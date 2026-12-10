@@ -1,0 +1,38 @@
+{
+  "format": "mdpad-skin/1",
+  "id": "gothic",
+  "name": "哥特黑金",
+  "version": "1.0.0",
+  "author": "MdPad",
+  "description": "墨黑 · 双金线",
+  "variants": {
+    "dark": {
+      "colors": {
+        "chrome": "#0b0907",
+        "sidebar": "#120f0b",
+        "surface": "#19150f",
+        "editor": "#0c0a08",
+        "accent": "#cfa861"
+      },
+      "tint": [
+        36,
+        0.22
+      ],
+      "fx": "book"
+    },
+    "light": {
+      "colors": {
+        "chrome": "#f5f4f2",
+        "sidebar": "#efece9",
+        "surface": "#fcfbfb",
+        "editor": "#f8f7f6",
+        "accent": "#8d6a2b"
+      },
+      "tint": [
+        36,
+        0.22
+      ],
+      "fx": "book"
+    }
+  }
+}

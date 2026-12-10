@@ -151,10 +151,10 @@ try {
     await sleep(400)
     let detail = ''
     try {
-      // 主题画廊只显示当前明暗模式；测试先固定浅色，避免跟随系统时落到深色 10 套
+      // 皮肤画廊是统一的一批（随包 18 套 + 导入包）；测试先固定浅色，避免跟随系统时落到深色
       await page.locator('.appearance-segment button', { hasText: '浅色' }).click()
       await sleep(350)
-      await page.locator('.theme-card', { hasText: '奶油柔光' }).click()
+      await page.locator('.skin-card-main', { hasText: '奶油柔光' }).click()
       await sleep(500)
       const layers = await page.locator('.settings-nav').evaluate((nav) => {
         const navStyle = getComputedStyle(nav)
@@ -172,7 +172,7 @@ try {
       detail = `分隔线 ${layers.navBorderWidth} / ${layers.navBorder}`
       return detail
     } finally {
-      const plain = page.locator('.theme-card', { hasText: '极简留白' })
+      const plain = page.locator('.skin-card-main', { hasText: '极简留白' })
       if (await plain.count()) await plain.click().catch(() => {})
       await sleep(300)
       await page.keyboard.press('Escape')
@@ -180,7 +180,7 @@ try {
     }
   })
 
-  await check('设置窗固定外壳：切换分组不位移，外观只显示当前模式 6 套主题', async () => {
+  await check('设置窗固定外壳：切换分组不位移，外观是一个统一皮肤画廊', async () => {
     await openSettingsFromMenu()
     await sleep(400)
     const readFrame = () =>
@@ -190,8 +190,8 @@ try {
       })
     try {
       const before = await readFrame()
-      const cards = await page.locator('.theme-card').count()
-      if (cards !== 6) throw new Error(`外观主题卡=${cards}，应只显示当前模式 6 套`)
+      const cards = await page.locator('.skin-card').count()
+      if (cards !== 18) throw new Error(`外观皮肤卡=${cards}，应是统一画廊里的 18 套随包皮肤`)
       const scroll = await page.locator('.settings-panel').evaluate((el) => ({
         client: el.clientHeight,
         scroll: el.scrollHeight,

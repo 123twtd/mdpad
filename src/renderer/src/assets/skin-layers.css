@@ -3,7 +3,8 @@
    图层由 src/renderer/src/lib/skinLayers.ts 按皮肤清单动态挂载，这里只放静态规则。
    约定：
    1. 壁纸层与框架层永远在文字之下；前景层压在文字之上，但 pointer-events: none。
-   2. 阅读区默认完全不透明，只有打开「阅读区透出底图」时才把 --md-reading-bg 换成半透明。
+   2. 阅读区默认完全不透明；只有「外观」里的透底滑块大于 0 时，才把 --md-reading-bg 换成半透明，
+      遮罩浓度由 skinLayers.ts 运行时写在 html 上的 --md-skin-reading-veil 决定。
    3. 动效默认暂停：皮肤动效策略为 idle 时，只在 md-fx-idle / md-fx-busy 下运行；
       prefers-reduced-motion 一律关闭。
    ========================================================================== */
@@ -38,7 +39,7 @@ html.md-skin-wallpaper {
   --md-surface: color-mix(in srgb, var(--md-skin-surface) var(--md-skin-frame-veil, 82%), transparent);
 }
 
-/* 阅读区透出底图（可关）：正文底色变成半透明，由 --md-skin-reading-veil 控制下限 */
+/* 阅读区透出底图（滑块 > 0 时才生效）：正文底色变成半透明，浓度由 --md-skin-reading-veil 决定 */
 html.md-skin-wallpaper.md-skin-reading-translucent {
   --md-reading-bg: color-mix(in srgb, var(--md-editor-bg) var(--md-skin-reading-veil, 86%), transparent);
 }

@@ -1,0 +1,38 @@
+{
+  "format": "mdpad-skin/1",
+  "id": "graphite",
+  "name": "石墨制图",
+  "version": "1.0.0",
+  "author": "MdPad",
+  "description": "石墨 · 工程网格",
+  "variants": {
+    "dark": {
+      "colors": {
+        "chrome": "#101012",
+        "sidebar": "#161618",
+        "surface": "#1d1d20",
+        "editor": "#111113",
+        "accent": "#82a9d2"
+      },
+      "tint": [
+        220,
+        0.1
+      ],
+      "fx": "grid"
+    },
+    "light": {
+      "colors": {
+        "chrome": "#f3f3f4",
+        "sidebar": "#eaebed",
+        "surface": "#fbfbfb",
+        "editor": "#f6f7f7",
+        "accent": "#315b87"
+      },
+      "tint": [
+        220,
+        0.1
+      ],
+      "fx": "grid"
+    }
+  }
+}

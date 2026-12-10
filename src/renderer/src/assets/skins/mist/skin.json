@@ -1,0 +1,38 @@
+{
+  "format": "mdpad-skin/1",
+  "id": "mist",
+  "name": "雾青玻璃",
+  "version": "1.0.0",
+  "author": "MdPad",
+  "description": "雾青 · 柔光晕",
+  "variants": {
+    "dark": {
+      "colors": {
+        "chrome": "#0e1517",
+        "sidebar": "#131b1e",
+        "surface": "#192326",
+        "editor": "#10181a",
+        "accent": "#52b8aa"
+      },
+      "tint": [
+        178,
+        0.14
+      ],
+      "fx": "soft"
+    },
+    "light": {
+      "colors": {
+        "chrome": "#f2f5f5",
+        "sidebar": "#eaeeee",
+        "surface": "#fbfcfb",
+        "editor": "#f6f8f8",
+        "accent": "#358278"
+      },
+      "tint": [
+        178,
+        0.14
+      ],
+      "fx": "soft"
+    }
+  }
+}

@@ -132,8 +132,10 @@ export type BuiltinSkinId =
   | 'newsprint'
   | 'blueprint'
   | 'ink-wash'
+  | 'emperor'
+  | 'jiangnan'
 
-/** 当前皮肤 id：内置 16 套之一，或已安装的自定义皮肤 */
+/** 当前皮肤 id：随包皮肤之一，或已安装的自定义皮肤 */
 export type DarkPalette = BuiltinSkinId | (string & {})
 
 /** 皮肤图层所在平面 */
@@ -141,6 +143,21 @@ export type SkinPlane = 'wallpaper' | 'frame' | 'reading' | 'foreground'
 /** 框架平面的落点 */
 export type SkinFrameTarget = 'all' | 'title-bar' | 'sidebar' | 'status-bar' | 'empty-state'
 export type SkinAnimation = 'none' | 'drift' | 'breathe' | 'float' | 'scan' | 'spin'
+/** 材质纹路：具体画法在 theme-atmosphere.css 里按 html[data-skin-fx] 决定 */
+export type SkinFx =
+  | 'none'
+  | 'soft'
+  | 'rule'
+  | 'news'
+  | 'grid'
+  | 'clouds'
+  | 'hud'
+  | 'book'
+  | 'glow'
+  | 'cut'
+  | 'scan'
+  | 'orbit'
+  | 'paper'
 
 /** 皮肤包里的一个图层（已通过校验的规范化形态） */
 export interface SkinLayer {
@@ -160,34 +177,64 @@ export interface SkinLayer {
   speed: number
 }
 
-/** 已安装的自定义皮肤（渲染层直接可用的形态） */
+export interface SkinColors {
+  chrome: string
+  sidebar: string
+  surface: string
+  editor: string
+  accent: string
+}
+
+export interface SkinSwatch {
+  swatch: string
+  panel: string
+  accent: string
+  text: string
+  mode: 'light' | 'dark'
+}
+
+/** 对比度收口结果：遮罩下限与各框架图层的透明度上限 */
+export interface SkinLimits {
+  minFrameVeil: number
+  minReadingVeil: number
+  /** 阅读区最多能透出多少底图（0 = 这套皮肤没有底图或完全兜不住） */
+  maxReadingTranslucency: number
+  frameCaps: Record<string, number>
+}
+
+/** 一套配色（明或暗）连同它的图层与令牌 */
+export interface SkinVariant {
+  mode: 'light' | 'dark'
+  colors: SkinColors
+  text: 'auto' | Record<string, string>
+  code: 'auto' | Record<string, string>
+  tint: [number, number]
+  fx: SkinFx
+  layers: SkinLayer[]
+  /** 框架表面叠在底图上时的不透明度（0.7–1） */
+  frameVeil: number
+  /** 阅读区遮罩下限：透底滑块的上限由它决定 */
+  readingVeil: number
+  /** 已求解的令牌，直接注入 CSS */
+  tokens: Record<string, string>
+  swatch: SkinSwatch
+  limits: SkinLimits
+}
+
+/** 已安装 / 随包的皮肤（渲染层直接可用的形态） */
 export interface InstalledSkin {
   id: string
   name: string
   version: string
   author: string
   description: string
-  mode: 'light' | 'dark'
-  colors: {
-    chrome: string
-    sidebar: string
-    surface: string
-    editor: string
-    accent: string
-  }
-  /** 阅读区透出底图时的遮罩不透明度（0.5–1） */
-  readingVeil: number
-  /** 框架表面叠在底图上时的不透明度（0.7–1） */
-  frameVeil: number
+  /** 随包皮肤带明暗两套；导入包只有一套（模式分段器对它不生效） */
+  variants: { light?: SkinVariant; dark?: SkinVariant }
   previewAsset: string | null
-  layers: SkinLayer[]
-  /** 已求解的令牌，直接注入 CSS */
-  tokens: Record<string, string>
-  swatch: { swatch: string; panel: string; accent: string; text: string; mode: 'light' | 'dark' }
   /** 包内素材相对路径 → file:// URL */
   assets: Record<string, string>
-  /** 对比度收口结果：阅读区遮罩下限 ≥ 1 说明这套底图不允许透底 */
-  limits?: { minFrameVeil: number; minReadingVeil: number; frameCaps: Record<string, number> }
+  /** 是否随应用分发（不可删除） */
+  bundled?: boolean
 }
 
 /** 皮肤包清单校验通过后的规范化形态（src/shared/skinManifest.mjs 的返回） */
@@ -198,23 +245,8 @@ export interface ValidatedSkin {
   version: string
   author: string
   description: string
-  mode: 'light' | 'dark'
-  colors: InstalledSkin['colors']
-  text: 'auto' | Record<string, string>
-  code: 'auto' | Record<string, string>
-  readingVeil: number
-  frameVeil: number
   preview: string | null
-  layers: SkinLayer[]
-  tokens: Record<string, string>
-  swatch: InstalledSkin['swatch']
-  /** 按最坏情况反推的透底上限：纹样透明度与遮罩浓度的收口依据 */
-  limits: {
-    minFrameVeil: number
-    minReadingVeil: number
-    /** 各框架图层按对比度收口后的透明度上限 */
-    frameCaps: Record<string, number>
-  }
+  variants: { light?: SkinVariant; dark?: SkinVariant }
 }
 
 export interface SkinImportResult {
@@ -240,8 +272,8 @@ export interface AppSettings {
   appIcon: AppIconVariant
   /** 深色模式配色；浅色模式保持不变 */
   darkPalette: DarkPalette
-  /** 阅读区是否透出皮肤底图（默认关闭：正文区保持完全不透明） */
-  skinReadingTranslucent: boolean
+  /** 阅读区透出底图的比例（0 = 完全不透明；上限由当前皮肤的对比度契约夹住） */
+  skinReadingTranslucency: number
   /** 皮肤图案总开关：关掉后所有图层不挂载，皮肤退回纯色 */
   skinPatterns: boolean
   /** 是否启用压在文字之上的前景装饰层 */

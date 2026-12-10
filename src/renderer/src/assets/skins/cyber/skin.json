@@ -1,0 +1,38 @@
+{
+  "format": "mdpad-skin/1",
+  "id": "cyber",
+  "name": "赛博冲刺",
+  "version": "1.0.0",
+  "author": "MdPad",
+  "description": "墨绿 · 硬边折线",
+  "variants": {
+    "dark": {
+      "colors": {
+        "chrome": "#03100d",
+        "sidebar": "#061a16",
+        "surface": "#0a251f",
+        "editor": "#04120f",
+        "accent": "#2ae8c4"
+      },
+      "tint": [
+        166,
+        0.3
+      ],
+      "fx": "cut"
+    },
+    "light": {
+      "colors": {
+        "chrome": "#f2f5f5",
+        "sidebar": "#e9efee",
+        "surface": "#fbfcfb",
+        "editor": "#f6f8f8",
+        "accent": "#1a9e85"
+      },
+      "tint": [
+        166,
+        0.3
+      ],
+      "fx": "cut"
+    }
+  }
+}

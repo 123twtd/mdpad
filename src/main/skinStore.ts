@@ -9,7 +9,7 @@ import {
   SKIN_FORMAT,
   validateSkinManifest
 } from '../shared/skinManifest.mjs'
-import type { InstalledSkin, SkinImportResult, SkinLayer, ValidatedSkin } from '../shared/types'
+import type { InstalledSkin, SkinImportResult, ValidatedSkin } from '../shared/types'
 import { sampleSkinAssets } from './skinSampler'
 
 /**
@@ -80,15 +80,9 @@ function toInstalledSkin(dir: string, manifest: Record<string, unknown>): Instal
     version: skin.version,
     author: skin.author,
     description: skin.description,
-    mode: skin.mode,
-    colors: skin.colors,
-    readingVeil: skin.readingVeil,
-    frameVeil: skin.frameVeil,
+    // 导入包只有一套配色：variants 里只有一个键，模式分段器对它不生效
+    variants: skin.variants,
     previewAsset: skin.preview,
-    layers: skin.layers as SkinLayer[],
-    tokens: skin.tokens,
-    swatch: skin.swatch,
-    limits: skin.limits,
     assets
   }
 }
@@ -292,7 +286,7 @@ export function buildTemplateZip(targetPath: string): void {
     },
     text: 'auto',
     code: 'auto',
-    readingVeil: 0.86,
+    fx: 'none',
     layers: [
       {
         id: 'wallpaper',
@@ -346,7 +340,10 @@ export function buildTemplateZip(targetPath: string): void {
         '1. skin.json 是清单，字段说明见设置页「导入皮肤」旁的说明。',
         '2. assets/ 放图片：png / jpg / webp / svg。',
         '3. text 与 code 写 "auto" 时由 MdPad 按对比度契约自动反推文字色。',
-        '4. 打包成 zip 后在 设置 → 外观 → 导入皮肤 里选择。',
+        '4. fx 是材质纹路（none / soft / grid / clouds / hud 等），只画在标题栏、侧栏与空状态。',
+        '5. 导入包只有一套配色（mode + colors）；明暗两套只有随包皮肤才有。',
+        '6. 阅读区能透出多少底图由「外观」里的滑块决定，上限由 MdPad 按对比度自动夹住。',
+        '7. 打包成 zip 后在 设置 → 外观 → 导入皮肤 里选择。',
         ''
       ].join('\n'),
       'utf-8'

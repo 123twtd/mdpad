@@ -1,86 +1,65 @@
-import { validateSkinManifest } from '../../../shared/skinManifest.mjs'
-import type { InstalledSkin, SkinLayer, ValidatedSkin } from '../../../shared/types'
-import emperorManifest from '../assets/skins/emperor/skin.json'
-import emperorSamples from '../assets/skins/emperor/samples.json'
-import emperorWallpaper from '../assets/skins/emperor/assets/wallpaper.jpg'
-import emperorScales from '../assets/skins/emperor/assets/scales.svg'
-import emperorCloud from '../assets/skins/emperor/assets/cloud.svg'
-import jiangnanManifest from '../assets/skins/jiangnan/skin.json'
-import jiangnanSamples from '../assets/skins/jiangnan/samples.json'
-import jiangnanWallpaper from '../assets/skins/jiangnan/assets/wallpaper.jpg'
-import jiangnanWaves from '../assets/skins/jiangnan/assets/waves.svg'
-import jiangnanCrane from '../assets/skins/jiangnan/assets/crane.svg'
+import type { InstalledSkin, ValidatedSkin } from '../../../shared/types'
+import { BUNDLED_SKIN_IDS } from '../../../shared/skinManifest.mjs'
 
 /**
- * 随应用一起分发的图案皮肤。
- * 与用户导入的皮肤包走同一份清单格式和同一套校验，只是素材由打包器给出 URL。
- * samples.json 由 scripts/generate-skin-samples.mjs 生成：素材改动后要重跑，
- * 否则图案浓度会按「没有采样」的最坏情况收口（等于看不见）。
+ * 随应用一起分发的皮肤（16 套纯色 + 2 套图案）。
+ *
+ * 清单与校验都在构建期完成：scripts/generate-skins.mjs 把每套皮肤校验后的结果写成
+ * skin.prebuilt.json，渲染层只读结果，不在启动时重算对比度（现算 18 套要 800ms+）。
+ * 改了 skin.json / 素材之后必须重跑生成器，否则预构建结果会与清单不一致
+ * （tests/unit.test.mjs 里有对账用例兜底）。
  */
 
-type Samples = Record<string, number[][]>
+const prebuilt = import.meta.glob('../assets/skins/*/skin.prebuilt.json', {
+  eager: true,
+  import: 'default'
+}) as Record<string, ValidatedSkin>
 
-const SOURCES: Array<{ manifest: unknown; assets: Record<string, string>; samples: Samples }> = [
-  {
-    manifest: emperorManifest,
-    samples: emperorSamples as Samples,
-    assets: {
-      'assets/wallpaper.jpg': emperorWallpaper,
-      'assets/scales.svg': emperorScales,
-      'assets/cloud.svg': emperorCloud
-    }
-  },
-  {
-    manifest: jiangnanManifest,
-    samples: jiangnanSamples as Samples,
-    assets: {
-      'assets/wallpaper.jpg': jiangnanWallpaper,
-      'assets/waves.svg': jiangnanWaves,
-      'assets/crane.svg': jiangnanCrane
-    }
-  }
-]
+const assetUrls = import.meta.glob('../assets/skins/*/assets/*', {
+  eager: true,
+  query: '?url',
+  import: 'default'
+}) as Record<string, string>
 
-function toInstalledSkin(source: {
-  manifest: unknown
-  assets: Record<string, string>
-  samples: Samples
-}): InstalledSkin | null {
-  const layers = (source.manifest as { layers?: Array<{ plane?: string; asset?: string }> }).layers ?? []
-  const wallpaper = layers.find((layer) => layer.plane === 'wallpaper' || layer.plane === 'reading')
-  const validated = validateSkinManifest(source.manifest, {
-    builtinIds: [],
-    assetPaths: new Set(Object.keys(source.assets)),
-    patternSamples: source.samples,
-    wallpaperSamples: wallpaper?.asset ? (source.samples[wallpaper.asset] ?? null) : null
-  })
-  if (!validated.ok || !validated.skin) {
-    console.warn('[MdPad] 内置图案皮肤校验失败：', validated.errors.join('；'))
-    return null
+const PREBUILT_RE = /\.\.\/assets\/skins\/([^/]+)\/skin\.prebuilt\.json$/
+const ASSET_RE = /\.\.\/assets\/skins\/([^/]+)\/(assets\/.+)$/
+
+function collectAssets(): Map<string, Record<string, string>> {
+  const map = new Map<string, Record<string, string>>()
+  for (const [key, url] of Object.entries(assetUrls)) {
+    const matched = ASSET_RE.exec(key)
+    if (!matched) continue
+    const [, id, rel] = matched
+    const bucket = map.get(id) ?? {}
+    bucket[rel] = url
+    map.set(id, bucket)
   }
-  if (validated.warnings.length) {
-    console.warn('[MdPad] 内置图案皮肤已按对比度收口：', validated.warnings.join('；'))
-  }
-  const skin = validated.skin as unknown as ValidatedSkin
-  return {
-    id: skin.id,
-    name: skin.name,
-    version: skin.version,
-    author: skin.author,
-    description: skin.description,
-    mode: skin.mode,
-    colors: skin.colors,
-    readingVeil: skin.readingVeil,
-    frameVeil: skin.frameVeil,
-    previewAsset: skin.preview,
-    layers: skin.layers as SkinLayer[],
-    tokens: skin.tokens,
-    swatch: skin.swatch,
-    limits: skin.limits,
-    assets: source.assets
-  }
+  return map
 }
 
-export function buildBundledSkins(): InstalledSkin[] {
-  return SOURCES.map(toInstalledSkin).filter((skin): skin is InstalledSkin => skin !== null)
+function buildBundledSkins(): InstalledSkin[] {
+  const assetsById = collectAssets()
+  const skins: InstalledSkin[] = []
+  for (const id of BUNDLED_SKIN_IDS) {
+    const entry = Object.entries(prebuilt).find(([key]) => PREBUILT_RE.exec(key)?.[1] === id)
+    if (!entry) {
+      console.warn(`[MdPad] 随包皮肤 ${id} 缺少 skin.prebuilt.json，请重跑 scripts/generate-skins.mjs`)
+      continue
+    }
+    const skin = entry[1]
+    skins.push({
+      id: skin.id,
+      name: skin.name,
+      version: skin.version,
+      author: skin.author,
+      description: skin.description,
+      variants: skin.variants,
+      previewAsset: skin.preview,
+      assets: assetsById.get(id) ?? {},
+      bundled: true
+    })
+  }
+  return skins
 }
+
+export const bundledSkins: InstalledSkin[] = buildBundledSkins()

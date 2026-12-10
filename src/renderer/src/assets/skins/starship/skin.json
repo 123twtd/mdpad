@@ -1,0 +1,38 @@
+{
+  "format": "mdpad-skin/1",
+  "id": "starship",
+  "name": "星舰指挥舱",
+  "version": "1.0.0",
+  "author": "MdPad",
+  "description": "深蓝 · HUD 扫描线",
+  "variants": {
+    "dark": {
+      "colors": {
+        "chrome": "#050b18",
+        "sidebar": "#091326",
+        "surface": "#0e1a30",
+        "editor": "#060d1c",
+        "accent": "#6fc3ff"
+      },
+      "tint": [
+        212,
+        0.28
+      ],
+      "fx": "hud"
+    },
+    "light": {
+      "colors": {
+        "chrome": "#f2f3f5",
+        "sidebar": "#e9ecef",
+        "surface": "#fbfbfc",
+        "editor": "#f6f7f8",
+        "accent": "#1a679e"
+      },
+      "tint": [
+        212,
+        0.28
+      ],
+      "fx": "hud"
+    }
+  }
+}

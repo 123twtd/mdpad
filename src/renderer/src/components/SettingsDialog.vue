@@ -1,24 +1,35 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { settings, updateSettings, historyList, loadHistory, resetAppSettings, settingsGroup, isDarkTheme, syncSkinLayers, activeSkinId } from '../store'
 import {
-  bundledSkins,
-  extraSkins,
-  skinMode,
+  settings,
+  updateSettings,
+  historyList,
+  loadHistory,
+  resetAppSettings,
+  settingsGroup,
+  isDarkTheme,
+  syncSkinLayers,
+  activeSkinId,
+  activeSkinVariant
+} from '../store'
+import {
+  allSkins,
+  skinModes,
+  isBundledSkin,
   importSkinPackage,
   removeSkinPackage,
   exportSkinPackage,
   exportSkinTemplate
 } from '../lib/skinRegistry'
-import type { InstalledSkin } from '../../../shared/types'
+import { DEFAULT_DARK_SKIN, DEFAULT_LIGHT_SKIN } from '../../../shared/skinManifest.mjs'
+import type { AppSettings, InstalledSkin, SkinVariant } from '../../../shared/types'
 import AppIcon from './AppIcon.vue'
 import UpdateDialog from './UpdateDialog.vue'
 import type {
   AiCapPanelMode,
   AppIconVariant,
   AppUpdateCheckResult,
-  DarkPalette,
   SidebarModuleKey,
   SidebarModuleOrder,
   StartupAnimationVariant,
@@ -32,7 +43,6 @@ import iconC from '../assets/icon-variants/c.png'
 import iconD from '../assets/icon-variants/d.png'
 import iconE from '../assets/icon-variants/e.png'
 import iconF from '../assets/icon-variants/f.png'
-import themePreview from '../assets/theme-preview.json'
 
 /** 程序图标候选：图片与 resources/icons/*.ico 由 scripts/generate-icon.ps1 同源生成 */
 const APP_ICON_OPTIONS: Array<{ value: AppIconVariant; name: string; title: string; image: string }> = [
@@ -69,53 +79,6 @@ const visible = computed({
 
 const activeGroup = settingsGroup
 
-/** 皮肤共用同一套骨架，预览卡只保留一种版式；差异体现在配色与材质层 */
-type ThemePreview = 'line'
-
-const THEME_PRESETS: Array<{
-  value: DarkPalette
-  name: string
-  note: string
-  mode: 'light' | 'dark'
-  preview: ThemePreview
-  swatch: string
-  accent: string
-  panel: string
-  text: string
-}> = [
-  // 皮肤统一走同一套骨架，区别只在配色与材质层；预览卡也用同一套骨架，
-  // 免得设置页看起来和实际界面对不上。
-  { value: 'minimal-void', name: '极简留白', note: '纯白底 · 纯黑字 · 无纹路', mode: 'light', preview: 'line', swatch: '#ffffff', accent: '#1a1a1a', panel: '#ffffff', text: '#000000' },
-  { value: 'cream-soft', name: '奶油柔光', note: '暖纸 · 两侧柔光晕', mode: 'light', preview: 'line', swatch: '#f3eee6', accent: '#b4553f', panel: '#fbf8f2', text: '#41372f' },
-  { value: 'editorial', name: '编辑排版', note: '暖白 · 朱红规则线', mode: 'light', preview: 'line', swatch: '#f6f4ef', accent: '#c0241c', panel: '#fffdf9', text: '#413a37' },
-  { value: 'newsprint', name: '报纸印刷', note: '报刊米黄 · 细横纹', mode: 'light', preview: 'line', swatch: '#ece7d9', accent: '#8f2d22', panel: '#f7f3e8', text: '#37322a' },
-  { value: 'blueprint', name: '工程蓝图', note: '冷白 · 工程网格', mode: 'light', preview: 'line', swatch: '#e8eff6', accent: '#1b5fa8', panel: '#f8fbfe', text: '#303a45' },
-  { value: 'ink-wash', name: '水墨纸本', note: '宣纸 · 祥云缭绕', mode: 'light', preview: 'line', swatch: '#f1ebdd', accent: '#a8321f', panel: '#fcfaf4', text: '#3c342a' },
-
-  { value: 'void', name: '极简黑白', note: '纯黑底 · 纯白字 · 无纹路', mode: 'dark', preview: 'line', swatch: '#000000', accent: '#ffffff', panel: '#101010', text: '#ffffff' },
-  { value: 'starship', name: '星舰指挥舱', note: '深蓝 · HUD 扫描线', mode: 'dark', preview: 'line', swatch: '#050b18', accent: '#6fc3ff', panel: '#0e1a30', text: '#b3c2d4' },
-  { value: 'gothic', name: '哥特黑金', note: '墨黑 · 双金线', mode: 'dark', preview: 'line', swatch: '#0b0907', accent: '#cfa861', panel: '#19150f', text: '#c7bba8' },
-  { value: 'synth', name: '霓虹午夜', note: '紫夜 · 霓虹光晕', mode: 'dark', preview: 'line', swatch: '#0b0816', accent: '#c58bff', panel: '#1a122e', text: '#c6b8d5' },
-  { value: 'cyber', name: '赛博冲刺', note: '墨绿 · 硬边折线', mode: 'dark', preview: 'line', swatch: '#03100d', accent: '#2ae8c4', panel: '#0a251f', text: '#a7d0c6' },
-  { value: 'terminal', name: '复古终端', note: '墨绿 · 扫描线', mode: 'dark', preview: 'line', swatch: '#040c04', accent: '#58d65e', panel: '#0b1e0b', text: '#a5caa5' },
-  { value: 'mist', name: '雾青玻璃', note: '雾青 · 柔光晕', mode: 'dark', preview: 'line', swatch: '#0e1517', accent: '#52b8aa', panel: '#192326', text: '#bbcccb' },
-  { value: 'graphite', name: '石墨制图', note: '石墨 · 工程网格', mode: 'dark', preview: 'line', swatch: '#101012', accent: '#82a9d2', panel: '#1d1d20', text: '#c0c4cb' },
-  { value: 'midnight', name: '午夜航图', note: '午夜蓝 · 星环', mode: 'dark', preview: 'line', swatch: '#0a1124', accent: '#7099f8', panel: '#15213b', text: '#c1c9d9' },
-  { value: 'warm', name: '暖砂手账', note: '暖砂 · 纸纹', mode: 'dark', preview: 'line', swatch: '#15110e', accent: '#d2946a', panel: '#241d17', text: '#cfc3b8' }
-]
-
-// 色卡与真实皮肤同源：themes.css 由 scripts/generate-themes.mjs 生成，
-// 设置页直接取生成结果，避免预览色和实际界面对不上。
-const THEME_PREVIEW = themePreview as Record<string, { swatch: string; panel: string; accent: string; text: string }>
-for (const preset of THEME_PRESETS) {
-  const preview = THEME_PREVIEW[preset.value]
-  if (!preview) continue
-  preset.swatch = preview.swatch
-  preset.panel = preview.panel
-  preset.accent = preview.accent
-  preset.text = preview.text
-}
-
 /** AI 对话里技能 / 工具 / 专家卡片面板的形态：前两种铺满窗口，后三种只在对话区 */
 const AI_CAP_MODES: Array<{ id: AiCapPanelMode; label: string; desc: string }> = [
   { id: 'app-full', label: '整页（窗口）', desc: '像 AI 工作台一样铺满整个窗口，和对话区大小无关' },
@@ -125,64 +88,85 @@ const AI_CAP_MODES: Array<{ id: AiCapPanelMode; label: string; desc: string }> =
   { id: 'float', label: '居中浮层', desc: '悬在对话上方的小卡片，遮挡最少' }
 ]
 
-const THEME_GROUPS = [
-  {
-    key: 'light' as const,
-    title: '浅色主题',
-    hint: '独立骨架：留白、纸感、编辑网格、报刊分栏、工程图、水墨索引',
-    items: THEME_PRESETS.filter((p) => p.mode === 'light')
-  },
-  {
-    key: 'dark' as const,
-    title: '深色主题',
-    hint: '独立骨架：HUD、书页、玻璃、切角控制台、命令行与轨道视图',
-    items: THEME_PRESETS.filter((p) => p.mode === 'dark')
-  }
-]
+/**
+ * 统一皮肤画廊：随包 18 套（16 套纯色 + 2 套图案）+ 用户导入包。
+ * 不再分「主题」和「图案皮肤」两批；卡片预览一律按当前明暗模式取对应变体。
+ */
+const currentMode = computed<'light' | 'dark'>(() => (isDarkTheme.value ? 'dark' : 'light'))
 
-/** 只渲染当前实际明暗模式的主题，避免浅色/深色 12 套同时铺开把设置页撑成滚动页 */
-const activeThemeGroup = computed(() => THEME_GROUPS[isDarkTheme.value ? 1 : 0])
-
-/** 记住每种明暗模式上次选中的主题，切换模式时不落到另一模式的 id 上 */
-const lastLightTheme = ref<DarkPalette>('minimal-void')
-const lastDarkTheme = ref<DarkPalette>('graphite')
-
-watch(
-  () => settings.value.darkPalette,
-  (value) => {
-    const mode = skinMode(value)
-    if (mode === 'light') lastLightTheme.value = value
-    else if (mode === 'dark') lastDarkTheme.value = value
-  },
-  { immediate: true }
-)
-
-/** 带图层的皮肤（随包分发 + 用户导入），只列当前明暗模式下的 */
-const patternSkins = computed<InstalledSkin[]>(() =>
-  extraSkins.value.filter((skin) => skin.mode === (isDarkTheme.value ? 'dark' : 'light'))
-)
-
-const isBundledSkin = (id: string): boolean => bundledSkins.some((skin) => skin.id === id)
-
-/** 当前皮肤的底图对比度撑不住正文透底时，锁掉这个开关并说明原因 */
-const readingTranslucentBlocked = computed<boolean>(() => {
-  const skin = extraSkins.value.find((item) => item.id === activeSkinId.value)
-  if (!skin) return false
-  return (skin.limits?.minReadingVeil ?? 1) >= 0.999
-})
+function variantOf(skin: InstalledSkin): SkinVariant | null {
+  return skin.variants[currentMode.value] ?? skin.variants.light ?? skin.variants.dark ?? null
+}
 
 /** 缩略图：优先用清单里的 previewAsset，否则取壁纸图层 */
 function skinThumb(skin: InstalledSkin): string | null {
   if (skin.previewAsset && skin.assets[skin.previewAsset]) return skin.assets[skin.previewAsset]
-  const layer = skin.layers.find((item) => item.plane === 'wallpaper') ?? skin.layers[0]
+  const layers = variantOf(skin)?.layers ?? []
+  const layer = layers.find((item) => item.plane === 'wallpaper') ?? layers[0]
   return layer ? (skin.assets[layer.asset] ?? null) : null
 }
 
-function applyPatternSkin(skin: InstalledSkin): void {
-  if (skin.mode === 'light') lastLightTheme.value = skin.id
-  else lastDarkTheme.value = skin.id
-  void updateSettings({ theme: skin.mode, darkPalette: skin.id })
+/** 预览卡配色：取当前模式变体的色卡，写在卡片上（缩略图与选中描边共用） */
+function thumbStyle(skin: InstalledSkin): Record<string, string> {
+  const swatch = variantOf(skin)?.swatch
+  if (!swatch) return {}
+  return {
+    '--tt-swatch': swatch.swatch,
+    '--tt-panel': swatch.panel,
+    '--tt-text': swatch.text,
+    '--tt-accent': swatch.accent
+  }
 }
+
+function skinNote(skin: InstalledSkin): string {
+  const parts: string[] = [isBundledSkin(skin.id) ? '随包' : '自定义']
+  const layers = variantOf(skin)?.layers.length ?? 0
+  if (layers) parts.push(`${layers} 个图层`)
+  const modes = skinModes(skin.id)
+  if (modes.length === 2) parts.push('明暗双套')
+  else parts.push(modes[0] === 'dark' ? '仅深色' : '仅浅色')
+  if (skin.author) parts.push(skin.author)
+  return parts.join(' · ')
+}
+
+function applySkin(skin: InstalledSkin): void {
+  const modes = skinModes(skin.id)
+  const next: Partial<AppSettings> = { darkPalette: skin.id }
+  // 导入包只有一套配色：点选时顺带切到它支持的那个模式，否则会回落到默认皮肤
+  if (modes.length === 1 && modes[0] !== currentMode.value) next.theme = modes[0]
+  void updateSettings(next)
+}
+
+/** 选中的皮肤在当前模式下没有配色时，store 会回落到默认皮肤；这里给出说明 */
+const fallbackNote = computed<string>(() => {
+  const selected = settings.value.darkPalette
+  if (!selected || selected === activeSkinId.value) return ''
+  const modes = skinModes(selected)
+  if (modes.length === 1) {
+    return `已选皮肤只有${modes[0] === 'dark' ? '深色' : '浅色'}一套配色，当前模式下已回落到默认皮肤`
+  }
+  return '当前皮肤在当前模式下没有配色，已回落到默认皮肤'
+})
+
+/** 阅读区透底：滑块按百分比走，行程上限由当前皮肤的对比度契约给出 */
+const readingMaxPercent = computed<number>(() =>
+  Math.round((activeSkinVariant()?.limits.maxReadingTranslucency ?? 0) * 100)
+)
+const readingPercent = computed<number>(() =>
+  Math.min(Math.round(settings.value.skinReadingTranslucency * 100), readingMaxPercent.value)
+)
+
+function setReadingPercent(percent: number): void {
+  const next = Math.max(0, Math.min(readingMaxPercent.value, Math.round(percent)))
+  void updateSettings({ skinReadingTranslucency: next / 100 })
+}
+
+const readingHint = computed<string>(() => {
+  if (!settings.value.skinPatterns) return '皮肤图案已关闭，透底不生效'
+  if (readingMaxPercent.value <= 0) return '当前皮肤没有底图，正文保持不透明'
+  if (readingMaxPercent.value < 50) return `按对比度契约，这套皮肤最多能透出 ${readingMaxPercent.value}%`
+  return '正文区半透，能看到底图；比例越高底图越明显'
+})
 
 const skinBusy = ref(false)
 
@@ -218,10 +202,10 @@ async function onRemoveSkin(skin: InstalledSkin): Promise<void> {
     ElMessage.error('删除失败')
     return
   }
-  // 正在用这套皮肤时退回到该模式的默认皮肤
+  // 正在用这套皮肤时退回到当前模式的默认皮肤
   if (settings.value.darkPalette === skin.id) {
     await updateSettings({
-      darkPalette: skin.mode === 'dark' ? 'void' : 'minimal-void'
+      darkPalette: currentMode.value === 'dark' ? DEFAULT_DARK_SKIN : DEFAULT_LIGHT_SKIN
     })
   } else {
     syncSkinLayers()
@@ -245,27 +229,9 @@ const SKIN_MOTION_OPTIONS: Array<{ value: 'off' | 'idle' | 'always'; label: stri
   { value: 'always', label: '始终' }
 ]
 
-function applyThemePreset(preset: (typeof THEME_PRESETS)[number]): void {
-  if (preset.mode === 'light') lastLightTheme.value = preset.value
-  else lastDarkTheme.value = preset.value
-  void updateSettings({ theme: preset.mode, darkPalette: preset.value })
-}
-
+/** 明暗模式：只切模式，不改选中的皮肤；皮肤没有对应配色时由 store 回落到默认皮肤 */
 function applyThemeMode(mode: 'light' | 'dark' | 'system'): void {
-  if (mode === 'light') {
-    void updateSettings({ theme: 'light', darkPalette: lastLightTheme.value })
-    return
-  }
-  if (mode === 'dark') {
-    void updateSettings({ theme: 'dark', darkPalette: lastDarkTheme.value })
-    return
-  }
-  // 跟随系统：同时把 palette 对齐到当前系统明暗，避免设置页“当前”卡和实际主题不一致
-  const prefersDark = typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches
-  void updateSettings({
-    theme: 'system',
-    darkPalette: prefersDark ? lastDarkTheme.value : lastLightTheme.value
-  })
+  void updateSettings({ theme: mode })
 }
 
 const dataDir = ref('')
@@ -579,8 +545,8 @@ async function purgeMissing(): Promise<void> {
           <div class="theme-section theme-block">
             <div class="theme-section-head theme-mode-head">
               <div>
-                <strong>主题</strong>
-                <span>当前：{{ activeThemeGroup.title }}；先选明暗模式，再选具体配色</span>
+                <strong>皮肤</strong>
+                <span>随包 18 套与导入的皮肤包都在这里；先选明暗模式，再挑一套配色或图案</span>
               </div>
               <div class="appearance-segment" role="radiogroup" aria-label="外观模式">
                 <button
@@ -613,60 +579,61 @@ async function purgeMissing(): Promise<void> {
                 </button>
               </div>
             </div>
-            <div class="theme-gallery">
-              <button
-                v-for="preset in activeThemeGroup.items"
-                :key="preset.value"
-                type="button"
-                class="theme-card"
-                :class="{ active: settings.darkPalette === preset.value }"
-                :style="{ '--theme-accent': preset.accent }"
-                :aria-pressed="settings.darkPalette === preset.value"
-                :title="`${preset.name}：${preset.note}`"
-                @click="applyThemePreset(preset)"
+            <p v-if="fallbackNote" class="skin-empty">{{ fallbackNote }}</p>
+            <div class="skin-gallery">
+              <div
+                v-for="skin in allSkins"
+                :key="skin.id"
+                class="skin-card"
+                :class="{ active: activeSkinId === skin.id }"
+                :style="thumbStyle(skin)"
               >
-                <span
-                  class="theme-thumb"
-                  :class="`pv-${preset.preview}`"
-                  :style="{ background: preset.swatch, '--tt-panel': preset.panel, '--tt-text': preset.text, '--tt-accent': preset.accent }"
+                <button
+                  type="button"
+                  class="skin-card-main"
+                  :aria-pressed="activeSkinId === skin.id"
+                  :title="skin.description || skin.name"
+                  @click="applySkin(skin)"
                 >
-                  <span class="tt-top"></span>
-                  <span class="tt-side"></span>
-                  <span class="tt-body">
-                    <span class="tt-title"></span>
-                    <span class="tt-sub"></span>
-                    <span class="tt-row">
-                      <span class="tt-card"></span>
-                      <span class="tt-card"></span>
-                      <span class="tt-card"></span>
+                  <span class="skin-thumb">
+                    <img v-if="skinThumb(skin)" :src="skinThumb(skin)!" alt="" draggable="false" />
+                    <span class="tt-top"></span>
+                    <span class="tt-side"></span>
+                    <span class="tt-body">
+                      <span class="tt-title"></span>
+                      <span class="tt-sub"></span>
+                      <span class="tt-row">
+                        <span class="tt-card"></span>
+                        <span class="tt-card"></span>
+                        <span class="tt-card"></span>
+                      </span>
+                      <span class="tt-line"></span>
+                      <span class="tt-line short"></span>
                     </span>
-                    <span class="tt-line"></span>
-                    <span class="tt-line short"></span>
                   </span>
-                  <span class="tt-badge"></span>
-                </span>
-                <span class="theme-info">
-                  <span class="theme-name">{{ preset.name }}</span>
-                  <span class="theme-note">{{ preset.note }}</span>
-                </span>
-                <span v-if="settings.darkPalette === preset.value" class="theme-current">当前</span>
-              </button>
+                  <span class="theme-info">
+                    <span class="theme-name">{{ skin.name }}</span>
+                    <span class="theme-note">{{ skinNote(skin) }}</span>
+                  </span>
+                  <span v-if="activeSkinId === skin.id" class="theme-current">当前</span>
+                </button>
+                <div v-if="!isBundledSkin(skin.id)" class="skin-card-tools">
+                  <button type="button" class="skin-icon-btn" title="导出为 zip" @click="onExportSkin(skin)">
+                    <AppIcon name="download" :size="13" />
+                  </button>
+                  <button type="button" class="skin-icon-btn" title="删除" @click="onRemoveSkin(skin)">
+                    <AppIcon name="trash" :size="13" />
+                  </button>
+                </div>
+              </div>
             </div>
-          </div>
-          <div class="theme-section theme-block">
-            <div class="theme-section-head">
-              <div>
-                <strong>图案皮肤</strong>
-                <span>整窗底图 + 框架纹样 + 前景装饰；图案只落在框架与底图上，正文默认不透明</span>
-              </div>
-              <div class="skin-actions">
-                <button type="button" class="skin-btn" :disabled="skinBusy" @click="onImportSkin">
-                  <AppIcon name="folder-open" :size="13" /><span>导入皮肤包</span>
-                </button>
-                <button type="button" class="skin-btn" @click="onExportTemplate">
-                  <AppIcon name="download" :size="13" /><span>下载模板</span>
-                </button>
-              </div>
+            <div class="skin-actions skin-actions-row">
+              <button type="button" class="skin-btn" :disabled="skinBusy" @click="onImportSkin">
+                <AppIcon name="folder-open" :size="13" /><span>导入皮肤包</span>
+              </button>
+              <button type="button" class="skin-btn" @click="onExportTemplate">
+                <AppIcon name="download" :size="13" /><span>下载模板</span>
+              </button>
             </div>
             <div class="skin-toggles">
               <div class="row">
@@ -682,19 +649,21 @@ async function purgeMissing(): Promise<void> {
               <div class="row">
                 <div class="row-label">
                   <span>阅读区透出底图</span>
-                  <span class="row-hint">
-                    {{
-                      readingTranslucentBlocked
-                        ? '当前皮肤底图对比度不够，透底会破坏正文可读性，已自动锁定'
-                        : '打开后正文区半透，能看到底图；默认关闭以保证阅读对比度'
-                    }}
-                  </span>
+                  <span class="row-hint">{{ readingHint }}</span>
                 </div>
-                <el-switch
-                  :model-value="settings.skinReadingTranslucent"
-                  :disabled="!settings.skinPatterns || readingTranslucentBlocked"
-                  @update:model-value="(v: any) => patch('skinReadingTranslucent', !!v)"
-                />
+                <div class="skin-slider">
+                  <input
+                    type="range"
+                    min="0"
+                    :max="Math.max(readingMaxPercent, 1)"
+                    step="1"
+                    :value="readingPercent"
+                    :disabled="!settings.skinPatterns || readingMaxPercent <= 0"
+                    aria-label="阅读区透出底图比例"
+                    @input="(e: Event) => setReadingPercent(Number((e.target as HTMLInputElement).value))"
+                  />
+                  <span class="skin-slider-value">{{ readingPercent }}%</span>
+                </div>
               </div>
               <div class="row">
                 <div class="row-label">
@@ -727,71 +696,6 @@ async function purgeMissing(): Promise<void> {
                 </div>
               </div>
             </div>
-            <div v-if="patternSkins.length" class="skin-gallery">
-              <div
-                v-for="skin in patternSkins"
-                :key="skin.id"
-                class="skin-card"
-                :class="{ active: settings.darkPalette === skin.id }"
-              >
-                <button
-                  type="button"
-                  class="skin-card-main"
-                  :aria-pressed="settings.darkPalette === skin.id"
-                  :title="skin.description || skin.name"
-                  @click="applyPatternSkin(skin)"
-                >
-                  <span
-                    class="skin-thumb"
-                    :style="{
-                      background: skin.swatch.swatch,
-                      '--tt-panel': skin.swatch.panel,
-                      '--tt-text': skin.swatch.text,
-                      '--tt-accent': skin.swatch.accent
-                    }"
-                  >
-                    <img v-if="skinThumb(skin)" :src="skinThumb(skin)!" alt="" draggable="false" />
-                    <span class="tt-top"></span>
-                    <span class="tt-side"></span>
-                    <span class="tt-body">
-                      <span class="tt-title"></span>
-                      <span class="tt-sub"></span>
-                      <span class="tt-row">
-                        <span class="tt-card"></span>
-                        <span class="tt-card"></span>
-                        <span class="tt-card"></span>
-                      </span>
-                      <span class="tt-line"></span>
-                      <span class="tt-line short"></span>
-                    </span>
-                  </span>
-                  <span class="theme-info">
-                    <span class="theme-name">{{ skin.name }}</span>
-                    <span class="theme-note">
-                      {{ isBundledSkin(skin.id) ? '随包' : '自定义' }} · {{ skin.layers.length }} 个图层{{
-                        skin.author ? ` · ${skin.author}` : ''
-                      }}
-                    </span>
-                  </span>
-                  <span v-if="settings.darkPalette === skin.id" class="theme-current">当前</span>
-                </button>
-                <div class="skin-card-tools">
-                  <button type="button" class="skin-icon-btn" title="导出为 zip" @click="onExportSkin(skin)">
-                    <AppIcon name="download" :size="13" />
-                  </button>
-                  <button
-                    v-if="!isBundledSkin(skin.id)"
-                    type="button"
-                    class="skin-icon-btn"
-                    title="删除"
-                    @click="onRemoveSkin(skin)"
-                  >
-                    <AppIcon name="trash" :size="13" />
-                  </button>
-                </div>
-              </div>
-            </div>
-            <p v-else class="skin-empty">当前模式下没有图案皮肤。导入一个 .zip 皮肤包，或切换明暗模式看看另一组。</p>
           </div>
           <div class="theme-section">
             <div class="theme-section-head">
@@ -1845,60 +1749,6 @@ async function purgeMissing(): Promise<void> {
   line-height: 20px;
 }
 
-.theme-gallery {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 9px;
-}
-
-.theme-card {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  padding: 7px;
-  border: 1px solid transparent;
-  border-radius: var(--md-radius-sm);
-  background: var(--md-surface);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: border-color 0.15s, background 0.15s, transform 0.15s;
-}
-
-.theme-card:hover {
-  border-color: var(--md-line);
-  background: var(--md-surface);
-  transform: translateY(-1px);
-}
-
-.theme-card.active {
-  border-color: var(--theme-accent);
-  background: var(--el-fill-color-light);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--theme-accent) 32%, transparent);
-}
-
-.theme-thumb {
-  position: relative;
-  display: block;
-  height: 64px;
-  overflow: hidden;
-  border: 1px solid rgba(127, 127, 127, 0.22);
-  border-radius: 6px;
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.2);
-}
-
-.theme-thumb::before,
-.theme-thumb::after {
-  position: absolute;
-  z-index: 2;
-  width: 8px;
-  height: 8px;
-  border: 1px solid transparent;
-  content: '';
-  pointer-events: none;
-}
-
 .tt-top,
 .tt-side,
 .tt-body,
@@ -2416,6 +2266,7 @@ async function purgeMissing(): Promise<void> {
   display: block;
   height: 64px;
   overflow: hidden;
+  background: var(--tt-swatch, var(--md-surface));
   border: 1px solid rgba(127, 127, 127, 0.22);
   border-radius: 6px;
   box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.2);
@@ -2466,5 +2317,36 @@ async function purgeMissing(): Promise<void> {
   margin: 10px 0 0;
   color: var(--el-text-color-secondary);
   font-size: var(--md-font-caption);
+}
+
+/* ---------- 皮肤画廊内的操作行与透底滑块 ---------- */
+.skin-actions-row {
+  margin-top: 10px;
+}
+
+.skin-slider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 180px;
+}
+
+.skin-slider input[type='range'] {
+  flex: 1;
+  height: 4px;
+  accent-color: var(--el-color-primary);
+  cursor: pointer;
+}
+
+.skin-slider input[type='range']:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.skin-slider-value {
+  width: 38px;
+  color: var(--el-text-color-secondary);
+  font-size: var(--md-font-caption);
+  text-align: right;
 }
 </style>

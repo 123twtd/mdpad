@@ -1,0 +1,38 @@
+{
+  "format": "mdpad-skin/1",
+  "id": "blueprint",
+  "name": "工程蓝图",
+  "version": "1.0.0",
+  "author": "MdPad",
+  "description": "冷白 · 工程网格",
+  "variants": {
+    "light": {
+      "colors": {
+        "chrome": "#e8eff6",
+        "sidebar": "#e2ebf4",
+        "surface": "#f8fbfe",
+        "editor": "#f8fbfe",
+        "accent": "#1b5fa8"
+      },
+      "tint": [
+        210,
+        0.18
+      ],
+      "fx": "grid"
+    },
+    "dark": {
+      "colors": {
+        "chrome": "#0b0e11",
+        "sidebar": "#12161a",
+        "surface": "#1b2025",
+        "editor": "#0d1114",
+        "accent": "#84b6eb"
+      },
+      "tint": [
+        210,
+        0.18
+      ],
+      "fx": "grid"
+    }
+  }
+}

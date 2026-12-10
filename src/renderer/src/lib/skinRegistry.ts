@@ -1,47 +1,44 @@
 import { computed, ref } from 'vue'
-import { skinTokenCss } from '../../../shared/skinManifest.mjs'
-import type { InstalledSkin, SkinImportResult } from '../../../shared/types'
-import themePreview from '../assets/theme-preview.json'
-import { buildBundledSkins } from './bundledSkins'
+import { skinCss } from '../../../shared/skinManifest.mjs'
+import type { InstalledSkin, SkinImportResult, SkinVariant } from '../../../shared/types'
+import { bundledSkins } from './bundledSkins'
 
 /**
- * 皮肤注册表：内置 16 套（themes.css）+ 随包分发的图案皮肤 + 用户导入的皮肤包。
- * 后两类共用同一份清单格式，令牌 CSS 在运行时注入。
+ * 皮肤注册表：随包 18 套（16 套纯色 + 2 套图案）+ 用户导入的皮肤包，全部走同一份清单格式。
+ *
+ * 明暗模式不再决定「有哪些皮肤」，只决定「当前皮肤用哪套配色」：
+ *  - 随包皮肤带 light / dark 两个变体，模式分段器在两套之间切换；
+ *  - 导入包只有一个变体，模式对不上时由 store 回落到默认皮肤。
  */
 
 const STYLE_ID = 'md-skin-tokens'
 
-export const bundledSkins: InstalledSkin[] = buildBundledSkins()
 export const customSkins = ref<InstalledSkin[]>([])
 
-/** 所有「带图层」的皮肤：随包分发的 + 用户导入的 */
-export const extraSkins = computed<InstalledSkin[]>(() => [...bundledSkins, ...customSkins.value])
-
-const builtinModes = themePreview as Record<string, { mode?: 'light' | 'dark' }>
-
-/** 皮肤 id → 模式；未知 id 返回 null */
-export function skinMode(id: string): 'light' | 'dark' | null {
-  const extra = extraSkins.value.find((skin) => skin.id === id)
-  if (extra) return extra.mode
-  return builtinModes[id]?.mode ?? null
-}
+/** 画廊里的全部皮肤：随包 + 导入 */
+export const allSkins = computed<InstalledSkin[]>(() => [...bundledSkins, ...customSkins.value])
 
 export function skinById(id: string): InstalledSkin | null {
-  return extraSkins.value.find((skin) => skin.id === id) ?? null
+  return allSkins.value.find((skin) => skin.id === id) ?? null
 }
 
-function tokenCssFor(skin: InstalledSkin): string {
-  return skinTokenCss(skin.id, {
-    ...skin.tokens,
-    '--md-skin-chrome': skin.colors.chrome,
-    '--md-skin-sidebar': skin.colors.sidebar,
-    '--md-skin-surface': skin.colors.surface,
-    '--md-skin-frame-veil': `${Math.round(skin.frameVeil * 100)}%`,
-    '--md-skin-reading-veil': `${Math.round(skin.readingVeil * 100)}%`
-  })
+/** 指定模式下这套皮肤有没有对应配色；没有就返回 null（由调用方回落） */
+export function skinVariant(id: string, mode: 'light' | 'dark'): SkinVariant | null {
+  return skinById(id)?.variants[mode] ?? null
 }
 
-/** 注入 / 刷新带图层皮肤的令牌 CSS */
+/** 这套皮肤支持的模式；导入包只有一个 */
+export function skinModes(id: string): Array<'light' | 'dark'> {
+  const skin = skinById(id)
+  if (!skin) return []
+  return (['light', 'dark'] as const).filter((mode) => !!skin.variants[mode])
+}
+
+export function isBundledSkin(id: string): boolean {
+  return bundledSkins.some((skin) => skin.id === id)
+}
+
+/** 注入 / 刷新全部皮肤的令牌 CSS（每个皮肤一次，明暗各一条规则） */
 export function syncSkinTokenStyles(): void {
   if (typeof document === 'undefined') return
   let style = document.getElementById(STYLE_ID) as HTMLStyleElement | null
@@ -50,8 +47,23 @@ export function syncSkinTokenStyles(): void {
     style.id = STYLE_ID
     document.head.appendChild(style)
   }
-  style.textContent = extraSkins.value.map(tokenCssFor).join('\n')
+  style.textContent = allSkins.value
+    .map((skin) => skinCss(skin.id, skin.variants))
+    .join('\n')
 }
+
+/** 把当前皮肤写到 html 上：令牌靠 data-skin-id 命中，材质靠 data-skin-fx 命中 */
+export function applyActiveSkin(id: string, mode: 'light' | 'dark'): void {
+  if (typeof document === 'undefined') return
+  const html = document.documentElement
+  html.dataset.skinId = id
+  const fx = skinVariant(id, mode)?.fx ?? 'none'
+  if (fx === 'none') delete html.dataset.skinFx
+  else html.dataset.skinFx = fx
+}
+
+// 随包皮肤在模块加载时就注入，避免首屏先按默认块渲染再跳色
+syncSkinTokenStyles()
 
 export async function loadCustomSkins(): Promise<void> {
   try {

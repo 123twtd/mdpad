@@ -1949,48 +1949,145 @@ const cssTokens = (body) => {
   return map
 }
 
-const SKIN_IDS = [
-  'minimal-void', 'cream-soft', 'editorial', 'newsprint', 'blueprint', 'ink-wash',
-  'void', 'starship', 'gothic', 'synth', 'cyber', 'terminal', 'mist', 'graphite', 'midnight', 'warm'
-]
-const DEFAULT_SKINS = new Set(['minimal-void', 'void'])
+/* ---------- 皮肤包：清单校验与导入 ---------- */
 
-test('皮肤：16 套皮肤的阅读区文字都落在对比度契约内', () => {
-  const blocks = cssBlocks(themesCss).filter((b) => /:root|html\.dark|html:not\(\.dark\)/.test(b.selector))
-  const seen = new Set()
+const {
+  validateSkinManifest,
+  checkSkinTokens,
+  skinCss,
+  BUILTIN_SKIN_IDS,
+  BUNDLED_SKIN_IDS,
+  DEFAULT_LIGHT_SKIN,
+  DEFAULT_DARK_SKIN,
+  SKIN_FORMAT,
+  FX,
+  MAX_READING_TRANSLUCENCY,
+  OPACITY_CAPS
+} = require(path.join(dir, 'skinManifest.cjs'))
+const skinStore = require(path.join(dir, 'skinStore.cjs'))
+
+test('皮肤：themes.css 只留默认块，且默认块落在对比度契约内', () => {
+  const blocks = cssBlocks(themesCss)
+  const selectors = blocks.map((b) => b.selector)
+  assert.deepEqual(selectors, [':root', 'html.dark'], 'themes.css 只应保留浅色 / 深色两个默认块')
+
   for (const block of blocks) {
-    const attr = block.selector.match(/data-dark-palette='([^']+)'/)
-    const id = attr ? attr[1] : block.selector.includes('html.dark') ? 'void' : 'minimal-void'
-    seen.add(id)
+    const id = block.selector === 'html.dark' ? DEFAULT_DARK_SKIN : DEFAULT_LIGHT_SKIN
     const t = cssTokens(block.body)
     const editor = t['--md-editor-bg']
     assert.ok(editor, `${id} 缺少 --md-editor-bg`)
-
-    const strong = contrastOf(t['--md-text-strong'], editor)
-    const regular = contrastOf(t['--md-text-regular'], editor)
-    const secondary = contrastOf(t['--md-text-secondary'], editor)
-    const placeholder = contrastOf(t['--md-text-placeholder'], editor)
-    const code = contrastOf(t['--md-code-text'], t['--md-code-bg'])
-    const action = contrastOf(t['--md-action-fg'], t['--md-action-bg'])
-
-    assert.ok(strong >= 7, `${id} 正文对比度 ${strong.toFixed(2)} < 7`)
-    assert.ok(regular >= 7, `${id} 常规文字对比度 ${regular.toFixed(2)} < 7`)
-    if (!DEFAULT_SKINS.has(id)) {
-      assert.ok(strong <= 12, `${id} 正文对比度 ${strong.toFixed(2)} > 12（默认皮肤才豁免上限）`)
-      assert.ok(regular <= 12, `${id} 常规文字对比度 ${regular.toFixed(2)} > 12`)
-    }
-    assert.ok(secondary >= 4.5, `${id} 次要文字对比度 ${secondary.toFixed(2)} < 4.5`)
-    assert.ok(placeholder >= 3, `${id} 占位文字对比度 ${placeholder.toFixed(2)} < 3`)
-    assert.ok(code >= 4.5, `${id} 代码文字对比度 ${code.toFixed(2)} < 4.5`)
-    assert.ok(action >= 4.5, `${id} 主按钮对比度 ${action.toFixed(2)} < 4.5`)
-
-    // 次要文字在侧栏与浮层表面也要看得清
+    assert.ok(contrastOf(t['--md-text-strong'], editor) >= 7, `${id} 正文对比度不足`)
+    assert.ok(contrastOf(t['--md-text-regular'], editor) >= 7, `${id} 常规文字对比度不足`)
+    assert.ok(contrastOf(t['--md-text-secondary'], editor) >= 4.5, `${id} 次要文字对比度不足`)
+    assert.ok(contrastOf(t['--md-text-placeholder'], editor) >= 3, `${id} 占位文字对比度不足`)
+    assert.ok(contrastOf(t['--md-code-text'], t['--md-code-bg']) >= 4.5, `${id} 代码文字对比度不足`)
+    assert.ok(contrastOf(t['--md-action-fg'], t['--md-action-bg']) >= 4.5, `${id} 主按钮对比度不足`)
     for (const surface of ['--md-sidebar-bg', '--md-surface', '--md-chrome-bg']) {
       const ratio = contrastOf(t['--md-text-secondary'], t[surface])
       assert.ok(ratio >= 4.5, `${id} 次要文字在 ${surface} 上对比度 ${ratio.toFixed(2)} < 4.5`)
     }
   }
-  for (const id of SKIN_IDS) assert.ok(seen.has(id), `themes.css 缺少皮肤 ${id}`)
+})
+
+/** 读随包皮肤：清单 + 素材 + 采样，现场校验一次，并与预构建产物对账 */
+function loadBundledSkin(id) {
+  const dirPath = path.join(repoRoot, 'src/renderer/src/assets/skins', id)
+  const manifest = JSON.parse(fs.readFileSync(path.join(dirPath, 'skin.json'), 'utf-8'))
+  const assetsDir = path.join(dirPath, 'assets')
+  const assetPaths = fs.existsSync(assetsDir)
+    ? new Set(fs.readdirSync(assetsDir).map((name) => `assets/${name}`))
+    : new Set()
+  const samplesPath = path.join(dirPath, 'samples.json')
+  const samples = fs.existsSync(samplesPath) ? JSON.parse(fs.readFileSync(samplesPath, 'utf-8')) : null
+  const wallpaper = (manifest.layers ?? []).find((l) => l.plane === 'wallpaper' || l.plane === 'reading')
+  const result = validateSkinManifest(manifest, {
+    builtinIds: [],
+    allowVariants: true,
+    assetPaths,
+    patternSamples: samples ?? {},
+    wallpaperSamples: samples && wallpaper ? samples[wallpaper.asset] : null
+  })
+  const prebuiltPath = path.join(dirPath, 'skin.prebuilt.json')
+  const prebuilt = fs.existsSync(prebuiltPath) ? JSON.parse(fs.readFileSync(prebuiltPath, 'utf-8')) : null
+  return { manifest, result, prebuilt }
+}
+
+test('皮肤：随包 18 套都有预构建产物，且与现场校验逐字段一致', () => {
+  for (const id of BUNDLED_SKIN_IDS) {
+    const { result, prebuilt } = loadBundledSkin(id)
+    assert.equal(result.ok, true, `${id}：${result.errors.join('；')}`)
+    assert.ok(prebuilt, `${id} 缺少 skin.prebuilt.json，请重跑 node scripts/generate-skins.mjs`)
+    assert.deepEqual(
+      prebuilt,
+      result.skin,
+      `${id} 的 skin.prebuilt.json 与清单不一致，请重跑 node scripts/generate-skins.mjs`
+    )
+  }
+})
+
+test('皮肤：随包皮肤都带明暗两套配色，且每个变体都满足对比度契约', () => {
+  for (const id of BUNDLED_SKIN_IDS) {
+    const { prebuilt } = loadBundledSkin(id)
+    assert.ok(prebuilt.variants.light && prebuilt.variants.dark, `${id} 缺少明暗变体`)
+    for (const [mode, variant] of Object.entries(prebuilt.variants)) {
+      const isDefault =
+        (mode === 'light' && id === DEFAULT_LIGHT_SKIN) || (mode === 'dark' && id === DEFAULT_DARK_SKIN)
+      const problems = checkSkinTokens(variant.tokens, { isDefault })
+      assert.deepEqual(problems, [], `${id}/${mode} 违反对比度契约：${problems.join('；')}`)
+      assert.equal(variant.mode, mode, `${id}/${mode} 变体模式不一致`)
+      assert.ok(FX.includes(variant.fx), `${id}/${mode} 的 fx 非法：${variant.fx}`)
+      assert.ok(
+        variant.limits.maxReadingTranslucency >= 0 && variant.limits.maxReadingTranslucency <= MAX_READING_TRANSLUCENCY,
+        `${id}/${mode} 透底上限越界：${variant.limits.maxReadingTranslucency}`
+      )
+    }
+  }
+})
+
+test('皮肤：纯色皮肤不带图层，透底上限为 0', () => {
+  for (const id of BUILTIN_SKIN_IDS) {
+    const { prebuilt } = loadBundledSkin(id)
+    for (const [mode, variant] of Object.entries(prebuilt.variants)) {
+      assert.equal(variant.layers.length, 0, `${id}/${mode} 纯色皮肤不应带图层`)
+      assert.equal(variant.limits.maxReadingTranslucency, 0, `${id}/${mode} 没有底图时透底上限应为 0`)
+    }
+  }
+})
+
+test('皮肤：随包图案皮肤的纹样保持可见，透底行程由契约给出', () => {
+  for (const id of ['emperor', 'jiangnan']) {
+    const { result, prebuilt } = loadBundledSkin(id)
+    assert.equal(result.ok, true, `${id}：${result.errors.join('；')}`)
+    assert.ok(
+      !result.warnings.some((w) => /超过对比度上限/.test(w)),
+      `${id} 不应触发对比度收口：${result.warnings.join('；')}`
+    )
+    for (const [mode, variant] of Object.entries(prebuilt.variants)) {
+      assert.ok(variant.layers.some((l) => l.plane === 'wallpaper'), `${id}/${mode} 缺少壁纸层`)
+      const frame = variant.layers.filter((l) => l.plane === 'frame')
+      assert.ok(frame.length >= 1, `${id}/${mode} 缺少框架纹样`)
+      for (const layer of frame) {
+        assert.ok(layer.opacity > 0.05, `${id}/${mode}/${layer.id} 透明度被压到 ${layer.opacity}，图案会看不见`)
+      }
+      assert.ok(
+        variant.limits.maxReadingTranslucency >= 0.05,
+        `${id}/${mode} 透底行程被压到 ${variant.limits.maxReadingTranslucency}`
+      )
+      assert.ok(variant.limits.frameCaps, `${id}/${mode} limits 应给出各框架图层的上限`)
+    }
+  }
+})
+
+test('皮肤：令牌按 data-skin-id 注入，双变体各写各的、单变体两种模式同套', () => {
+  const { prebuilt } = loadBundledSkin('ink-wash')
+  const dual = skinCss('ink-wash', prebuilt.variants)
+  assert.ok(/html:not\(\.dark\)\[data-skin-id='ink-wash'\]/.test(dual), '浅色变体应只在浅色模式生效')
+  assert.ok(/html\.dark\[data-skin-id='ink-wash'\]/.test(dual), '深色变体应只在深色模式生效')
+  assert.ok(!/data-dark-palette/.test(dual), '不应再使用 data-dark-palette 选择器')
+
+  const single = skinCss('unit-skin', { dark: prebuilt.variants.dark })
+  assert.ok(/html\.dark\[data-skin-id='unit-skin'\],\s*\nhtml:not\(\.dark\)\[data-skin-id='unit-skin'\]/.test(single), '单套配色应同时对两种模式生效')
+  assert.ok(/--md-skin-frame-veil:/.test(single), '规则体应带框架遮罩变量')
 })
 
 test('皮肤：阅读区不铺纹路、不跑动效', () => {
@@ -2012,22 +2109,16 @@ test('皮肤：阅读区不铺纹路、不跑动效', () => {
   }
 })
 
-test('皮肤：材质动效默认暂停，只在 busy / idle 时运行', () => {
+test('皮肤：材质按 data-skin-fx 取纹路，动效默认暂停，只在 busy / idle 时运行', () => {
+  assert.ok(/html\[data-skin-fx='[a-z]+'\]/.test(atmosphereCss), '材质层应按 data-skin-fx 取纹路')
+  assert.ok(!/data-dark-palette/.test(atmosphereCss), '材质层不应再按皮肤 id 写死')
   assert.ok(/animation-play-state:\s*paused/.test(atmosphereCss), '材质层默认应为 paused')
   assert.ok(/html\.md-fx-busy/.test(atmosphereCss), '缺少 md-fx-busy 开关')
   assert.ok(/html\.md-fx-idle/.test(atmosphereCss), '缺少 md-fx-idle 开关')
   assert.ok(/prefers-reduced-motion/.test(atmosphereCss), '缺少 reduced-motion 兜底')
 })
 
-/* ---------- 皮肤包：清单校验与导入 ---------- */
-
-const {
-  validateSkinManifest,
-  BUILTIN_SKIN_IDS,
-  SKIN_FORMAT,
-  OPACITY_CAPS
-} = require(path.join(dir, 'skinManifest.cjs'))
-const skinStore = require(path.join(dir, 'skinStore.cjs'))
+/* ---------- 皮肤包：导入清单 ---------- */
 
 const baseManifest = (overrides = {}) => ({
   format: SKIN_FORMAT,
@@ -2061,16 +2152,31 @@ const ASSETS = new Set(['assets/wallpaper.svg', 'assets/pattern.svg'])
 const check = (manifest, assetPaths = ASSETS) =>
   validateSkinManifest(manifest, { builtinIds: BUILTIN_SKIN_IDS, assetPaths })
 
-test('皮肤包：合法清单通过校验并求出文字色', () => {
+test('皮肤包：合法清单通过校验并求出文字色（单套配色）', () => {
   const result = check(baseManifest())
   assert.equal(result.ok, true, result.errors.join('；'))
   assert.equal(result.skin.id, 'unit-skin')
-  assert.equal(result.skin.mode, 'dark')
-  assert.equal(result.skin.layers.length, 1)
+  assert.deepEqual(Object.keys(result.skin.variants), ['dark'], '导入包只应有一套配色')
+  const variant = result.skin.variants.dark
+  assert.equal(variant.mode, 'dark')
+  assert.equal(variant.layers.length, 1)
   // text 写 auto 时由求解器反推，必须真的给出令牌
-  assert.ok(result.skin.tokens['--md-text-strong'])
-  assert.ok(result.skin.tokens['--md-editor-bg'])
-  assert.equal(result.skin.swatch.mode, 'dark')
+  assert.ok(variant.tokens['--md-text-strong'])
+  assert.ok(variant.tokens['--md-editor-bg'])
+  assert.equal(variant.swatch.mode, 'dark')
+})
+
+test('皮肤包：导入包写 variants 一律拒绝', () => {
+  const result = check(
+    baseManifest({
+      variants: { dark: { colors: baseManifest().colors } }
+    })
+  )
+  assert.equal(result.ok, false)
+  assert.ok(
+    result.errors.some((e) => /不支持 variants/.test(e)),
+    `应命中 variants 拒绝，实际：${result.errors.join('；')}`
+  )
 })
 
 test('皮肤包：清单里的危险与越界写法一律拒绝', () => {
@@ -2079,6 +2185,7 @@ test('皮肤包：清单里的危险与越界写法一律拒绝', () => {
     [baseManifest({ id: 'void' }), /已被占用/],
     [baseManifest({ id: 'Bad Id' }), /id 只能是/],
     [baseManifest({ mode: 'sepia' }), /mode/],
+    [baseManifest({ fx: 'sparkle' }), /fx/],
     [baseManifest({ colors: { chrome: 'red', sidebar: '#101218', surface: '#1b1f29', editor: '#151821', accent: '#7aa2ff' } }), /colors\.chrome/],
     [baseManifest({ layers: [{ id: 'a', plane: 'ceiling', asset: 'assets/wallpaper.svg' }] }), /plane/],
     [baseManifest({ layers: [{ id: 'a', plane: 'wallpaper', asset: 'assets/missing.png' }] }), /不在包内/],
@@ -2098,6 +2205,12 @@ test('皮肤包：清单里的危险与越界写法一律拒绝', () => {
   }
 })
 
+test('皮肤包：readingVeil 不再参与渲染，只给提示', () => {
+  const result = check(baseManifest({ readingVeil: 0.86 }))
+  assert.equal(result.ok, true, result.errors.join('；'))
+  assert.ok(result.warnings.some((w) => /已不再生效/.test(w)))
+})
+
 test('皮肤包：前景层透明度超上限按上限收口并给出提示', () => {
   const result = check(
     baseManifest({
@@ -2107,7 +2220,7 @@ test('皮肤包：前景层透明度超上限按上限收口并给出提示', ()
     })
   )
   assert.equal(result.ok, true, result.errors.join('；'))
-  assert.equal(result.skin.layers[0].opacity, OPACITY_CAPS.foreground)
+  assert.equal(result.skin.variants.dark.layers[0].opacity, OPACITY_CAPS.foreground)
   assert.ok(result.warnings.some((w) => /上限/.test(w)))
 })
 
@@ -2122,10 +2235,12 @@ test('皮肤包：导入 / 列出 / 导出 / 删除闭环', () => {
     assert.equal(imported.ok, true, imported.errors.join('；'))
     assert.equal(imported.skin.id, 'my-skin')
     assert.ok(imported.skin.assets['assets/wallpaper.svg'].startsWith('file://'))
+    assert.deepEqual(Object.keys(imported.skin.variants), [imported.skin.variants.light ? 'light' : 'dark'])
 
     const listed = skinStore.listInstalledSkins()
     assert.equal(listed.length, 1)
     assert.equal(listed[0].id, 'my-skin')
+    assert.ok(listed[0].variants)
 
     // 同一 id 重复导入覆盖，不产生第二份
     assert.equal(skinStore.importSkinZip(zipPath).ok, true)
@@ -2188,42 +2303,6 @@ test('皮肤包：非 zip、路径穿越、带脚本的 SVG 一律拒绝', () =>
   }
 })
 
-test('皮肤包：随包分发的两套图案皮肤清单与素材对得上', () => {
-  for (const id of ['emperor', 'jiangnan']) {
-    const dirPath = path.join(repoRoot, 'src/renderer/src/assets/skins', id)
-    const manifest = JSON.parse(fs.readFileSync(path.join(dirPath, 'skin.json'), 'utf-8'))
-    const samples = JSON.parse(fs.readFileSync(path.join(dirPath, 'samples.json'), 'utf-8'))
-    const assets = new Set(
-      fs.readdirSync(path.join(dirPath, 'assets')).map((name) => `assets/${name}`)
-    )
-    const wallpaper = manifest.layers.find((l) => l.plane === 'wallpaper' || l.plane === 'reading')
-    const result = validateSkinManifest(manifest, {
-      builtinIds: [],
-      assetPaths: assets,
-      patternSamples: samples,
-      wallpaperSamples: wallpaper ? samples[wallpaper.asset] : null
-    })
-    assert.equal(result.ok, true, `${id}：${result.errors.join('；')}`)
-    assert.equal(result.skin.id, id)
-    assert.ok(result.skin.layers.length >= 2, `${id} 至少要有底图与框架纹样`)
-    assert.ok(result.skin.layers.some((l) => l.plane === 'wallpaper'), `${id} 缺少壁纸层`)
-    // 阅读区默认不透明：遮罩下限由清单保证
-    assert.ok(result.skin.readingVeil >= 0.5 && result.skin.readingVeil <= 1)
-    assert.ok(result.skin.frameVeil >= 0.7 && result.skin.frameVeil <= 1)
-    // 采样齐全时不应再被收口：图案必须真的看得见
-    const frame = result.skin.layers.filter((l) => l.plane === 'frame')
-    assert.ok(frame.length >= 1, `${id} 缺少框架纹样`)
-    for (const layer of frame) {
-      assert.ok(layer.opacity > 0.05, `${id}/${layer.id} 透明度被压到 ${layer.opacity}，图案会看不见`)
-    }
-    assert.ok(
-      !result.warnings.some((w) => /超过对比度上限/.test(w)),
-      `${id} 不应触发对比度收口：${result.warnings.join('；')}`
-    )
-    assert.ok(result.skin.limits.frameCaps, 'limits 应给出各框架图层的上限')
-  }
-})
-
 test('皮肤包：没有素材采样时按最坏情况收口，图案不会把文字拉出契约', () => {
   const manifest = baseManifest({
     layers: [
@@ -2233,12 +2312,16 @@ test('皮肤包：没有素材采样时按最坏情况收口，图案不会把�
   })
   const result = check(manifest)
   assert.equal(result.ok, true, result.errors.join('；'))
-  const side = result.skin.layers.find((l) => l.id === 'side')
+  const variant = result.skin.variants.dark
+  const side = variant.layers.find((l) => l.id === 'side')
   assert.ok(side.opacity <= 0.05, `无采样时框架纹样应被压到接近 0，实际 ${side.opacity}`)
   assert.ok(result.warnings.some((w) => /超过对比度上限/.test(w)))
-  // 遮罩浓度必须抬到能兜住纯白 / 纯黑透底
-  assert.ok(result.skin.readingVeil >= 0.99, `阅读区遮罩应抬到接近 1，实际 ${result.skin.readingVeil}`)
-  assert.ok(result.skin.limits.minReadingVeil >= 0.99)
+  // 没有采样就按纯白 / 纯黑兜底：透底行程必须保守（求解器会先抬高文字余量，再放开一点行程）
+  assert.ok(variant.limits.minReadingVeil >= 0.8, `阅读区遮罩应保持较高，实际 ${variant.limits.minReadingVeil}`)
+  assert.ok(
+    variant.limits.maxReadingTranslucency <= 0.2,
+    `无采样时透底行程应保守，实际 ${variant.limits.maxReadingTranslucency}`
+  )
 })
 
 test('皮肤包：素材采样越亮，图案允许的浓度越低', () => {
@@ -2261,8 +2344,8 @@ test('皮肤包：素材采样越亮，图案允许的浓度越低', () => {
     patternSamples: brightSamples
   })
   assert.equal(withDark.ok && withBright.ok, true)
-  const capDark = withDark.skin.limits.frameCaps.side
-  const capBright = withBright.skin.limits.frameCaps.side
+  const capDark = withDark.skin.variants.dark.limits.frameCaps.side
+  const capBright = withBright.skin.variants.dark.limits.frameCaps.side
   assert.ok(capDark > capBright, `深色纹样上限 ${capDark} 应高于亮色纹样上限 ${capBright}`)
   assert.ok(dark.ok, '无采样也应能通过校验（只是被收口）')
 })

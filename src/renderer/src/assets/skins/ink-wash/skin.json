@@ -1,0 +1,38 @@
+{
+  "format": "mdpad-skin/1",
+  "id": "ink-wash",
+  "name": "水墨纸本",
+  "version": "1.0.0",
+  "author": "MdPad",
+  "description": "宣纸 · 祥云缭绕",
+  "variants": {
+    "light": {
+      "colors": {
+        "chrome": "#f1ebdd",
+        "sidebar": "#ebe4d4",
+        "surface": "#fcfaf4",
+        "editor": "#fcfaf4",
+        "accent": "#a8321f"
+      },
+      "tint": [
+        34,
+        0.18
+      ],
+      "fx": "clouds"
+    },
+    "dark": {
+      "colors": {
+        "chrome": "#110e0b",
+        "sidebar": "#1a1612",
+        "surface": "#25211b",
+        "editor": "#14110d",
+        "accent": "#e99486"
+      },
+      "tint": [
+        34,
+        0.18
+      ],
+      "fx": "clouds"
+    }
+  }
+}

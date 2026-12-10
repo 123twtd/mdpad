@@ -1,4 +1,4 @@
-import type { InstalledSkin, SkinLayer, SkinMotion } from '../../../shared/types'
+import type { SkinLayer, SkinMotion } from '../../../shared/types'
 
 /**
  * 皮肤图层挂载器。
@@ -6,7 +6,7 @@ import type { InstalledSkin, SkinLayer, SkinMotion } from '../../../shared/types
  * 四个平面：
  *  - wallpaper：铺满窗口、位于所有内容之下（app-container 内的 z-index:-1 宿主）
  *  - frame：挂进标题栏 / 侧栏 / 状态栏 / 空状态，位于自身背景之上、文字之下
- *  - reading：与壁纸同一宿主，只有打开「阅读区透出底图」时才挂（否则被不透明正文挡住）
+ *  - reading：与壁纸同一宿主，只有阅读区透底时才挂（否则被不透明正文挡住）
  *  - foreground：压在文字之上，pointer-events: none，可随鼠标视差移动
  *
  * 所有样式值都来自校验过的清单，不接受任意 CSS。
@@ -15,10 +15,16 @@ import type { InstalledSkin, SkinLayer, SkinMotion } from '../../../shared/types
 const FRAME_HOSTS = ['title-bar', 'sidebar', 'status-bar', 'empty-state'] as const
 
 export interface SkinLayerOptions {
-  skin: InstalledSkin | null
+  /** 皮肤 id，只用于判断是否需要重建 */
+  skinId: string
+  /** 当前模式下的那套图层 */
+  layers: SkinLayer[]
+  /** 包内素材相对路径 → URL */
+  assets: Record<string, string>
   /** 总开关：关掉后皮肤退回纯色 */
   patterns: boolean
-  readingTranslucent: boolean
+  /** 阅读区透出底图的比例（0 = 完全不透明），已由调用方按对比度上限收口 */
+  readingTranslucency: number
   foreground: boolean
   motion: SkinMotion
 }
@@ -48,8 +54,8 @@ function clearLayers(): void {
   }
 }
 
-function createLayer(skin: InstalledSkin, layer: SkinLayer, behind: boolean): HTMLElement | null {
-  const url = skin.assets[layer.asset]
+function createLayer(options: SkinLayerOptions, layer: SkinLayer, behind: boolean): HTMLElement | null {
+  const url = options.assets[layer.asset]
   if (!url) return null
   const el = document.createElement('div')
   el.className = behind ? 'md-skin-layer is-behind' : 'md-skin-layer'
@@ -71,81 +77,88 @@ function createLayer(skin: InstalledSkin, layer: SkinLayer, behind: boolean): HT
   return el
 }
 
-function hasParallax(skin: InstalledSkin): boolean {
-  return skin.layers.some((layer) => layer.parallax > 0)
+function hasParallax(options: SkinLayerOptions): boolean {
+  return options.layers.some((layer) => layer.parallax > 0)
 }
 
 function applyHtmlClasses(options: SkinLayerOptions): void {
   const html = document.documentElement
-  const skin = options.patterns ? options.skin : null
-  const hasWallpaper = !!skin && skin.layers.some((layer) => layer.plane === 'wallpaper' || layer.plane === 'reading')
-  const hasFrame = !!skin && skin.layers.some((layer) => layer.plane === 'frame')
+  const layers = options.patterns ? options.layers : []
+  const hasWallpaper = layers.some((layer) => layer.plane === 'wallpaper' || layer.plane === 'reading')
+  const hasFrame = layers.some((layer) => layer.plane === 'frame')
+  const translucency = hasWallpaper ? Math.min(1, Math.max(0, options.readingTranslucency)) : 0
   html.classList.toggle('md-skin-wallpaper', hasWallpaper)
   html.classList.toggle('md-skin-layers', hasFrame || hasWallpaper)
-  html.classList.toggle('md-skin-reading-translucent', hasWallpaper && options.readingTranslucent)
+  html.classList.toggle('md-skin-reading-translucent', translucency > 0)
   html.classList.toggle('md-skin-motion-always', options.motion === 'always')
   html.classList.toggle('md-skin-motion-idle', options.motion === 'idle')
   html.classList.toggle('md-skin-motion-off', options.motion === 'off')
+  if (translucency > 0) {
+    html.style.setProperty('--md-skin-reading-veil', `${Math.round((1 - translucency) * 100)}%`)
+  } else {
+    html.style.removeProperty('--md-skin-reading-veil')
+  }
 }
 
 function mount(options: SkinLayerOptions): void {
   clearLayers()
   applyHtmlClasses(options)
 
-  const skin = options.patterns ? options.skin : null
+  const layers = options.patterns ? options.layers : []
   const root = container()
-  if (!skin || !root) return
+  if (!layers.length || !root) return
+
+  const translucent = options.readingTranslucency > 0
 
   // 壁纸 + 阅读区图层共用最底层宿主
-  const backLayers = skin.layers.filter(
-    (layer) => layer.plane === 'wallpaper' || (layer.plane === 'reading' && options.readingTranslucent)
+  const backLayers = layers.filter(
+    (layer) => layer.plane === 'wallpaper' || (layer.plane === 'reading' && translucent)
   )
   if (backLayers.length) {
     const host = document.createElement('div')
     host.className = 'md-skin-host-wallpaper'
     for (const layer of backLayers) {
-      const el = createLayer(skin, layer, false)
+      const el = createLayer(options, layer, false)
       if (el) host.appendChild(el)
     }
     root.insertBefore(host, root.firstChild)
   }
 
   // 框架图层：挂进各自的宿主
-  for (const layer of skin.layers) {
+  for (const layer of layers) {
     if (layer.plane !== 'frame') continue
     const targets = layer.target === 'all' ? FRAME_HOSTS : [layer.target]
     for (const target of targets) {
       const host = root.querySelector<HTMLElement>(`.${target}`)
       if (!host) continue
-      const el = createLayer(skin, layer, true)
+      const el = createLayer(options, layer, true)
       if (el) host.appendChild(el)
     }
   }
 
   // 前景装饰：压在文字之上
-  const frontLayers = options.foreground ? skin.layers.filter((layer) => layer.plane === 'foreground') : []
+  const frontLayers = options.foreground ? layers.filter((layer) => layer.plane === 'foreground') : []
   if (frontLayers.length) {
     const host = document.createElement('div')
     host.className = 'md-skin-host-foreground'
     for (const layer of frontLayers) {
-      const el = createLayer(skin, layer, false)
+      const el = createLayer(options, layer, false)
       if (el) host.appendChild(el)
     }
     root.appendChild(host)
   }
 
-  bindParallax(!!skin && hasParallax(skin) && options.motion !== 'off' && !reducedMotion())
+  bindParallax(hasParallax(options) && options.motion !== 'off' && !reducedMotion())
 }
 
 /** 宿主（空状态等）会随界面状态出现或消失，用签名判断是否需要重建 */
 function computeSignature(options: SkinLayerOptions): string {
   const root = container()
   const hosts = FRAME_HOSTS.map((name) => (root?.querySelector(`.${name}`) ? name : '-')).join(',')
-  const skin = options.patterns ? options.skin : null
   return [
-    skin?.id ?? 'none',
-    options.patterns ? 'p1' : 'p0',
-    options.readingTranslucent ? 'r1' : 'r0',
+    options.patterns ? options.skinId : 'none',
+    options.patterns ? `n${options.layers.length}` : 'p0',
+    options.readingTranslucency.toFixed(3),
     options.foreground ? 'f1' : 'f0',
     options.motion,
     root ? 'root' : 'noroot',

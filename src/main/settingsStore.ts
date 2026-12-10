@@ -12,38 +12,28 @@ import {
 } from '../shared/defaults'
 import { readJsonFile, writeJsonFile } from './jsonStore'
 import { installedSkinIds } from './skinStore'
-import { BUNDLED_PATTERN_SKIN_IDS } from '../shared/skinManifest.mjs'
-
-/** 与 src/shared/types.ts 的 DarkPalette 联合类型保持一致；旧版本字段名保留，实际承载完整主题预设 id。 */
-const DARK_PALETTES: DarkPalette[] = [
-  'mist',
-  'graphite',
-  'midnight',
-  'warm',
-  'void',
-  'starship',
-  'gothic',
-  'synth',
-  'cyber',
-  'terminal',
-  'minimal-void',
-  'cream-soft',
-  'editorial',
-  'newsprint',
-  'blueprint',
-  'ink-wash'
-]
+import { BUNDLED_SKIN_IDS, MAX_READING_TRANSLUCENCY } from '../shared/skinManifest.mjs'
 
 const APP_ICON_VARIANTS: AppIconVariant[] = ['a', 'b', 'c', 'd', 'e', 'f']
 
-/** 内置 16 套 + 随包分发的图案皮肤 + 已安装的自定义皮肤都算合法 id */
+/** 随包 18 套 + 已安装的自定义皮肤都算合法 id */
 function isKnownPalette(value: unknown): boolean {
   if (typeof value !== 'string' || !value) return false
-  return (
-    DARK_PALETTES.includes(value as DarkPalette) ||
-    BUNDLED_PATTERN_SKIN_IDS.includes(value) ||
-    installedSkinIds().includes(value)
-  )
+  return BUNDLED_SKIN_IDS.includes(value) || installedSkinIds().includes(value)
+}
+
+/**
+ * 阅读区透底比例：0 = 正文完全不透明，上限由皮肤自己的对比度契约夹住。
+ * 旧版本存的是布尔开关，迁移成一个小数值，避免用户升级后透底突然消失。
+ */
+function normalizeReadingTranslucency(input: Partial<AppSettings>): number {
+  const legacy = (input as { skinReadingTranslucent?: unknown }).skinReadingTranslucent
+  const raw = (input as { skinReadingTranslucency?: unknown }).skinReadingTranslucency
+  if (raw !== undefined && Number.isFinite(Number(raw))) {
+    return Math.min(MAX_READING_TRANSLUCENCY, Math.max(0, Number(raw)))
+  }
+  if (legacy === true) return 0.15
+  return DEFAULT_SETTINGS.skinReadingTranslucency
 }
 
 const SIDEBAR_MODULE_ORDERS: SidebarModuleOrder[] = [
@@ -243,10 +233,7 @@ export function normalizeSettings(input: Partial<AppSettings>): AppSettings {
     darkPalette: isKnownPalette(merged.darkPalette)
       ? (merged.darkPalette as DarkPalette)
       : DEFAULT_SETTINGS.darkPalette,
-    skinReadingTranslucent: booleanOr(
-      merged.skinReadingTranslucent,
-      DEFAULT_SETTINGS.skinReadingTranslucent
-    ),
+    skinReadingTranslucency: normalizeReadingTranslucency(input),
     skinPatterns: booleanOr(merged.skinPatterns, DEFAULT_SETTINGS.skinPatterns),
     skinForeground: booleanOr(merged.skinForeground, DEFAULT_SETTINGS.skinForeground),
     skinMotion:

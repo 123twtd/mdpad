@@ -1,0 +1,38 @@
+{
+  "format": "mdpad-skin/1",
+  "id": "minimal-void",
+  "name": "极简留白",
+  "version": "1.0.0",
+  "author": "MdPad",
+  "description": "纯白底 · 纯黑字 · 无纹路",
+  "variants": {
+    "light": {
+      "colors": {
+        "chrome": "#ffffff",
+        "sidebar": "#ffffff",
+        "surface": "#ffffff",
+        "editor": "#ffffff",
+        "accent": "#1a1a1a"
+      },
+      "tint": [
+        0,
+        0
+      ],
+      "fx": "none"
+    },
+    "dark": {
+      "colors": {
+        "chrome": "#101012",
+        "sidebar": "#161618",
+        "surface": "#1d1d20",
+        "editor": "#111113",
+        "accent": "#e6e6ea"
+      },
+      "tint": [
+        0,
+        0
+      ],
+      "fx": "none"
+    }
+  }
+}

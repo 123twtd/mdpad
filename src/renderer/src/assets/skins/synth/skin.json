@@ -1,0 +1,38 @@
+{
+  "format": "mdpad-skin/1",
+  "id": "synth",
+  "name": "霓虹午夜",
+  "version": "1.0.0",
+  "author": "MdPad",
+  "description": "紫夜 · 霓虹光晕",
+  "variants": {
+    "dark": {
+      "colors": {
+        "chrome": "#0b0816",
+        "sidebar": "#120d21",
+        "surface": "#1a122e",
+        "editor": "#0d0918",
+        "accent": "#c58bff"
+      },
+      "tint": [
+        268,
+        0.26
+      ],
+      "fx": "glow"
+    },
+    "light": {
+      "colors": {
+        "chrome": "#f3f2f5",
+        "sidebar": "#ece9ef",
+        "surface": "#fbfbfc",
+        "editor": "#f7f6f8",
+        "accent": "#5c1a9e"
+      },
+      "tint": [
+        268,
+        0.26
+      ],
+      "fx": "glow"
+    }
+  }
+}

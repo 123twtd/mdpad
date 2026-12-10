@@ -1,0 +1,38 @@
+{
+  "format": "mdpad-skin/1",
+  "id": "cream-soft",
+  "name": "奶油柔光",
+  "version": "1.0.0",
+  "author": "MdPad",
+  "description": "暖纸 · 两侧柔光晕",
+  "variants": {
+    "light": {
+      "colors": {
+        "chrome": "#f3eee6",
+        "sidebar": "#efe9df",
+        "surface": "#fbf8f2",
+        "editor": "#fbf8f2",
+        "accent": "#b4553f"
+      },
+      "tint": [
+        28,
+        0.16
+      ],
+      "fx": "soft"
+    },
+    "dark": {
+      "colors": {
+        "chrome": "#100e0c",
+        "sidebar": "#191512",
+        "surface": "#25201b",
+        "editor": "#13100e",
+        "accent": "#daa295"
+      },
+      "tint": [
+        28,
+        0.16
+      ],
+      "fx": "soft"
+    }
+  }
+}

@@ -4,8 +4,9 @@ import { detectFileCategory } from './utils/fileCategory'
 import { DEFAULT_SETTINGS, clampSidebarWidth } from '../../shared/defaults'
 import { normalizePathKey } from '../../shared/pathUtils'
 import { isOfficeFile } from './lib/officePreview'
-import { skinById, skinMode } from './lib/skinRegistry'
+import { skinById, skinVariant, applyActiveSkin } from './lib/skinRegistry'
 import { applySkinLayers } from './lib/skinLayers'
+import { DEFAULT_LIGHT_SKIN, DEFAULT_DARK_SKIN, MAX_READING_TRANSLUCENCY } from '../../shared/skinManifest.mjs'
 
 /** 全局状态管理 */
 
@@ -190,7 +191,7 @@ export async function updateSettings(patch: Partial<AppSettings>): Promise<void>
   // 皮肤图层相关开关（图案 / 阅读区透底 / 前景 / 动效）不需要重算主题，但要重挂图层
   if (
     'skinPatterns' in patch ||
-    'skinReadingTranslucent' in patch ||
+    'skinReadingTranslucency' in patch ||
     'skinForeground' in patch ||
     'skinMotion' in patch
   ) {
@@ -204,13 +205,30 @@ export async function updateSettings(patch: Partial<AppSettings>): Promise<void>
 
 /** 当前实际生效的皮肤 id（模式回退之后的结果） */
 export const activeSkinId = ref('')
+/** 当前实际生效的模式 */
+export const activeSkinMode = ref<'light' | 'dark'>('light')
+
+/** 当前皮肤在当前模式下的那套配色（图层 / 令牌 / 透底上限都从它来） */
+export function activeSkinVariant() {
+  return skinVariant(activeSkinId.value, activeSkinMode.value)
+}
+
+/** 阅读区透底的实际生效值：用户设置与皮肤自己的对比度上限取小 */
+export function effectiveReadingTranslucency(): number {
+  const max = activeSkinVariant()?.limits.maxReadingTranslucency ?? 0
+  return Math.min(MAX_READING_TRANSLUCENCY, Math.max(0, Math.min(settings.value.skinReadingTranslucency, max)))
+}
 
 /** 按当前设置重挂皮肤图层 */
 export function syncSkinLayers(): void {
+  const skin = skinById(activeSkinId.value)
+  const variant = activeSkinVariant()
   applySkinLayers({
-    skin: skinById(activeSkinId.value),
+    skinId: activeSkinId.value,
+    layers: variant?.layers ?? [],
+    assets: skin?.assets ?? {},
     patterns: settings.value.skinPatterns,
-    readingTranslucent: settings.value.skinReadingTranslucent,
+    readingTranslucency: effectiveReadingTranslucency(),
     foreground: settings.value.skinForeground,
     motion: settings.value.skinMotion
   })
@@ -225,26 +243,22 @@ export function applyTheme(theme: 'light' | 'dark' | 'system'): void {
     dark = theme === 'dark'
   }
 
-  const preset = settings.value.darkPalette || 'minimal-void'
-  // 皮肤只在同模式下挂载；模式对不上时落到该模式的默认皮肤（纯白 / 纯黑）。
-  // 自定义皮肤与内置皮肤走同一套模式判断。
-  const presetMode = skinMode(preset)
-  const effectivePreset =
-    presetMode && presetMode === (dark ? 'dark' : 'light')
-      ? preset
-      : dark
-        ? 'void'
-        : 'minimal-void'
+  const mode: 'light' | 'dark' = dark ? 'dark' : 'light'
+  const requested = settings.value.darkPalette || DEFAULT_LIGHT_SKIN
+  // 随包皮肤两种模式都有配色；导入包只有一套，模式对不上时落到该模式的默认皮肤。
+  const effective = skinVariant(requested, mode)
+    ? requested
+    : dark
+      ? DEFAULT_DARK_SKIN
+      : DEFAULT_LIGHT_SKIN
 
   html.classList.toggle('dark', dark)
-  html.dataset.darkPalette = effectivePreset
-  activeSkinId.value = effectivePreset
+  activeSkinId.value = effective
+  activeSkinMode.value = mode
   isDarkTheme.value = dark
+  applyActiveSkin(effective, mode)
   syncSkinLayers()
 }
-
-/** 与设置面板共用：这些 id 属于浅色主题。 */
-export const LIGHT_THEME_PRESETS = new Set(['minimal-void', 'cream-soft', 'editorial', 'newsprint', 'blueprint', 'ink-wash'])
 
 /** 当前是否为深色主题（跟随系统时会自动更新） */
 export const isDarkTheme = ref(false)

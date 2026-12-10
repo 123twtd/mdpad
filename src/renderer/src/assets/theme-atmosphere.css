@@ -5,8 +5,8 @@
    2. 材质只允许出现在标题栏、侧栏、空状态与状态栏这些非阅读表面。
    3. 默认静止；只有 html.md-fx-busy（AI 正在生成）与 html.md-fx-idle（长时间无操作）
       才允许动效，prefers-reduced-motion 一律关闭。
-   4. 颜色只引用 themes.css 的 --md-fx-accent / --md-fx-ink / --md-fx-surface，
-      不再逐皮肤写死色值。
+   4. 颜色只引用皮肤令牌的 --md-fx-accent / --md-fx-ink / --md-fx-surface，
+      具体用哪种材质由皮肤清单的 fx 字段决定（html[data-skin-fx]）。
    ========================================================================== */
 
 :root {
@@ -75,73 +75,58 @@ html.md-fx-idle .title-bar::after {
   animation-play-state: running;
 }
 
-/* ---------- 极简（minimal-void / void）：不加任何花纹 ---------- */
-html[data-dark-palette='minimal-void'] .title-bar::after,
-html[data-dark-palette='minimal-void'] .sidebar::after,
-html[data-dark-palette='minimal-void'] .empty-state::before,
-html[data-dark-palette='void'] .title-bar::after,
-html[data-dark-palette='void'] .sidebar::after,
-html[data-dark-palette='void'] .empty-state::before {
-  background: none;
-}
-
-/* ---------- 柔光（cream-soft / mist）：两侧极淡光晕 ---------- */
-html[data-dark-palette='cream-soft'] .empty-state::before,
-html[data-dark-palette='mist'] .empty-state::before {
+/* ---------- 柔光（soft）：两侧极淡光晕 ---------- */
+html[data-skin-fx='soft'] .empty-state::before {
   background:
     radial-gradient(ellipse at 18% 12%, rgb(var(--md-fx-accent) / 0.07), transparent 52%),
     radial-gradient(ellipse at 86% 88%, rgb(var(--md-fx-accent) / 0.05), transparent 46%);
 }
 
-html[data-dark-palette='cream-soft'] .sidebar::after,
-html[data-dark-palette='mist'] .sidebar::after {
+html[data-skin-fx='soft'] .sidebar::after {
   background: linear-gradient(180deg, rgb(var(--md-fx-accent) / 0.05), transparent 38%);
 }
 
-/* ---------- 规则线（editorial）：页眉一道朱线 ---------- */
-html[data-dark-palette='editorial'] .title-bar::after {
+/* ---------- 规则线（rule）：页眉一道朱线 ---------- */
+html[data-skin-fx='rule'] .title-bar::after {
   background: linear-gradient(90deg, rgb(var(--md-fx-accent) / 0.55), rgb(var(--md-fx-accent) / 0) 62%);
   height: 2px;
   top: auto;
 }
 
-html[data-dark-palette='editorial'] .empty-state::before {
+html[data-skin-fx='rule'] .empty-state::before {
   background: linear-gradient(180deg, rgb(var(--md-fx-ink) / 0.05) 1px, transparent 1px);
   background-size: 100% 34px;
 }
 
-/* ---------- 报刊（newsprint）：细横纹 + 油墨边 ---------- */
-html[data-dark-palette='newsprint'] .empty-state::before {
+/* ---------- 报刊（news）：细横纹 + 油墨边 ---------- */
+html[data-skin-fx='news'] .empty-state::before {
   background:
     linear-gradient(180deg, rgb(var(--md-fx-ink) / 0.045) 1px, transparent 1px),
     linear-gradient(90deg, rgb(var(--md-fx-ink) / 0.05) 1px, transparent 1px);
   background-size: 100% 26px, 190px 100%;
 }
 
-html[data-dark-palette='newsprint'] .title-bar::after {
+html[data-skin-fx='news'] .title-bar::after {
   background: linear-gradient(180deg, transparent calc(100% - 3px), rgb(var(--md-fx-ink) / 0.28) calc(100% - 3px));
 }
 
-/* ---------- 工程网格（blueprint / graphite）：等距细网格 ---------- */
-html[data-dark-palette='blueprint'] .empty-state::before,
-html[data-dark-palette='graphite'] .empty-state::before,
-html[data-dark-palette='blueprint'] .sidebar::after,
-html[data-dark-palette='graphite'] .sidebar::after {
+/* ---------- 工程网格（grid）：等距细网格 ---------- */
+html[data-skin-fx='grid'] .empty-state::before,
+html[data-skin-fx='grid'] .sidebar::after {
   background:
     linear-gradient(rgb(var(--md-fx-accent) / 0.07) 1px, transparent 1px),
     linear-gradient(90deg, rgb(var(--md-fx-accent) / 0.07) 1px, transparent 1px);
   background-size: 26px 26px;
 }
 
-html[data-dark-palette='blueprint'] .title-bar::after,
-html[data-dark-palette='graphite'] .title-bar::after {
+html[data-skin-fx='grid'] .title-bar::after {
   background: linear-gradient(90deg, rgb(var(--md-fx-accent) / 0.35), transparent 48%);
   height: 1px;
   top: auto;
 }
 
-/* ---------- 祥云（ink-wash）：空状态缓慢缭绕的云气，busy/idle 才动 ---------- */
-html[data-dark-palette='ink-wash'] .empty-state::before {
+/* ---------- 祥云（clouds）：空状态缓慢缭绕的云气，busy/idle 才动 ---------- */
+html[data-skin-fx='clouds'] .empty-state::before {
   background:
     radial-gradient(ellipse 46% 30% at 22% 28%, rgb(var(--md-fx-ink) / 0.06), transparent 70%),
     radial-gradient(ellipse 52% 34% at 74% 62%, rgb(var(--md-fx-accent) / 0.05), transparent 72%),
@@ -152,12 +137,12 @@ html[data-dark-palette='ink-wash'] .empty-state::before {
   animation-play-state: paused;
 }
 
-html[data-dark-palette='ink-wash'] .sidebar::after {
+html[data-skin-fx='clouds'] .sidebar::after {
   background: linear-gradient(180deg, rgb(var(--md-fx-accent) / 0.05), transparent 30%);
 }
 
-/* ---------- HUD（starship）：四角定位 + 扫描线 ---------- */
-html[data-dark-palette='starship'] .empty-state::before {
+/* ---------- HUD（hud）：四角定位 + 扫描线 ---------- */
+html[data-skin-fx='hud'] .empty-state::before {
   background:
     linear-gradient(rgb(var(--md-fx-accent) / 0.06) 1px, transparent 1px),
     linear-gradient(90deg, rgb(var(--md-fx-accent) / 0.06) 1px, transparent 1px),
@@ -167,62 +152,62 @@ html[data-dark-palette='starship'] .empty-state::before {
   animation-play-state: paused;
 }
 
-html[data-dark-palette='starship'] .title-bar::after {
+html[data-skin-fx='hud'] .title-bar::after {
   background: linear-gradient(90deg, rgb(var(--md-fx-accent) / 0.42), transparent 40%, rgb(var(--md-fx-accent) / 0.42));
   height: 1px;
   top: auto;
 }
 
-/* ---------- 书页（gothic）：双金线 ---------- */
-html[data-dark-palette='gothic'] .title-bar::after {
+/* ---------- 书页（book）：双金线 ---------- */
+html[data-skin-fx='book'] .title-bar::after {
   background:
     linear-gradient(180deg, transparent calc(100% - 4px), rgb(var(--md-fx-accent) / 0.4) calc(100% - 4px)),
     linear-gradient(180deg, transparent calc(100% - 1px), rgb(var(--md-fx-accent) / 0.65) calc(100% - 1px));
 }
 
-html[data-dark-palette='gothic'] .empty-state::before {
+html[data-skin-fx='book'] .empty-state::before {
   background: radial-gradient(ellipse at 50% 0%, rgb(var(--md-fx-accent) / 0.07), transparent 58%);
 }
 
-/* ---------- 辉光（synth）：两侧霓虹晕 ---------- */
-html[data-dark-palette='synth'] .empty-state::before {
+/* ---------- 辉光（glow）：两侧霓虹晕 ---------- */
+html[data-skin-fx='glow'] .empty-state::before {
   background:
     radial-gradient(ellipse at 12% 20%, rgb(var(--md-fx-accent) / 0.09), transparent 55%),
     radial-gradient(ellipse at 88% 78%, rgb(var(--md-fx-accent) / 0.07), transparent 55%);
 }
 
-html[data-dark-palette='synth'] .title-bar::after {
+html[data-skin-fx='glow'] .title-bar::after {
   background: linear-gradient(90deg, rgb(var(--md-fx-accent) / 0.5), transparent 55%);
   height: 1px;
   top: auto;
 }
 
-/* ---------- 切角（cyber）：硬边折线 ---------- */
-html[data-dark-palette='cyber'] .empty-state::before {
+/* ---------- 切角（cut）：硬边折线 ---------- */
+html[data-skin-fx='cut'] .empty-state::before {
   background:
     linear-gradient(135deg, rgb(var(--md-fx-accent) / 0.07) 0 12%, transparent 12%),
     linear-gradient(315deg, rgb(var(--md-fx-accent) / 0.06) 0 10%, transparent 10%);
 }
 
-html[data-dark-palette='cyber'] .title-bar::after {
+html[data-skin-fx='cut'] .title-bar::after {
   background: repeating-linear-gradient(90deg, rgb(var(--md-fx-accent) / 0.35) 0 10px, transparent 10px 20px);
   height: 2px;
   top: auto;
 }
 
-/* ---------- 终端（terminal）：扫描线 + 呼吸 ---------- */
-html[data-dark-palette='terminal'] .empty-state::before {
+/* ---------- 终端（scan）：扫描线 + 呼吸 ---------- */
+html[data-skin-fx='scan'] .empty-state::before {
   background: repeating-linear-gradient(0deg, rgb(var(--md-fx-accent) / 0.05) 0 1px, transparent 1px 4px);
   animation: md-fx-pulse 5s ease-in-out infinite;
   animation-play-state: paused;
 }
 
-html[data-dark-palette='terminal'] .title-bar::after {
+html[data-skin-fx='scan'] .title-bar::after {
   background: linear-gradient(180deg, transparent calc(100% - 1px), rgb(var(--md-fx-accent) / 0.5) calc(100% - 1px));
 }
 
-/* ---------- 轨道（midnight）：空状态缓慢公转的星环 ---------- */
-html[data-dark-palette='midnight'] .empty-state::before {
+/* ---------- 轨道（orbit）：空状态缓慢公转的星环 ---------- */
+html[data-skin-fx='orbit'] .empty-state::before {
   background:
     radial-gradient(circle at 50% 50%, transparent 0 38%, rgb(var(--md-fx-accent) / 0.08) 38% 39%, transparent 39%),
     radial-gradient(circle at 50% 50%, transparent 0 54%, rgb(var(--md-fx-accent) / 0.05) 54% 55%, transparent 55%);
@@ -230,18 +215,18 @@ html[data-dark-palette='midnight'] .empty-state::before {
   animation-play-state: paused;
 }
 
-html[data-dark-palette='midnight'] .title-bar::after {
+html[data-skin-fx='orbit'] .title-bar::after {
   background: linear-gradient(90deg, rgb(var(--md-fx-accent) / 0.4), transparent 60%);
   height: 1px;
   top: auto;
 }
 
-/* ---------- 纸纹（warm）：极淡横向纤维 ---------- */
-html[data-dark-palette='warm'] .empty-state::before {
+/* ---------- 纸纹（paper）：极淡横向纤维 ---------- */
+html[data-skin-fx='paper'] .empty-state::before {
   background: repeating-linear-gradient(92deg, rgb(var(--md-fx-ink) / 0.03) 0 1px, transparent 1px 7px);
 }
 
-html[data-dark-palette='warm'] .sidebar::after {
+html[data-skin-fx='paper'] .sidebar::after {
   background: linear-gradient(180deg, rgb(var(--md-fx-accent) / 0.05), transparent 34%);
 }
 

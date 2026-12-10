@@ -1,0 +1,38 @@
+{
+  "format": "mdpad-skin/1",
+  "id": "newsprint",
+  "name": "报纸印刷",
+  "version": "1.0.0",
+  "author": "MdPad",
+  "description": "报刊米黄 · 细横纹",
+  "variants": {
+    "light": {
+      "colors": {
+        "chrome": "#ece7d9",
+        "sidebar": "#e6e0cf",
+        "surface": "#f7f3e8",
+        "editor": "#f7f3e8",
+        "accent": "#8f2d22"
+      },
+      "tint": [
+        38,
+        0.14
+      ],
+      "fx": "news"
+    },
+    "dark": {
+      "colors": {
+        "chrome": "#100f0c",
+        "sidebar": "#191713",
+        "surface": "#24211c",
+        "editor": "#13110e",
+        "accent": "#e4958c"
+      },
+      "tint": [
+        38,
+        0.14
+      ],
+      "fx": "news"
+    }
+  }
+}
