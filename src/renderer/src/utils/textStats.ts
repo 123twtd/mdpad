@@ -22,29 +22,89 @@ export interface TextStats {
 }
 
 export function stripInlineImageData(text: string): string {
-  if (!text || !/data:image\//i.test(text)) return text
+  if (!text || (text.indexOf('data:image/') < 0 && text.indexOf('DATA:IMAGE/') < 0)) return text
   return text.replace(INLINE_DATA_URI_RE, '')
 }
 
-export function countChars(text: string, ignoreWhitespace = false): number {
-  const clean = stripInlineImageData(text)
-  return Array.from(ignoreWhitespace ? clean.replace(/\s/g, '') : clean).length
+/** 与 JS `\s` 对齐的空白码点，避免逐字符跑正则。 */
+function isWhitespaceCode(code: number): boolean {
+  return (
+    code === 32 ||
+    code === 9 ||
+    code === 10 ||
+    code === 11 ||
+    code === 12 ||
+    code === 13 ||
+    code === 160 ||
+    code === 5760 ||
+    (code >= 8192 && code <= 8202) ||
+    code === 8232 ||
+    code === 8233 ||
+    code === 8239 ||
+    code === 8287 ||
+    code === 12288 ||
+    code === 65279
+  )
 }
 
-export function countWords(text: string): number {
-  const clean = stripInlineImageData(text)
+/**
+ * 一次遍历完成码点数、去空白码点数、行数。
+ * 1.5MB 文档下 `Array.from(text)` 会额外分配上百万个单字符，启动时能打出 100ms+ 与大量 GC。
+ */
+function scanText(text: string): { chars: number; charsNoSpace: number; lines: number } {
+  let chars = 0
+  let charsNoSpace = 0
+  let lines = text ? 1 : 0
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    if (code === 10) lines += 1
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) i += 1
+    }
+    chars += 1
+    if (!isWhitespaceCode(code)) charsNoSpace += 1
+  }
+  return { chars, charsNoSpace, lines }
+}
+
+function wordsFromClean(clean: string): number {
   const cjk = clean.match(CJK_CHAR_RE)?.length ?? 0
   const latin = clean.match(LATIN_WORD_RE)?.length ?? 0
   return cjk + latin
 }
 
+export function countChars(text: string, ignoreWhitespace = false): number {
+  const scan = scanText(stripInlineImageData(text))
+  return ignoreWhitespace ? scan.charsNoSpace : scan.chars
+}
+
+export function countWords(text: string): number {
+  return wordsFromClean(stripInlineImageData(text))
+}
+
+/**
+ * AI 面板和状态栏会对同一份正文各算一次；切换对话、流式更新时还会重复触发。
+ * 只缓存最近 4 份正文，既避免反复扫 1.5MB 字符串，也不会无限留住旧文档。
+ */
+const statsCache = new Map<string, TextStats>()
+const STATS_CACHE_MAX = 4
+
 export function analyzeTextStats(text: string): TextStats {
+  const cached = statsCache.get(text)
+  if (cached) return cached
   const clean = stripInlineImageData(text)
-  const lines = text ? text.split(/\r?\n/).length : 0
-  return {
-    words: countWords(clean),
-    chars: Array.from(clean).length,
-    charsNoSpace: Array.from(clean.replace(/\s/g, '')).length,
-    lines
+  const scan = scanText(clean)
+  const stats: TextStats = {
+    words: wordsFromClean(clean),
+    chars: scan.chars,
+    charsNoSpace: scan.charsNoSpace,
+    lines: scan.lines
   }
+  if (statsCache.size >= STATS_CACHE_MAX) {
+    const oldest = statsCache.keys().next().value
+    if (oldest !== undefined) statsCache.delete(oldest)
+  }
+  statsCache.set(text, stats)
+  return stats
 }

@@ -257,6 +257,23 @@ let scrollSettleUntil = 0
 let logResizeObserver: ResizeObserver | null = null
 let logMutationObserver: MutationObserver | null = null
 
+/** 贴底只写一个超大 scrollTop，让浏览器自己夹到最大值；读 scrollHeight 会强制整页布局。 */
+function stickLogToBottom(): void {
+  const el = logEl.value
+  if (el) el.scrollTop = 1e9
+}
+
+let bottomFrame = 0
+
+/** 观察器、定时器和 rAF 可能在同一帧一起要求贴底，合并成一次写入。 */
+function scheduleStickLogToBottom(): void {
+  if (bottomFrame) return
+  bottomFrame = requestAnimationFrame(() => {
+    bottomFrame = 0
+    if (stickToBottom.value) stickLogToBottom()
+  })
+}
+
 /** 图片、KaTeX、代码块会在首帧之后继续把消息撑高；只要还在贴底，就跟着长高继续贴底。 */
 function observeLogChildren(): void {
   const el = logEl.value
@@ -271,16 +288,14 @@ function setupLogObservers(): void {
   if (!logResizeObserver) {
     logResizeObserver = new ResizeObserver(() => {
       if (!stickToBottom.value) return
-      const node = logEl.value
-      if (node) node.scrollTop = node.scrollHeight
+      scheduleStickLogToBottom()
     })
   }
   if (!logMutationObserver) {
     logMutationObserver = new MutationObserver(() => {
       observeLogChildren()
       if (!stickToBottom.value) return
-      const node = logEl.value
-      if (node) node.scrollTop = node.scrollHeight
+      scheduleStickLogToBottom()
     })
     logMutationObserver.observe(el, { childList: true })
   }
@@ -364,24 +379,15 @@ function pinConversationBottom(): void {
   scrollSettleUntil = Date.now() + 700
   const apply = (): void => {
     if (!stickToBottom.value) return
-    const el = logEl.value
-    if (el) el.scrollTop = el.scrollHeight
+    scheduleStickLogToBottom()
   }
   void nextTick(() => {
     setupLogObservers()
     apply()
-    requestAnimationFrame(() => {
-      apply()
-      updateOutlineActive()
-    })
+    requestAnimationFrame(updateOutlineActive)
   })
-  // 代码块、KaTeX 和图片可能在首帧之后才撑高滚动区；多补几次，确保打开就贴底。
-  window.setTimeout(apply, 80)
-  window.setTimeout(apply, 220)
-  window.setTimeout(() => {
-    apply()
-    updateOutlineActive()
-  }, 480)
+  // 代码块、KaTeX 和图片的后续撑高交给 ResizeObserver；这里只保留一次迟到的兜底。
+  window.setTimeout(apply, 160)
 }
 
 watch(loadedConversationId, () => {
@@ -492,9 +498,16 @@ function outlineTickStyle(index: number, roundIndex: number): Record<string, str
 function updateOutlineActive(): void {
   const el = logEl.value
   if (!el) return
+  const rounds = outlineRounds.value
+  // 贴底时当前轮就是最后一轮，不需要遍历消息读 offsetTop；启动和流式输出时
+  // 这些读取会让尚未稳定的整页布局反复重排。
+  if (stickToBottom.value && rounds.length > 0) {
+    outlineActive.value = rounds.length - 1
+    revealOutlineWindow(outlineActive.value)
+    return
+  }
   const nodes = [...el.querySelectorAll<HTMLElement>('.ai-message.user[data-turn-id]')]
   const marker = el.scrollTop + 72
-  const rounds = outlineRounds.value
   const indexById = new Map(rounds.map((item, index) => [item.id, index]))
   let active = -1
   nodes.forEach((node) => {
@@ -2980,8 +2993,7 @@ function scrollToBottom(force = false): void {
   scrollFrame = requestAnimationFrame(() => {
     scrollFrame = 0
     if (!stickToBottom.value) return
-    const el = logEl.value
-    if (el) el.scrollTop = el.scrollHeight
+    stickLogToBottom()
   })
 }
 
@@ -3066,6 +3078,12 @@ function onComposerKeydown(event: KeyboardEvent): void {
 function syncComposerHeight(): void {
   const el = composerEl.value
   if (!el) return
+  // 空输入固定单行：启动时正文和 9 个标签已经挂满，读 scrollHeight 会为一行空文本
+  // 强制整页布局，代价可达 90ms。只有真正有内容时才量高度。
+  if (!el.value) {
+    el.style.height = ''
+    return
+  }
   el.style.height = 'auto'
   el.style.height = `${Math.min(160, el.scrollHeight)}px`
 }

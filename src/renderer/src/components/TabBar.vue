@@ -64,6 +64,8 @@ function handleTabWheel(event: WheelEvent): void {
 const canScrollLeft = ref(false)
 const canScrollRight = ref(false)
 let tabResizeObserver: ResizeObserver | null = null
+let hintsTimer = 0
+let hintsFrame = 0
 
 function updateScrollHints(): void {
   const scroller = tabScrollRef.value
@@ -76,6 +78,22 @@ function updateScrollHints(): void {
   canScrollRight.value = scroller.scrollLeft + scroller.clientWidth < scroller.scrollWidth - 1
 }
 
+/**
+ * 启动恢复 9 个标签时，tabs.length 会连续变化 9 次；每次都同步读 scrollWidth 会
+ * 在整页 DOM 还没稳定时强制重排。合并到一次延迟读取，等标签恢复完再判断箭头。
+ */
+function scheduleScrollHints(delay = 80): void {
+  if (hintsTimer) window.clearTimeout(hintsTimer)
+  hintsTimer = window.setTimeout(() => {
+    hintsTimer = 0
+    if (hintsFrame) cancelAnimationFrame(hintsFrame)
+    hintsFrame = requestAnimationFrame(() => {
+      hintsFrame = 0
+      updateScrollHints()
+    })
+  }, delay)
+}
+
 function scrollTabs(direction: -1 | 1): void {
   const scroller = tabScrollRef.value
   if (!scroller) return
@@ -85,9 +103,9 @@ function scrollTabs(direction: -1 | 1): void {
 }
 
 onMounted(() => {
-  void nextTick(updateScrollHints)
+  scheduleScrollHints(160)
   if (typeof ResizeObserver !== 'undefined' && tabScrollRef.value) {
-    tabResizeObserver = new ResizeObserver(() => updateScrollHints())
+    tabResizeObserver = new ResizeObserver(() => scheduleScrollHints(0))
     tabResizeObserver.observe(tabScrollRef.value)
   }
   window.addEventListener('resize', updateScrollHints)
@@ -96,13 +114,15 @@ onMounted(() => {
 onBeforeUnmount(() => {
   tabResizeObserver?.disconnect()
   tabResizeObserver = null
+  if (hintsTimer) window.clearTimeout(hintsTimer)
+  if (hintsFrame) cancelAnimationFrame(hintsFrame)
   window.removeEventListener('resize', updateScrollHints)
 })
 
 watch(
   [() => tabs.value.length, activeTabId],
   () => {
-    void nextTick(updateScrollHints)
+    scheduleScrollHints()
   }
 )
 const draggingTabId = ref<string | null>(null)

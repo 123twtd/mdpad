@@ -100,7 +100,9 @@ let latestPointerX = 0
 let widthFrame = 0
 
 function widthLimits(): [number, number] {
-  const available = sidebarEl.value?.parentElement?.clientWidth ?? window.innerWidth
+  // 不再读 parent.clientWidth：挂载时工作区已有 9 个标签和对话 DOM，读布局宽度会
+  // 强制整页重排（实测 700ms 级）。window.innerWidth 不触发布局，上限本来就被 420 夹住。
+  const available = window.innerWidth
   const min = 240
   // 始终给编辑区留出可编辑宽度；窗口很窄时优先压缩侧栏，而不是让编辑器被挤没。
   const max = Math.min(420, Math.max(min, available - 320))
