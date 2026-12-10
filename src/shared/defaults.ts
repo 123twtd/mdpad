@@ -4,7 +4,7 @@ import type { AppSettings } from './types'
 export const DEFAULT_SETTINGS: AppSettings = {
   theme: 'system',
   appIcon: 'e',
-  darkPalette: 'mist',
+  darkPalette: 'minimal-void',
   defaultViewMode: 'edit',
   fontSize: 14,
   fontFamily: "'Cascadia Code', 'Consolas', 'Microsoft YaHei', monospace",

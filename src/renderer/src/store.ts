@@ -200,12 +200,13 @@ function applyTheme(theme: 'light' | 'dark' | 'system'): void {
     dark = theme === 'dark'
   }
 
-  const preset = settings.value.darkPalette || 'graphite'
+  const preset = settings.value.darkPalette || 'minimal-void'
   // 浅色主题只在浅色模式下挂载；系统模式跟随系统时自动落到同模式的主题，
-  // 避免出现“浅色主题 id + 深色底色”的半套状态。
+  // 避免出现“浅色主题 id + 深色底色”的半套状态。默认皮肤是纯白纯黑：
+  // 浅色落到 minimal-void，深色落到 void。
   const effectivePreset = dark
     ? LIGHT_THEME_PRESETS.has(preset)
-      ? 'graphite'
+      ? 'void'
       : preset
     : LIGHT_THEME_PRESETS.has(preset)
       ? preset

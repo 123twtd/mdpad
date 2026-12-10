@@ -41,12 +41,14 @@ import { normalizePathKey } from '../../shared/pathUtils'
 import { isImageFile, isImageMime } from './lib/imageEmbed'
 import { requestImageInsert } from './store'
 import { createAiProjectFromCategory } from './aiWorkspace'
+import { startAmbientFx } from './lib/ambientFx'
 
 /* ---------- 生命周期 ---------- */
 
 let cleanupOpenFile: (() => void) | null = null
 let cleanupRequestClose: (() => void) | null = null
 let cleanupCategoryChange: (() => void) | null = null
+let cleanupAmbientFx: (() => void) | null = null
 
 /** initApp 完成前不挂载侧栏 / 编辑器，避免组件用默认设置初始化后与磁盘设置打架 */
 const appInitialized = ref(false)
@@ -155,12 +157,15 @@ onMounted(async () => {
   window.addEventListener('drop', preventDefault)
   // 每 2 秒检查一次打开文件的 mtime（文件量小，轮询成本可接受）
   filePollTimer = window.setInterval(() => void pollOpenFiles(), 2000)
+  // 氛围材质只在 AI 生成中 / 长时间无操作时才跑
+  cleanupAmbientFx = startAmbientFx()
 })
 
 onUnmounted(() => {
   cleanupOpenFile?.()
   cleanupRequestClose?.()
   cleanupCategoryChange?.()
+  cleanupAmbientFx?.()
   if (startupHideTimer !== null) {
     window.clearTimeout(startupHideTimer)
     startupHideTimer = null

@@ -1,0 +1,130 @@
+{
+  "minimal-void": {
+    "swatch": "#ffffff",
+    "panel": "#ffffff",
+    "accent": "#1a1a1a",
+    "text": "#000000",
+    "mode": "light",
+    "fx": "none"
+  },
+  "cream-soft": {
+    "swatch": "#f3eee6",
+    "panel": "#fbf8f2",
+    "accent": "#b4553f",
+    "text": "#4a3f36",
+    "mode": "light",
+    "fx": "soft"
+  },
+  "editorial": {
+    "swatch": "#f6f4ef",
+    "panel": "#fffdf9",
+    "accent": "#c0241c",
+    "text": "#4a433f",
+    "mode": "light",
+    "fx": "rule"
+  },
+  "newsprint": {
+    "swatch": "#ece7d9",
+    "panel": "#f7f3e8",
+    "accent": "#8f2d22",
+    "text": "#443e33",
+    "mode": "light",
+    "fx": "news"
+  },
+  "blueprint": {
+    "swatch": "#e8eff6",
+    "panel": "#f8fbfe",
+    "accent": "#1b5fa8",
+    "text": "#384450",
+    "mode": "light",
+    "fx": "grid"
+  },
+  "ink-wash": {
+    "swatch": "#f1ebdd",
+    "panel": "#fcfaf4",
+    "accent": "#a8321f",
+    "text": "#4b4134",
+    "mode": "light",
+    "fx": "clouds"
+  },
+  "void": {
+    "swatch": "#000000",
+    "panel": "#101010",
+    "accent": "#ffffff",
+    "text": "#ffffff",
+    "mode": "dark",
+    "fx": "none"
+  },
+  "starship": {
+    "swatch": "#050b18",
+    "panel": "#0e1a30",
+    "accent": "#6fc3ff",
+    "text": "#a6b8cd",
+    "mode": "dark",
+    "fx": "hud"
+  },
+  "gothic": {
+    "swatch": "#0b0907",
+    "panel": "#19150f",
+    "accent": "#cfa861",
+    "text": "#c1b39e",
+    "mode": "dark",
+    "fx": "book"
+  },
+  "synth": {
+    "swatch": "#0b0816",
+    "panel": "#1a122e",
+    "accent": "#c58bff",
+    "text": "#bfafd0",
+    "mode": "dark",
+    "fx": "glow"
+  },
+  "cyber": {
+    "swatch": "#03100d",
+    "panel": "#0a251f",
+    "accent": "#2ae8c4",
+    "text": "#8ec2b6",
+    "mode": "dark",
+    "fx": "cut"
+  },
+  "terminal": {
+    "swatch": "#040c04",
+    "panel": "#0b1e0b",
+    "accent": "#58d65e",
+    "text": "#94c094",
+    "mode": "dark",
+    "fx": "scan"
+  },
+  "mist": {
+    "swatch": "#0e1517",
+    "panel": "#192326",
+    "accent": "#52b8aa",
+    "text": "#adc1c1",
+    "mode": "dark",
+    "fx": "soft"
+  },
+  "graphite": {
+    "swatch": "#101012",
+    "panel": "#1d1d20",
+    "accent": "#82a9d2",
+    "text": "#b5b9c2",
+    "mode": "dark",
+    "fx": "grid"
+  },
+  "midnight": {
+    "swatch": "#0a1124",
+    "panel": "#15213b",
+    "accent": "#7099f8",
+    "text": "#b2bbd0",
+    "mode": "dark",
+    "fx": "orbit"
+  },
+  "warm": {
+    "swatch": "#15110e",
+    "panel": "#241d17",
+    "accent": "#d2946a",
+    "text": "#c7b8ab",
+    "mode": "dark",
+    "fx": "paper"
+  }
+}

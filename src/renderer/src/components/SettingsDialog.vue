@@ -22,6 +22,7 @@ import iconC from '../assets/icon-variants/c.png'
 import iconD from '../assets/icon-variants/d.png'
 import iconE from '../assets/icon-variants/e.png'
 import iconF from '../assets/icon-variants/f.png'
+import themePreview from '../assets/theme-preview.json'
 
 /** 程序图标候选：图片与 resources/icons/*.ico 由 scripts/generate-icon.ps1 同源生成 */
 const APP_ICON_OPTIONS: Array<{ value: AppIconVariant; name: string; title: string; image: string }> = [
@@ -58,21 +59,8 @@ const visible = computed({
 
 const activeGroup = settingsGroup
 
-type ThemePreview =
-  | 'line'
-  | 'editorial'
-  | 'soft'
-  | 'paper'
-  | 'news'
-  | 'blueprint'
-  | 'ink'
-  | 'hud'
-  | 'book'
-  | 'tiles'
-  | 'cut'
-  | 'console'
-  | 'glass'
-  | 'orbit'
+/** 皮肤共用同一套骨架，预览卡只保留一种版式；差异体现在配色与材质层 */
+type ThemePreview = 'line'
 
 const THEME_PRESETS: Array<{
   value: DarkPalette
@@ -85,26 +73,38 @@ const THEME_PRESETS: Array<{
   panel: string
   text: string
 }> = [
-  // 浅色主题：和深色主题一样，先定骨架，再定色。不是把深色 palette 调亮。
-  { value: 'minimal-void', name: '极简留白', note: '瑞士排版 · 无卡片', mode: 'light', preview: 'line', swatch: '#f7f7f8', accent: '#111118', panel: '#ffffff', text: '#1c1c22' },
-  { value: 'cream-soft', name: '奶油柔光', note: '暖纸 · 大圆角', mode: 'light', preview: 'soft', swatch: '#ece7e0', accent: '#e8b4b8', panel: '#efeae3', text: '#5b544c' },
-  { value: 'editorial', name: '编辑排版', note: '衬线 · 红色批注', mode: 'light', preview: 'editorial', swatch: '#fdfdfb', accent: '#e0281f', panel: '#ffffff', text: '#111111' },
-  { value: 'newsprint', name: '报纸印刷', note: '双栏 · 油墨规则', mode: 'light', preview: 'news', swatch: '#f2eee2', accent: '#a33327', panel: '#f7f3e8', text: '#17140e' },
-  { value: 'blueprint', name: '工程蓝图', note: '网格 · 等宽标注', mode: 'light', preview: 'blueprint', swatch: '#eef4f8', accent: '#1f6fb2', panel: '#ffffff', text: '#1a2d3d' },
-  { value: 'ink-wash', name: '水墨纸本', note: '宣纸 · 朱砂索引', mode: 'light', preview: 'ink', swatch: '#f6f2ea', accent: '#b33a2a', panel: '#fbf8f1', text: '#2b2418' },
+  // 皮肤统一走同一套骨架，区别只在配色与材质层；预览卡也用同一套骨架，
+  // 免得设置页看起来和实际界面对不上。
+  { value: 'minimal-void', name: '极简留白', note: '纯白底 · 纯黑字 · 无纹路', mode: 'light', preview: 'line', swatch: '#ffffff', accent: '#1a1a1a', panel: '#ffffff', text: '#000000' },
+  { value: 'cream-soft', name: '奶油柔光', note: '暖纸 · 两侧柔光晕', mode: 'light', preview: 'line', swatch: '#f3eee6', accent: '#b4553f', panel: '#fbf8f2', text: '#41372f' },
+  { value: 'editorial', name: '编辑排版', note: '暖白 · 朱红规则线', mode: 'light', preview: 'line', swatch: '#f6f4ef', accent: '#c0241c', panel: '#fffdf9', text: '#413a37' },
+  { value: 'newsprint', name: '报纸印刷', note: '报刊米黄 · 细横纹', mode: 'light', preview: 'line', swatch: '#ece7d9', accent: '#8f2d22', panel: '#f7f3e8', text: '#37322a' },
+  { value: 'blueprint', name: '工程蓝图', note: '冷白 · 工程网格', mode: 'light', preview: 'line', swatch: '#e8eff6', accent: '#1b5fa8', panel: '#f8fbfe', text: '#303a45' },
+  { value: 'ink-wash', name: '水墨纸本', note: '宣纸 · 祥云缭绕', mode: 'light', preview: 'line', swatch: '#f1ebdd', accent: '#a8321f', panel: '#fcfaf4', text: '#3c342a' },
 
-  // 深色主题：保留已有六套真正有骨架差异的主题；下面四套中性色也补上结构。
-  { value: 'void', name: '极简黑白', note: '直角 · 细线', mode: 'dark', preview: 'line', swatch: '#08090a', accent: '#aeb6c0', panel: '#141517', text: '#e6e8eb' },
-  { value: 'starship', name: '星舰指挥舱', note: 'HUD · 四角定位', mode: 'dark', preview: 'hud', swatch: '#050a18', accent: '#7ec8ff', panel: '#0c1830', text: '#eaf4ff' },
-  { value: 'gothic', name: '哥特黑金', note: '书页 · 金线索引', mode: 'dark', preview: 'book', swatch: '#0a0908', accent: '#b08d4f', panel: '#151010', text: '#d6d1c8' },
-  { value: 'synth', name: '霓虹午夜', note: '双列玻璃 · 胶囊', mode: 'dark', preview: 'tiles', swatch: '#0b0813', accent: '#c77dff', panel: '#171126', text: '#ece6ff' },
-  { value: 'cyber', name: '赛博冲刺', note: '切角 · 硬边 HUD', mode: 'dark', preview: 'cut', swatch: '#04110f', accent: '#25f0c8', panel: '#08211b', text: '#d9fff6' },
-  { value: 'terminal', name: '复古终端', note: '命令行 · 虚线', mode: 'dark', preview: 'console', swatch: '#061006', accent: '#58d35c', panel: '#0b200b', text: '#d6f5cf' },
-  { value: 'mist', name: '雾青玻璃', note: '雾面分层 · 浮起', mode: 'dark', preview: 'glass', swatch: '#12191b', accent: '#4aa79a', panel: '#1b2427', text: '#dfe9e7' },
-  { value: 'graphite', name: '石墨制图', note: '网格 · 等宽编号', mode: 'dark', preview: 'blueprint', swatch: '#121213', accent: '#7aa2c8', panel: '#1d1d20', text: '#e6e6e8' },
-  { value: 'midnight', name: '午夜航图', note: '轨道 · 单列星图', mode: 'dark', preview: 'orbit', swatch: '#0f1728', accent: '#5c8df6', panel: '#1a2740', text: '#eaf0ff' },
-  { value: 'warm', name: '暖砂手账', note: '圆角卡 · 衬线标题', mode: 'dark', preview: 'paper', swatch: '#181512', accent: '#c18a5e', panel: '#241e18', text: '#efe6db' }
+  { value: 'void', name: '极简黑白', note: '纯黑底 · 纯白字 · 无纹路', mode: 'dark', preview: 'line', swatch: '#000000', accent: '#ffffff', panel: '#101010', text: '#ffffff' },
+  { value: 'starship', name: '星舰指挥舱', note: '深蓝 · HUD 扫描线', mode: 'dark', preview: 'line', swatch: '#050b18', accent: '#6fc3ff', panel: '#0e1a30', text: '#b3c2d4' },
+  { value: 'gothic', name: '哥特黑金', note: '墨黑 · 双金线', mode: 'dark', preview: 'line', swatch: '#0b0907', accent: '#cfa861', panel: '#19150f', text: '#c7bba8' },
+  { value: 'synth', name: '霓虹午夜', note: '紫夜 · 霓虹光晕', mode: 'dark', preview: 'line', swatch: '#0b0816', accent: '#c58bff', panel: '#1a122e', text: '#c6b8d5' },
+  { value: 'cyber', name: '赛博冲刺', note: '墨绿 · 硬边折线', mode: 'dark', preview: 'line', swatch: '#03100d', accent: '#2ae8c4', panel: '#0a251f', text: '#a7d0c6' },
+  { value: 'terminal', name: '复古终端', note: '墨绿 · 扫描线', mode: 'dark', preview: 'line', swatch: '#040c04', accent: '#58d65e', panel: '#0b1e0b', text: '#a5caa5' },
+  { value: 'mist', name: '雾青玻璃', note: '雾青 · 柔光晕', mode: 'dark', preview: 'line', swatch: '#0e1517', accent: '#52b8aa', panel: '#192326', text: '#bbcccb' },
+  { value: 'graphite', name: '石墨制图', note: '石墨 · 工程网格', mode: 'dark', preview: 'line', swatch: '#101012', accent: '#82a9d2', panel: '#1d1d20', text: '#c0c4cb' },
+  { value: 'midnight', name: '午夜航图', note: '午夜蓝 · 星环', mode: 'dark', preview: 'line', swatch: '#0a1124', accent: '#7099f8', panel: '#15213b', text: '#c1c9d9' },
+  { value: 'warm', name: '暖砂手账', note: '暖砂 · 纸纹', mode: 'dark', preview: 'line', swatch: '#15110e', accent: '#d2946a', panel: '#241d17', text: '#cfc3b8' }
 ]
+
+// 色卡与真实皮肤同源：themes.css 由 scripts/generate-themes.mjs 生成，
+// 设置页直接取生成结果，避免预览色和实际界面对不上。
+const THEME_PREVIEW = themePreview as Record<string, { swatch: string; panel: string; accent: string; text: string }>
+for (const preset of THEME_PRESETS) {
+  const preview = THEME_PREVIEW[preset.value]
+  if (!preview) continue
+  preset.swatch = preview.swatch
+  preset.panel = preview.panel
+  preset.accent = preview.accent
+  preset.text = preview.text
+}
 
 /** AI 对话里技能 / 工具 / 专家卡片面板的形态：前两种铺满窗口，后三种只在对话区 */
 const AI_CAP_MODES: Array<{ id: AiCapPanelMode; label: string; desc: string }> = [
@@ -1750,15 +1750,6 @@ async function purgeMissing(): Promise<void> {
   background: var(--tt-accent);
 }
 
-/* 极简 / 编辑：左对齐、无卡片、只用细线分区 */
-.pv-editorial .tt-row { display: none; }
-.pv-editorial .tt-side { width: 24%; background: transparent; }
-.pv-editorial .tt-body { left: 24%; }
-.pv-editorial .tt-title { width: 64%; height: 4px; }
-.pv-editorial .tt-line:nth-of-type(1) { top: 34px; }
-.pv-editorial .tt-line:nth-of-type(2) { top: 44px; }
-.pv-editorial .tt-badge { left: 10px; right: auto; width: 26%; }
-
 /* 极简：一条竖发丝线 + 无卡片，和编辑排版的双线规则区分开 */
 .pv-line .tt-side { width: 14%; background: transparent; border-right: 1px solid color-mix(in srgb, var(--tt-text) 24%, transparent); }
 .pv-line .tt-body { left: 14%; }
@@ -1767,143 +1758,6 @@ async function purgeMissing(): Promise<void> {
 .pv-line .tt-line:nth-of-type(1) { top: 30px; width: 44%; }
 .pv-line .tt-line:nth-of-type(2) { top: 40px; width: 58%; }
 .pv-line .tt-badge { left: auto; right: 8px; bottom: 8px; width: 12%; height: 14px; border: 1px solid var(--tt-accent); background: transparent; }
-
-/* 奶油：柔光圆角、堆叠卡片 */
-.pv-soft .tt-top { display: none; }
-.pv-soft .tt-side { inset: 6px auto 6px 6px; width: 26%; border: 0; border-radius: 8px; }
-.pv-soft .tt-body { inset: 6px 6px 6px 30%; border-radius: 8px; background: color-mix(in srgb, var(--tt-panel) 72%, transparent); }
-.pv-soft .tt-card { height: 12px; border: 0; border-radius: 6px; background: color-mix(in srgb, var(--tt-accent) 18%, var(--tt-panel)); }
-.pv-soft .tt-row { top: 30px; flex-direction: column; gap: 3px; }
-.pv-soft .tt-line { display: none; }
-
-/* 暖砂手账：横向纸纹 + 便签卡，和奶油的左侧圆角栏区分 */
-.pv-paper .tt-top { display: none; }
-.pv-paper .tt-side { display: none; }
-.pv-paper .tt-body {
-  inset: 0;
-  padding: 8px;
-  background: repeating-linear-gradient(0deg, color-mix(in srgb, var(--tt-text) 10%, transparent) 0 1px, transparent 1px 6px);
-}
-.pv-paper .tt-title { width: 44%; height: 3px; }
-.pv-paper .tt-sub { width: 30%; height: 2px; }
-.pv-paper .tt-row { top: 28px; gap: 4px; }
-.pv-paper .tt-card { height: 18px; border: 0; border-radius: 3px; background: color-mix(in srgb, var(--tt-accent) 16%, var(--tt-panel)); }
-.pv-paper .tt-card:nth-child(2) { transform: translateY(3px); }
-.pv-paper .tt-line { display: none; }
-.pv-paper .tt-badge { right: 8px; bottom: 8px; width: 16%; height: 2px; }
-
-/* 奶油：柔光圆角、堆叠卡片 */
-.pv-soft .tt-top { display: none; }
-.pv-soft .tt-side { inset: 6px auto 6px 6px; width: 26%; border: 0; border-radius: 8px; }
-.pv-soft .tt-body { inset: 6px 6px 6px 30%; border-radius: 8px; background: color-mix(in srgb, var(--tt-panel) 72%, transparent); }
-.pv-soft .tt-card { height: 12px; border: 0; border-radius: 6px; background: color-mix(in srgb, var(--tt-accent) 18%, var(--tt-panel)); }
-.pv-soft .tt-row { top: 30px; flex-direction: column; gap: 3px; }
-.pv-soft .tt-line { display: none; }
-
-/* 报纸：无侧栏、三栏、硬规则 */
-.pv-news .tt-side { display: none; }
-.pv-news .tt-top { height: 8px; }
-.pv-news .tt-body { inset: 8px 0 0; padding: 7px; }
-.pv-news .tt-title { width: 52%; height: 3px; }
-.pv-news .tt-row { top: 24px; gap: 3px; }
-.pv-news .tt-card { height: 30px; border-top: 2px solid color-mix(in srgb, var(--tt-text) 45%, transparent); border-right: 0; border-bottom: 0; border-left: 0; background: transparent; }
-.pv-news .tt-line { display: none; }
-.pv-news .tt-badge { display: none; }
-
-/* 蓝图：网格底、等宽标注、硬边 */
-.pv-blueprint .tt-top { border-bottom-style: dashed; }
-.pv-blueprint .tt-side { width: 26%; border-right: 1px dashed color-mix(in srgb, var(--tt-text) 25%, transparent); }
-.pv-blueprint .tt-body { inset: 11px 0 0 26%; background: linear-gradient(90deg, color-mix(in srgb, var(--tt-text) 5%, transparent) 1px, transparent 1px), linear-gradient(color-mix(in srgb, var(--tt-text) 5%, transparent) 1px, transparent 1px); background-size: 10px 10px; }
-.pv-blueprint .tt-title { width: 36%; }
-.pv-blueprint .tt-line { display: none; }
-.pv-blueprint .tt-row { top: 28px; }
-.pv-blueprint .tt-card { height: 21px; border: 1px solid color-mix(in srgb, var(--tt-accent) 38%, transparent); }
-.pv-blueprint .tt-badge { left: 10px; right: auto; width: 18%; }
-
-/* 水墨：左侧朱砂索引线 */
-.pv-ink .tt-top { display: none; }
-.pv-ink .tt-side { inset: 0 auto 0 0; width: 19%; background: transparent; border-right: 2px solid var(--tt-accent); }
-.pv-ink .tt-body { inset: 0 0 0 19%; padding: 9px; }
-.pv-ink .tt-title { width: 52%; height: 2px; }
-.pv-ink .tt-line { width: 54%; }
-.pv-ink .tt-line:nth-of-type(1) { top: 32px; }
-.pv-ink .tt-line:nth-of-type(2) { top: 42px; }
-.pv-ink .tt-row { display: none; }
-.pv-ink .tt-badge { right: 8px; bottom: 8px; width: 2px; height: 18px; }
-
-/* 星舰：整块 HUD 外框 + 四角定位 */
-.pv-hud { border-color: color-mix(in srgb, var(--tt-accent) 55%, transparent); }
-.pv-hud::before { top: 4px; left: 4px; border-width: 1px 0 0 1px; border-color: var(--tt-accent); }
-.pv-hud::after { right: 4px; bottom: 4px; border-width: 0 1px 1px 0; border-color: var(--tt-accent); }
-.pv-hud .tt-top { inset: 4px 4px auto; height: 10px; background: transparent; }
-.pv-hud .tt-side { inset: 14px auto 4px 4px; width: 23%; background: color-mix(in srgb, var(--tt-panel) 65%, transparent); }
-.pv-hud .tt-body { inset: 14px 4px 4px 27%; }
-.pv-hud .tt-title { width: 40%; }
-.pv-hud .tt-row { top: 30px; }
-.pv-hud .tt-card { height: 19px; border-color: color-mix(in srgb, var(--tt-accent) 22%, transparent); }
-.pv-hud .tt-line { display: none; }
-
-/* 哥特：书页、金线索引 */
-.pv-book { border-color: color-mix(in srgb, var(--tt-accent) 36%, transparent); }
-.pv-book .tt-top { display: none; }
-.pv-book .tt-side { inset: 0 auto 0 0; width: 24%; background: transparent; border-right: 1px solid color-mix(in srgb, var(--tt-accent) 34%, transparent); }
-.pv-book .tt-body { inset: 0 0 0 24%; padding: 11px 10px 8px; }
-.pv-book .tt-title { width: 56%; height: 2px; }
-.pv-book .tt-line { left: 22px; width: 55%; }
-.pv-book .tt-line:nth-of-type(1) { top: 34px; }
-.pv-book .tt-line:nth-of-type(2) { top: 44px; }
-.pv-book .tt-row { display: none; }
-.pv-book .tt-badge { left: 10px; right: auto; width: 2px; height: 24px; }
-
-/* 霓虹：双列玻璃、胶囊 */
-.pv-tiles .tt-side { width: 27%; background: color-mix(in srgb, var(--tt-panel) 72%, transparent); }
-.pv-tiles .tt-body { inset: 11px 0 0 27%; }
-.pv-tiles .tt-row { top: 27px; display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
-.pv-tiles .tt-card { height: 18px; border-radius: 6px; background: color-mix(in srgb, var(--tt-accent) 18%, transparent); }
-.pv-tiles .tt-line { display: none; }
-.pv-tiles .tt-badge { width: 24%; border-radius: 999px; }
-
-/* 赛博：切角面板、硬边 */
-.pv-cut .tt-side { width: 25%; clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%); }
-.pv-cut .tt-body { inset: 11px 0 0 25%; }
-.pv-cut .tt-side::after { position: absolute; right: 0; bottom: 0; width: 12px; height: 12px; background: var(--tt-accent); clip-path: polygon(100% 0, 100% 100%, 0 100%); content: ''; opacity: 0.5; }
-.pv-cut .tt-title { width: 34%; }
-.pv-cut .tt-row { top: 26px; gap: 0; }
-.pv-cut .tt-card { height: 22px; border-radius: 0; border-left: 2px solid var(--tt-accent); }
-.pv-cut .tt-line { display: none; }
-.pv-cut .tt-badge { right: 8px; width: 18%; border-radius: 0; }
-
-/* 终端：命令行、虚线 */
-.pv-console .tt-top { display: none; }
-.pv-console .tt-side { display: none; }
-.pv-console .tt-body { inset: 0; padding: 11px 9px; font-family: 'Cascadia Code', Consolas, monospace; }
-.pv-console .tt-title { top: 11px; width: 32%; height: 2px; }
-.pv-console .tt-title::before { position: absolute; left: -8px; top: -3px; color: var(--tt-accent); content: '>'; font-size: 8px; }
-.pv-console .tt-sub { top: 19px; left: 10px; background: transparent; border-bottom: 1px dashed color-mix(in srgb, var(--tt-accent) 65%, transparent); }
-.pv-console .tt-line { height: 1px; background: repeating-linear-gradient(90deg, var(--tt-text) 0 3px, transparent 3px 6px); opacity: 0.3; }
-.pv-console .tt-line:nth-of-type(1) { top: 29px; }
-.pv-console .tt-line:nth-of-type(2) { top: 38px; }
-.pv-console .tt-row { display: none; }
-.pv-console .tt-badge { left: 9px; right: auto; bottom: 6px; width: 38%; height: 1px; }
-
-/* 雾青：雾面分层 */
-.pv-glass .tt-top { background: color-mix(in srgb, var(--tt-panel) 52%, transparent); }
-.pv-glass .tt-side { inset: 15px auto 7px 7px; width: 24%; border: 1px solid color-mix(in srgb, var(--tt-text) 13%, transparent); border-radius: 6px; background: color-mix(in srgb, var(--tt-panel) 60%, transparent); }
-.pv-glass .tt-body { inset: 15px 7px 7px 33%; border: 1px solid color-mix(in srgb, var(--tt-text) 12%, transparent); border-radius: 6px; background: color-mix(in srgb, var(--tt-panel) 48%, transparent); }
-.pv-glass .tt-row { top: 28px; flex-direction: column; gap: 3px; }
-.pv-glass .tt-card { height: 11px; border-radius: 5px; background: color-mix(in srgb, var(--tt-panel) 70%, transparent); }
-.pv-glass .tt-line { display: none; }
-
-/* 午夜：轨道、单列星图 */
-.pv-orbit .tt-side { width: 23%; }
-.pv-orbit .tt-body { inset: 11px 0 0 23%; }
-.pv-orbit .tt-title { left: 50%; top: 18px; width: 42%; transform: translateX(-50%); text-align: center; }
-.pv-orbit .tt-sub { left: 50%; width: 26%; transform: translateX(-50%); }
-.pv-orbit .tt-badge { left: 50%; top: 26px; right: auto; bottom: auto; width: 18px; height: 18px; border: 1px solid var(--tt-accent); border-radius: 50%; background: transparent; transform: translateX(-50%); }
-.pv-orbit .tt-line { left: 50%; width: 54%; transform: translateX(-50%); }
-.pv-orbit .tt-line:nth-of-type(1) { top: 49px; }
-.pv-orbit .tt-line:nth-of-type(2) { top: 57px; }
-.pv-orbit .tt-row { display: none; }
 
 .theme-info {
   display: flex;

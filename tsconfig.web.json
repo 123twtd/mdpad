@@ -18,5 +18,5 @@
       "@shared/*": ["./src/shared/*"]
     }
   },
-  "include": ["src/renderer/src/**/*", "src/shared/**/*"]
+  "include": ["src/renderer/src/**/*", "src/renderer/src/assets/*.json", "src/shared/**/*"]
 }

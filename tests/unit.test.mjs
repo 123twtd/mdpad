@@ -1911,3 +1911,110 @@ if (process.platform === 'win32') {
   })
 }
 
+
+/* ---------- 皮肤：对比度契约与阅读区铁律 ---------- */
+
+const repoRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
+const themesCss = fs.readFileSync(path.join(repoRoot, 'src/renderer/src/assets/themes.css'), 'utf8')
+const mainCss = fs.readFileSync(path.join(repoRoot, 'src/renderer/src/assets/main.css'), 'utf8')
+const atmosphereCss = fs.readFileSync(path.join(repoRoot, 'src/renderer/src/assets/theme-atmosphere.css'), 'utf8')
+
+const hexToRgbOf = (hex) => {
+  const raw = hex.trim().replace('#', '')
+  const full = raw.length === 3 ? raw.split('').map((c) => c + c).join('') : raw
+  return [0, 2, 4].map((i) => parseInt(full.slice(i, i + 2), 16))
+}
+const luminanceOf = ([r, g, b]) => {
+  const channel = (c) => {
+    const s = c / 255
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4
+  }
+  return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+}
+const contrastOf = (fg, bg) => {
+  const a = luminanceOf(hexToRgbOf(fg))
+  const b = luminanceOf(hexToRgbOf(bg))
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
+}
+const cssBlocks = (css) => {
+  const blocks = []
+  for (const m of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    blocks.push({ selector: m[1].replace(/\/\*[\s\S]*?\*\//g, '').trim(), body: m[2] })
+  }
+  return blocks
+}
+const cssTokens = (body) => {
+  const map = {}
+  for (const m of body.matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/gi)) map[m[1]] = m[2].trim()
+  return map
+}
+
+const SKIN_IDS = [
+  'minimal-void', 'cream-soft', 'editorial', 'newsprint', 'blueprint', 'ink-wash',
+  'void', 'starship', 'gothic', 'synth', 'cyber', 'terminal', 'mist', 'graphite', 'midnight', 'warm'
+]
+const DEFAULT_SKINS = new Set(['minimal-void', 'void'])
+
+test('皮肤：16 套皮肤的阅读区文字都落在对比度契约内', () => {
+  const blocks = cssBlocks(themesCss).filter((b) => /:root|html\.dark|html:not\(\.dark\)/.test(b.selector))
+  const seen = new Set()
+  for (const block of blocks) {
+    const attr = block.selector.match(/data-dark-palette='([^']+)'/)
+    const id = attr ? attr[1] : block.selector.includes('html.dark') ? 'void' : 'minimal-void'
+    seen.add(id)
+    const t = cssTokens(block.body)
+    const editor = t['--md-editor-bg']
+    assert.ok(editor, `${id} 缺少 --md-editor-bg`)
+
+    const strong = contrastOf(t['--md-text-strong'], editor)
+    const regular = contrastOf(t['--md-text-regular'], editor)
+    const secondary = contrastOf(t['--md-text-secondary'], editor)
+    const placeholder = contrastOf(t['--md-text-placeholder'], editor)
+    const code = contrastOf(t['--md-code-text'], t['--md-code-bg'])
+    const action = contrastOf(t['--md-action-fg'], t['--md-action-bg'])
+
+    assert.ok(strong >= 7, `${id} 正文对比度 ${strong.toFixed(2)} < 7`)
+    assert.ok(regular >= 7, `${id} 常规文字对比度 ${regular.toFixed(2)} < 7`)
+    if (!DEFAULT_SKINS.has(id)) {
+      assert.ok(strong <= 12, `${id} 正文对比度 ${strong.toFixed(2)} > 12（默认皮肤才豁免上限）`)
+      assert.ok(regular <= 12, `${id} 常规文字对比度 ${regular.toFixed(2)} > 12`)
+    }
+    assert.ok(secondary >= 4.5, `${id} 次要文字对比度 ${secondary.toFixed(2)} < 4.5`)
+    assert.ok(placeholder >= 3, `${id} 占位文字对比度 ${placeholder.toFixed(2)} < 3`)
+    assert.ok(code >= 4.5, `${id} 代码文字对比度 ${code.toFixed(2)} < 4.5`)
+    assert.ok(action >= 4.5, `${id} 主按钮对比度 ${action.toFixed(2)} < 4.5`)
+
+    // 次要文字在侧栏与浮层表面也要看得清
+    for (const surface of ['--md-sidebar-bg', '--md-surface', '--md-chrome-bg']) {
+      const ratio = contrastOf(t['--md-text-secondary'], t[surface])
+      assert.ok(ratio >= 4.5, `${id} 次要文字在 ${surface} 上对比度 ${ratio.toFixed(2)} < 4.5`)
+    }
+  }
+  for (const id of SKIN_IDS) assert.ok(seen.has(id), `themes.css 缺少皮肤 ${id}`)
+})
+
+test('皮肤：阅读区不铺纹路、不跑动效', () => {
+  const guard = /\.editor-area[\s\S]{0,400}?background-image:\s*none\s*!important/
+  assert.ok(guard.test(mainCss), 'main.css 缺少阅读区 background-image: none 铁律')
+  assert.ok(/animation:\s*none\s*!important/.test(mainCss), 'main.css 缺少阅读区 animation: none 铁律')
+
+  const readingSelector = /editor-area|split-editor|split-preview|cm-editor|markdown-body|preview-pane/
+  for (const block of cssBlocks(atmosphereCss)) {
+    if (!readingSelector.test(block.selector)) continue
+    // 允许出现「关掉」的铁律（none），不允许真的铺纹路或加动效
+    const normalized = (value) => value.replace(/!important/g, '').trim()
+    for (const m of block.body.matchAll(/background-image\s*:\s*([^;]+)/g)) {
+      assert.equal(normalized(m[1]), 'none', `材质层不允许给阅读区铺纹路：${block.selector}`)
+    }
+    for (const m of block.body.matchAll(/animation\s*:\s*([^;]+)/g)) {
+      assert.equal(normalized(m[1]), 'none', `材质层不允许给阅读区加动效：${block.selector}`)
+    }
+  }
+})
+
+test('皮肤：材质动效默认暂停，只在 busy / idle 时运行', () => {
+  assert.ok(/animation-play-state:\s*paused/.test(atmosphereCss), '材质层默认应为 paused')
+  assert.ok(/html\.md-fx-busy/.test(atmosphereCss), '缺少 md-fx-busy 开关')
+  assert.ok(/html\.md-fx-idle/.test(atmosphereCss), '缺少 md-fx-idle 开关')
+  assert.ok(/prefers-reduced-motion/.test(atmosphereCss), '缺少 reduced-motion 兜底')
+})

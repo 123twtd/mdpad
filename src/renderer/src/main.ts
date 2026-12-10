@@ -17,6 +17,7 @@ import 'element-plus/theme-chalk/dark/css-vars.css'
 import { getScrollBarWidth } from 'element-plus/es/utils/dom/scroll'
 import App from './App.vue'
 import './assets/main.css'
+import './assets/themes.css'
 import './assets/theme-atmosphere.css'
 
 // Element Plus 第一次挂载锁屏/虚拟列表时才测量滚动条宽度，读 offsetWidth 会强制整页布局。
