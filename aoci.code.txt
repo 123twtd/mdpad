@@ -4,13 +4,13 @@
 .gitattributes[FC5T]: F:固定仓库文本文件的 LF 行尾，保证 AOCI 基线字节跨平台一致 | R:- | A:- | S:任何 autocrlf 重写都会让整棵树的源码指纹漂移，不能删掉 * text=auto eol=lf
 .gitignore[FC5T]: F:排除构建产物、安装包、日志、本地测试残留与 AOCI/恢复目录 | R:- | A:- | S:out/、release/、dist/、.recover/、.aoci/、resources/python/ 与 tests/.artifacts 是生成或运行资产，不得入库
 AGENTS.md[SQ5S]: F:规定 AOCI 在本仓库的接入、认知读取和任务收尾规则 | R:- | A:- | S:AOCI 规则块由 init 维护；不要手改 aoci.txt 或 aoci.code.txt，语义写入走 aoci_maintain 与 aoci_update_entry
-CHANGELOG.md[SV4L]: F:按版本倒序记录 MdPad 的功能、交互、缺陷修复与验证；1.8.0-alpha.16 覆盖窗口基底跟随皮肤、浮层不再透明与极简皮肤合并 | R:code:package.json | A:- | S:最新版本置顶并与 package.json 版本同步；只写用户可见行为与验证结果
+CHANGELOG.md[SV4L]: F:按版本倒序记录 MdPad 的功能、交互、缺陷修复与验证；1.8.0-alpha.17 覆盖帝王金补团龙与龙纹饰带、素材采样与锁文件版本同步 | R:code:package.json | A:- | S:最新版本置顶并与 package.json 版本同步；只写用户可见行为与验证结果
 LICENSE[SZ2T]: F:声明 MdPad 以 MIT 许可证发布 | R:- | A:- | S:-
 README.md[SG8S]: F:介绍 MdPad 的编辑预览、图片、三段式侧栏、Windows 集成、AI 工作台、CLI 主代理与写入审查、六档权限、上下文预算条、原生 Office 生成、构建入口与数据位置，并标注未实现边界 | R:code:package.json,code:CHANGELOG.md,code:docs/MdPad-侧栏信息架构与交互规范.md | A:- | S:README 描述能力边界不定义实现，冲突以源码和 CHANGELOG 为准；侧栏为 AI 对话/分类/历史记录三段，折叠固定 34px，跨折叠仍可调比例；运行内核不再有全局开关，/agent 选 CLI 专家才走外部 CLI，模型条禁用；外部 CLI 用宿主 MCP 获得清单/询问/记忆/工作区工具，写入走审批桥并在退出前发 diff 进入修改审查；运行中切模型仅内核生效；子代理授权全不勾选即无授权；原生 Office 覆盖需 overwrite
 THIRD_PARTY_NOTICES.md[SV3S]: F:汇总随 MdPad 分发的第三方依赖、字体、素材与内置 Python 运行时许可证 | R:code:package.json,code:package-lock.json,code:licenses/OFL-1.1.txt,code:resources/python/LICENSE.txt | A:- | S:发布安装包必须保留本文件、licenses/ 与 Python LICENSE，不能只留在仓库
 electron.vite.config.ts[FV6T]: F:配置 Electron 主进程、预加载与渲染进程的 Vite 构建，并把稳定大依赖拆成独立 chunk | R:code:package.json | A:- | S:pinyin-pro 必须随主进程打包；安装包只带 out/；manualChunks 将 element-plus、codemirror、markdown 分开，主入口不再吞下全部依赖
-package-lock.json[FV4L]: F:锁定 1.8.0-alpha.11 的 npm 依赖解析与完整包图，包含安全 overrides | R:code:package.json | A:- | S:顶层与 packages 空键 version 必须同 package.json；katex 用 $katex 统一、source-map-js 强制 ^1.2.2；npm install/version 会改写本文件
-package.json[FV8S]: F:定义 1.8.0-alpha.16 元数据、测试/打包脚本，以及 electron-builder 的 Windows NSIS、文件关联与内置资源 | R:code:package-lock.json,code:electron.vite.config.ts,code:src/main/skinStore.ts | A:- | S:安装包只带 out/ 与显式运行时依赖，皮肤包导入必须把 adm-zip 一起打进去；extraResources 必须带 agent_kernel 与 resources/python；dist 依赖 System32/WindowsPowerShell；test:agent 要 MDPAD_KERNEL_ROOT；版本 1.8.0-alpha.16
+package-lock.json[FV4L]: F:锁定 1.8.0-alpha.17 的 npm 依赖解析与完整包图，包含安全 overrides | R:code:package.json | A:- | S:顶层与 packages 空键 version 必须同 package.json；katex 用 $katex 统一、source-map-js 强制 ^1.2.2；npm install/version 会改写本文件
+package.json[FV8S]: F:定义 1.8.0-alpha.17 元数据、测试/打包脚本，以及 electron-builder 的 Windows NSIS、文件关联与内置资源 | R:code:package-lock.json,code:electron.vite.config.ts,code:src/main/skinStore.ts | A:- | S:安装包只带 out/ 与显式运行时依赖，皮肤包导入必须把 adm-zip 一起打进去；extraResources 必须带 agent_kernel 与 resources/python；dist 依赖 System32/WindowsPowerShell；test:agent 要 MDPAD_KERNEL_ROOT；版本 1.8.0-alpha.17
 tsconfig.json[FV3T]: F:作为 TypeScript 项目入口，只引用 node 与 web 两个子项目 | R:code:tsconfig.node.json,code:tsconfig.web.json | A:- | S:根配置只做 references，不直接编译；node 与 web 必须各自 composite
 tsconfig.node.json[FV3T]: F:配置主进程、preload 与 shared 的 TypeScript 编译范围和输出 | R:code:tsconfig.json | A:- | S:编译 main/preload/shared；输出 out；allowJs 必开
 tsconfig.web.json[FV3T]: F:配置渲染层与 shared 的 TypeScript 编译、JSX 与路径映射，并把皮肤清单与预览 JSON 纳入编译范围 | R:code:tsconfig.json | A:- | S:编译 renderer/shared；jsx preserve；allowJs 必开
@@ -163,9 +163,9 @@ cloud.svg[ZU3T]: F:帝王金皮肤右下角的祥云前景装饰（纯线条矢�
 scales.svg[ZU3T]: F:帝王金皮肤的龙鳞纹样，供标题栏与侧栏框架层平铺 | R:code:src/renderer/src/assets/skins/emperor/skin.json | A:- | S:纹样叠在框架文字之下，浓度由采样反推上限（当前约 0.1）；改素材必须重跑采样脚本
 
 ===F:/WorkSpace/03_vibe_apptools/MdPad/src/renderer/src/assets/skins/emperor/===
-samples.json[ZU3T]: F:帝王金皮肤素材的代表色采样数据，供校验器反推纹样浓度上限与遮罩下限 | R:code:src/renderer/src/assets/skins/emperor/skin.json,code:scripts/generate-skin-samples.mjs | A:- | S:生成物不要手改；素材改动后不重跑会让图案按最坏情况被压到看不见
-skin.json[FU5S]: F:随包「帝王金」图案皮肤清单：墨黑底暗金与暖纸两套变体、壁纸、四个框架表面上的龙鳞纹样与祥云前景共六个图层，以及框架遮罩浓度 | R:code:src/renderer/src/lib/bundledSkins.ts,code:src/shared/skinManifest.mjs,code:scripts/generate-skins.mjs | A:- | S:dark 为主模式，light 变体把壁纸 opacity 降到 0.22 以保住纹样可见；frameVeil 0.72、框架纹样 0.1、状态栏纹样 0.11、空状态 0.08、前景 0.35；清单不再写 readingVeil；新增图层透明度必须落在对比度上限内否则会被收口；改素材或图层必须重跑采样与 generate-skins
-skin.prebuilt.json[FC5M]: F:「帝王金」图案皮肤的构建期校验产物：明暗两套变体的求解文字色、完整令牌、六个图层与按素材反推的遮罩和透底上限 | R:code:src/renderer/src/lib/bundledSkins.ts,code:src/renderer/src/lib/skinRegistry.ts,code:src/shared/skinManifest.mjs,code:scripts/generate-skins.mjs | A:- | S:生成物不要手改，改清单或素材后必须重跑采样与 generate-skins.mjs；dark 透底上限 0.5、light 0.279 由对比度契约按素材反推；单测对账预构建与现场校验防漂移
+samples.json[ZU3T]: F:帝王金皮肤素材（壁纸、龙鳞、祥云、团龙、双龙饰带）的代表色采样，供校验器反推纹样浓度上限与遮罩下限 | R:code:src/renderer/src/assets/skins/emperor/skin.json,code:scripts/generate-skin-samples.mjs | A:- | S:生成物不要手改；alpha<8 不计入采样；素材改了不重跑会按最坏情况压掉图案
+skin.json[FU5S]: F:随包「帝王金」图案皮肤清单：墨黑暗金与暖纸两套变体，壁纸、龙鳞、团龙水印、双龙饰带共八个图层与框架遮罩浓度 | R:code:src/renderer/src/lib/bundledSkins.ts,code:src/shared/skinManifest.mjs,code:scripts/generate-skins.mjs | A:- | S:dark 为主模式，light 壁纸降到 0.22 保住纹样；frameVeil 0.72；frame 层浓度按素材反推（深色上限 0.112），请求须 ≤0.10 否则被收口并触发单测；foreground 不参与求解、硬上限 0.35；改素材必须重跑采样与 generate-skins
+skin.prebuilt.json[FC5M]: F:「帝王金」图案皮肤的构建期校验产物：明暗两套变体的求解文字色、完整令牌、八个图层与按素材反推的遮罩和透底上限 | R:code:src/renderer/src/lib/bundledSkins.ts,code:src/renderer/src/lib/skinRegistry.ts,code:src/shared/skinManifest.mjs,code:scripts/generate-skins.mjs | A:- | S:生成物不要手改，改清单或素材后必须重跑采样与 generate-skins.mjs；dark 透底上限 0.5、light 0.279；单测对账预构建与现场校验防漂移
 
 ===F:/WorkSpace/03_vibe_apptools/MdPad/src/renderer/src/assets/skins/jiangnan/assets/===
 crane.svg[ZU3T]: F:烟雨江南皮肤右下角的剪纸飞鸟前景装饰，由清单挂在 foreground 平面并随鼠标视差浮动 | R:code:src/renderer/src/assets/skins/jiangnan/skin.json | A:- | S:前景层无对比度保证，透明度上限 0.35；素材不能带脚本或内联事件
