@@ -460,7 +460,10 @@ async function deleteConversationFromMenu(): Promise<void> {
       <div
         v-if="mainConversation"
         class="ai-main-row"
-        :class="{ active: !aiActiveProjectId && aiActiveConversationId === mainConversation.id }"
+        :class="{
+          active: !aiActiveProjectId && aiActiveConversationId === mainConversation.id,
+          running: isConversationRunning(mainConversation.id)
+        }"
         :data-conversation-id="mainConversation.id"
         role="button"
         tabindex="0"
@@ -471,17 +474,20 @@ async function deleteConversationFromMenu(): Promise<void> {
       >
         <span class="ai-main-icon"><AppIcon name="message" :size="12" /></span>
         <span class="ai-main-name">主对话</span>
-        <span class="ai-main-turns">{{ mainConversation.turns }}</span>
+        <span class="ai-main-turns">{{ isConversationRunning(mainConversation.id) ? '运行中' : mainConversation.turns }}</span>
       </div>
       <div
         v-for="conversation in extraMainConversations"
         :key="conversation.id"
         class="ai-main-row is-extra"
-        :class="{ active: !aiActiveProjectId && aiActiveConversationId === conversation.id }"
+        :class="{
+          active: !aiActiveProjectId && aiActiveConversationId === conversation.id,
+          running: isConversationRunning(conversation.id)
+        }"
         :data-conversation-id="conversation.id"
         role="button"
         tabindex="0"
-        :title="`${conversation.title}：无项目对话，右键管理`"
+        :title="`${conversation.title}${isConversationRunning(conversation.id) ? '（运行中）' : ''}：无项目对话，右键管理`"
         @click="chooseConversation(conversation.id)"
         @contextmenu="openConversationContextMenu($event, conversation)"
         @keydown.enter.prevent="chooseConversation(conversation.id)"
@@ -489,7 +495,7 @@ async function deleteConversationFromMenu(): Promise<void> {
       >
         <span class="ai-main-icon"><AppIcon name="message" :size="12" /></span>
         <span class="ai-main-name">{{ conversation.title }}</span>
-        <span class="ai-main-turns">{{ conversation.turns }}</span>
+        <span class="ai-main-turns">{{ isConversationRunning(conversation.id) ? '运行中' : conversation.turns }}</span>
       </div>
 
       <div v-for="group in projectGroups" :key="group.id ?? 'none'" class="ai-group">
@@ -806,6 +812,14 @@ async function deleteConversationFromMenu(): Promise<void> {
 }
 .ai-main-row:hover { background: var(--md-hover); }
 .ai-main-row.active { background: color-mix(in srgb, var(--el-color-primary) 9%, transparent); }
+.ai-main-row.running .ai-main-icon { color: var(--el-color-success); animation: ai-side-pulse 1.4s ease-in-out infinite; }
+.ai-main-row.running .ai-main-turns,
+.ai-conv-row.running .ai-conv-turns { color: var(--el-color-success); opacity: 1; }
+.ai-conv-row.running .ai-conv-dot { background: var(--el-color-success); opacity: 1; animation: ai-side-pulse 1.4s ease-in-out infinite; }
+@keyframes ai-side-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: .45; }
+}
 .ai-main-row:focus-visible { outline: 1px solid var(--el-color-primary); outline-offset: -1px; }
 .ai-main-icon { display: grid; place-items: center; color: var(--el-text-color-secondary); }
 .ai-main-name { flex: 1; min-width: 0; overflow: hidden; font-size: var(--md-font-meta); text-overflow: ellipsis; white-space: nowrap; }

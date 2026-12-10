@@ -4349,7 +4349,17 @@ watch(
 
     <div class="ai-log-wrap">
     <div ref="logEl" class="ai-log" aria-live="polite" @scroll.passive="onLogScroll" @wheel.passive="onLogWheel">
-      <div v-if="conversationLoading" class="ai-conversation-state">正在打开对话…</div>
+      <div v-if="conversationLoading" class="ai-conversation-skeleton" aria-label="正在打开对话">
+        <div class="ai-skeleton-row">
+          <span class="ai-skeleton-avatar"></span>
+          <span class="ai-skeleton-line is-title"></span>
+        </div>
+        <span class="ai-skeleton-line is-body"></span>
+        <span class="ai-skeleton-line is-body short"></span>
+        <div class="ai-skeleton-row is-user">
+          <span class="ai-skeleton-bubble"></span>
+        </div>
+      </div>
       <div v-else-if="conversationError" class="ai-conversation-state is-error">
         读取对话失败：{{ conversationError }}
       </div>
@@ -6150,8 +6160,8 @@ watch(
   flex: 1;
   min-height: 0;
   flex-direction: column;
-  gap: 26px;
-  padding: 26px clamp(20px, 3vw, 36px) 30px clamp(16px, 2.6vw, 30px);
+  gap: 20px;
+  padding: 22px clamp(20px, 3vw, 36px) 24px clamp(16px, 2.6vw, 30px);
   overflow-x: hidden;
   overflow-y: auto;
   /* 右侧定位条就是滚动指示器；再留原生滚动条会出现两条竖轨，视觉上像多了个假滑块。 */
@@ -6184,6 +6194,52 @@ watch(
 }
 .ai-conversation-state { margin: auto; padding: 24px 10px; color: var(--el-text-color-secondary); font-size: 11.5px; text-align: center; }
 .ai-conversation-state.is-error { color: var(--el-color-danger, #c45656); }
+/* 切对话时先给一张有呼吸感的骨架，避免正文区整块空白。 */
+.ai-conversation-skeleton {
+  display: flex;
+  width: 100%;
+  max-width: min(880px, 100%);
+  margin: 0 auto;
+  padding: 18px 2px;
+  flex-direction: column;
+  gap: 10px;
+  opacity: .72;
+}
+.ai-skeleton-row { display: flex; align-items: center; gap: 9px; }
+.ai-skeleton-row.is-user { justify-content: flex-end; margin-top: 8px; }
+.ai-skeleton-avatar {
+  width: 24px;
+  height: 24px;
+  flex: 0 0 24px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--el-text-color-primary) 8%, var(--md-soft-bg));
+}
+.ai-skeleton-line,
+.ai-skeleton-bubble {
+  display: block;
+  height: 10px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--el-text-color-primary) 7%, transparent) 0%,
+    color-mix(in srgb, var(--el-text-color-primary) 13%, transparent) 42%,
+    color-mix(in srgb, var(--el-text-color-primary) 7%, transparent) 78%
+  );
+  background-size: 220% 100%;
+  animation: ai-skeleton-shimmer 1.25s ease-in-out infinite;
+}
+.ai-skeleton-line.is-title { width: 34%; height: 8px; }
+.ai-skeleton-line.is-body { width: 88%; height: 11px; margin-left: 33px; }
+.ai-skeleton-line.is-body.short { width: 63%; }
+.ai-skeleton-bubble { width: min(58%, 320px); height: 38px; border-radius: 14px 14px 5px 14px; }
+@keyframes ai-skeleton-shimmer {
+  0% { background-position: 100% 0; }
+  100% { background-position: -100% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ai-skeleton-line,
+  .ai-skeleton-bubble { animation: none; }
+}
 
 .ai-welcome {
   display: flex;
@@ -6229,7 +6285,7 @@ watch(
 }
 .ai-suggestions button:hover { border-color: color-mix(in srgb, var(--el-color-primary) 40%, transparent); color: var(--el-color-primary); transform: translateY(-1px); }
 
-.ai-message { display: flex; align-items: flex-start; gap: 10px; width: 100%; content-visibility: auto; contain-intrinsic-size: auto 520px; }
+.ai-message { display: flex; align-items: flex-start; gap: 8px; width: 100%; content-visibility: auto; contain-intrinsic-size: auto 520px; }
 .ai-message.user { justify-content: flex-end; }
 .ai-avatar {
   display: grid;
@@ -6243,37 +6299,37 @@ watch(
   background: color-mix(in srgb, var(--el-color-primary) 7%, var(--md-surface));
   color: var(--el-color-primary);
 }
-.ai-message-main { display: flex; flex: 1; min-width: 0; max-width: calc(100% - 36px); flex-direction: column; gap: 9px; }
-.ai-message.user .ai-message-main { align-items: flex-end; max-width: 78%; }
+.ai-message-main { display: flex; flex: 1; min-width: 0; max-width: calc(100% - 34px); flex-direction: column; gap: 7px; }
+.ai-message.user .ai-message-main { align-items: flex-end; max-width: 74%; }
 .ai-author {
   display: flex;
   align-items: baseline;
-  gap: 8px;
-  min-height: 18px;
-  margin-bottom: 1px;
+  gap: 7px;
+  min-height: 16px;
+  margin-bottom: 0;
   color: var(--el-text-color-placeholder);
-  font-size: 10px;
+  font-size: 9.5px;
 }
 .ai-author b {
   flex: 0 0 auto;
   color: var(--el-text-color-primary);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 650;
   letter-spacing: -0.01em;
   white-space: nowrap;
 }
-.ai-author span { min-width: 0; overflow: hidden; color: var(--el-text-color-secondary); font-size: 9.5px; font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
+.ai-author span { min-width: 0; overflow: hidden; color: var(--el-text-color-secondary); font-size: 9px; font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
 .ai-author span.ai-bad { color: var(--el-color-danger); }
 .ai-author span.ai-warn { color: var(--el-color-warning); }
 .ai-user-bubble {
-  padding: 10px 14px;
+  padding: 8px 12px;
   border: 1px solid color-mix(in srgb, var(--el-color-primary) 13%, transparent);
-  border-radius: 16px 16px 5px 16px;
+  border-radius: 15px 15px 5px 15px;
   background: color-mix(in srgb, var(--el-color-primary) 6%, var(--md-surface));
   box-shadow: 0 2px 8px color-mix(in srgb, var(--el-color-primary) 5%, transparent);
   color: var(--el-text-color-primary);
-  font-size: 12.5px;
-  line-height: 1.72;
+  font-size: 12px;
+  line-height: 1.64;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -6293,22 +6349,22 @@ watch(
 .ai-lightbox-head button:hover { background: var(--md-soft-bg); color: var(--el-text-color-primary); }
 .ai-lightbox-card img { display: block; max-width: 100%; max-height: calc(90vh - 40px); object-fit: contain; background: #111; }
 .ai-answer {
-  font-size: 13px;
-  line-height: 1.82;
+  font-size: 12.5px;
+  line-height: 1.72;
   overflow-wrap: anywhere;
 }
-.ai-answer :deep(p) { margin: 0 0 9px; }
+.ai-answer :deep(p) { margin: 0 0 7px; }
 .ai-answer :deep(p:empty), .ai-answer :deep(p:has(> br:only-child)) { display: none; }
 .ai-answer :deep(p:last-child) { margin-bottom: 0; }
-.ai-answer :deep(h1), .ai-answer :deep(h2), .ai-answer :deep(h3), .ai-answer :deep(h4) { margin: 16px 0 7px; font-weight: 650; line-height: 1.4; }
+.ai-answer :deep(h1), .ai-answer :deep(h2), .ai-answer :deep(h3), .ai-answer :deep(h4) { margin: 13px 0 6px; font-weight: 650; line-height: 1.38; }
 .ai-answer :deep(h1:first-child), .ai-answer :deep(h2:first-child), .ai-answer :deep(h3:first-child) { margin-top: 0; }
-.ai-answer :deep(pre) { overflow: auto; margin: 9px 0; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--md-border) 76%, transparent); border-radius: 8px; background: color-mix(in srgb, var(--md-soft-bg) 55%, transparent); font-size: 11px; line-height: 1.55; }
+.ai-answer :deep(pre) { overflow: auto; margin: 7px 0; padding: 9px 11px; border: 1px solid color-mix(in srgb, var(--md-border) 76%, transparent); border-radius: 8px; background: color-mix(in srgb, var(--md-soft-bg) 55%, transparent); font-size: 10.5px; line-height: 1.5; }
 .ai-answer :deep(code) { font-family: ui-monospace, Consolas, monospace; font-size: 0.94em; overflow-wrap: anywhere; word-break: break-word; }
-.ai-answer :deep(ul), .ai-answer :deep(ol) { margin: 6px 0 9px; padding-left: 21px; }
-.ai-answer :deep(li) { margin: 3px 0; }
-.ai-answer :deep(blockquote) { margin: 8px 0; padding: 4px 10px; border-left: 2px solid color-mix(in srgb, var(--el-color-primary) 40%, transparent); color: var(--el-text-color-secondary); }
-.ai-answer :deep(table) { width: 100%; margin: 10px 0; border-collapse: collapse; font-size: 11px; }
-.ai-answer :deep(th), .ai-answer :deep(td) { padding: 6px 8px; border: 1px solid var(--md-border); text-align: left; }
+.ai-answer :deep(ul), .ai-answer :deep(ol) { margin: 5px 0 7px; padding-left: 19px; }
+.ai-answer :deep(li) { margin: 2px 0; }
+.ai-answer :deep(blockquote) { margin: 7px 0; padding: 3px 9px; border-left: 2px solid color-mix(in srgb, var(--el-color-primary) 40%, transparent); color: var(--el-text-color-secondary); }
+.ai-answer :deep(table) { width: 100%; margin: 8px 0; border-collapse: collapse; font-size: 10.5px; }
+.ai-answer :deep(th), .ai-answer :deep(td) { padding: 5px 7px; border: 1px solid var(--md-border); text-align: left; }
 .ai-answer :deep(a) { color: var(--el-color-primary); text-underline-offset: 2px; }
 
 .ai-file-cards { display: grid; gap: 6px; margin-top: 10px; }
@@ -6834,7 +6890,7 @@ watch(
   border-left: 1px solid var(--md-line);
 }
 
-.ai-log { gap: 22px; padding: 20px clamp(14px, 2.4vw, 26px) 26px; }
+.ai-log { gap: 20px; padding: 22px clamp(14px, 2.4vw, 26px) 24px; }
 
 .ai-welcome-mark {
   width: 46px;
@@ -6873,18 +6929,19 @@ watch(
   background: color-mix(in srgb, var(--el-color-primary) 8%, transparent);
 }
 
-.ai-author { min-height: 20px; font-size: 10.5px; }
-.ai-author b { font-size: 12.5px; font-weight: 600; }
-.ai-author span { font-size: 10px; }
-.ai-message-main { gap: 8px; }
+.ai-author { min-height: 16px; font-size: 9.5px; }
+.ai-author b { font-size: 11.5px; font-weight: 600; }
+.ai-author span { font-size: 9px; }
+.ai-message-main { gap: 7px; }
 
 .ai-user-bubble {
-  padding: 9px 12px;
+  padding: 8px 12px;
   border: 0;
   border-radius: 12px 12px 4px 12px;
   background: color-mix(in srgb, var(--el-color-primary) 7%, var(--md-surface));
   box-shadow: none;
-  font-size: 12.5px;
+  font-size: 12px;
+  line-height: 1.64;
 }
 
 .ai-user-file {
@@ -6902,8 +6959,8 @@ watch(
 .ai-text-action { font-size: 10.5px; }
 .ai-text-action:hover { border-color: transparent; background: var(--md-hover); color: var(--el-text-color-primary); }
 
-.ai-answer { font-size: 12.5px; line-height: 1.8; }
-.ai-answer :deep(pre) { border-color: var(--md-line); background: var(--md-soft-bg); border-radius: 8px; font-size: 11.5px; }
+.ai-answer { font-size: 12.5px; line-height: 1.72; }
+.ai-answer :deep(pre) { border-color: var(--md-line); background: var(--md-soft-bg); border-radius: 8px; font-size: 10.5px; }
 .ai-answer :deep(th),
 .ai-answer :deep(td) { border-color: var(--md-line); }
 

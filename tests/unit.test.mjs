@@ -996,6 +996,31 @@ test('长对话窗口化：只挂最近回合，轨迹展开才渲染；旧对�
   assert.ok(main.includes("details.reason === 'clean-exit'"), '正常关闭也会被当成崩溃重载')
 })
 
+test('切走对话不断流：缓存先画、运行态按对话隔离、只有换对话才重读', async () => {
+  const fs = await import('node:fs')
+  const session = fs.readFileSync(path.join(process.cwd(), 'src/renderer/src/aiChatSession.ts'), 'utf-8')
+  assert.ok(session.includes('function cachedTurnsFor'), '没有先读窗口缓存')
+  assert.ok(session.includes('function restoreLiveTurn'), '切回运行中对话没有恢复 running')
+  assert.ok(session.includes('const scopedTurnId = convId'), '后台事件仍可能借用全局 activeTurnId')
+  assert.ok(session.includes("if (name === 'run_start')"), 'run_start 没有恢复运行态')
+  assert.ok(session.includes('setConversationRunning(convId, true)'), 'run_start 没有标记运行中')
+  assert.ok(session.includes('if (!force || live)'), '强制读盘没有给运行中对话让路')
+
+  const workspace = fs.readFileSync(path.join(process.cwd(), 'src/renderer/src/aiWorkspace.ts'), 'utf-8')
+  assert.ok(workspace.includes('const changed = aiActiveConversationId.value !== meta.id'))
+  assert.ok(workspace.includes('if (changed) aiConversationRevision.value += 1'), '点当前对话仍会强制重读')
+
+  const pane = fs.readFileSync(path.join(process.cwd(), 'src/renderer/src/components/AiChatPane.vue'), 'utf-8')
+  assert.ok(pane.includes('ai-conversation-skeleton'), '切换对话没有骨架屏')
+  assert.ok(pane.includes('font-size: 12.5px'), '对话正文没有收紧')
+  assert.ok(pane.includes('font-size: 12.5px; line-height: 1.72'), '对话行高没有收紧')
+  assert.ok(/\.ai-user-bubble\s*\{[^}]*font-size: 12px;[^}]*line-height: 1\.64/s.test(pane), '用户气泡没有收紧')
+  assert.ok(pane.includes('contain-intrinsic-size: auto 520px'), '消息高度估值回退了')
+
+  const panel = fs.readFileSync(path.join(process.cwd(), 'src/renderer/src/components/FloatingPanel.vue'), 'utf-8')
+  assert.ok(panel.includes('height 0.24s cubic-bezier'), '浮窗高度切换仍然生硬')
+})
+
 test('agentProtocol：坏行一律返回 null，好行原样通过', () => {
   assert.equal(parseEventLine(''), null)
   assert.equal(parseEventLine('   '), null)

@@ -484,7 +484,12 @@ function validTurns(raw: unknown[], conversationId?: string): ChatTurn[] {
 
 export function activeTurn(conversationId?: string): ChatTurn | null {
   const convId = conversationId || loadedConversationId.value || aiActiveConversationId.value || ''
-  const targetTurnId = (convId && activeTurnsByConversation.get(convId)) || activeTurnId.value
+  // 后台对话必须只认自己的活动回合。之前这里会回退到全局 activeTurnId，
+  // 切换对话后旧对话的事件可能被写到新对话的回合里，表现为“切走就停/串内容”。
+  const scopedTurnId = convId
+    ? activeTurnsByConversation.get(convId) || (convId === loadedConversationId.value ? activeTurnId.value : '')
+    : activeTurnId.value
+  const targetTurnId = scopedTurnId
   if (!targetTurnId) return null
   if (!convId || convId === loadedConversationId.value) {
     return messages.value.find((item) => item.id === targetTurnId) ?? null
@@ -709,37 +714,78 @@ function flushAllScheduledPersist(): void {
   for (const id of [...scheduledPersist.keys()]) flushScheduledPersist(id)
 }
 
+/** 内存缓存优先，其次窗口级 localStorage；两者都算“可以立刻画出来”的正文。 */
+function cachedTurnsFor(id: string): ChatTurn[] | null {
+  const memory = conversationCache.get(id)
+  if (memory) return memory
+  const stored = storedTurns(id)
+  if (stored) conversationCache.set(id, stored)
+  return stored
+}
+
+/**
+ * 切回一个仍在后台运行的对话时，磁盘上的 running 可能已经被旧版本写成 stopped。
+ * 只要主进程的 run 还活着，就把该对话自己的活动回合恢复成 running；
+ * 绝不能借用别的对话的 activeTurnId。
+ */
+function restoreLiveTurn(id: string): void {
+  const turns = conversationCache.get(id)
+  if (!turns) return
+  const turnId = activeTurnsByConversation.get(id)
+  const active = turnId ? turns.find((item) => item.id === turnId) : null
+  const turn = active?.status === 'running'
+    ? active
+    : turns.slice().reverse().find((item) => item.role === 'assistant' && item.status === 'running')
+  if (!turn) {
+    // 旧版本可能把仍在跑的回合写成 stopped；最后一个助手回合就是当前 run 时，
+    // 以主进程的 running 集合为准把它恢复回来。
+    const last = turns.slice().reverse().find((item) => item.role === 'assistant')
+    if (last && (last.status === 'stopped' || last.status === 'error')) {
+      last.status = 'running'
+      last.meta = ''
+    }
+    return
+  }
+  if (turn.status !== 'running') {
+    turn.status = 'running'
+    turn.meta = ''
+  }
+}
+
 export async function openConversation(id: string, force = false): Promise<void> {
   if (!id) return
-  if (!force && loadedConversationId.value === id && conversationCache.has(id)) return
+  const live = isConversationRunning(id)
+  if (!force && loadedConversationId.value === id && cachedTurnsFor(id)) return
 
   const token = ++conversationLoadToken
   conversationError.value = ''
   conversationRecovered.value = ''
   conversationSaveError.value = ''
-  activeTurnId.value = ''
-  const cached = conversationCache.get(id)
+  const cached = cachedTurnsFor(id)
+
   if (cached) {
+    // 先画缓存：切换对话时不要先清空正文再等磁盘，白屏就是这么来的。
     loadedConversationId.value = id
     messages.value = cached
     activeTurnId.value = activeTurnsByConversation.get(id) || ''
     conversationLoading.value = false
-    // 正在运行的对话以内存实时流为准，不从磁盘回读覆盖。
-    if (!force || isConversationRunning(id)) {
+    if (live) restoreLiveTurn(id)
+    // 后台仍在跑时，磁盘不是最新状态；强制读盘只会把 live 回合盖掉。
+    if (!force || live) {
       void hydrateConversationFiles(id)
       return
     }
-    // 强制重读期间先摘掉 loaded id，防止用户此刻发送的正文被盘上的旧版本覆盖。
-    loadedConversationId.value = ''
+    // force 且不在运行：保留旧正文做骨架，后台读盘后原地替换，不闪白。
   } else {
-    // 不能继续显示上一段对话；否则用户会在旧正文上输入，加载完成后被整段替换。
+    // 真正没有缓存才清空；同时用骨架屏占位，而不是只留一句“正在打开”。
     loadedConversationId.value = ''
     messages.value = []
+    activeTurnId.value = ''
     conversationLoading.value = true
   }
 
   try {
-    // 同一对话可能还有排队中的保存任务；先让它落完，再读盘，避免读到旧内容。
+    // 同一对话可能还有排队/待合并的保存任务；先让它落完，再读盘，避免读到旧内容。
     await flushSave(id)
     if (token !== conversationLoadToken || aiActiveConversationId.value !== id) return
     const data = await window.mdpad.agent.readConversation(id)
@@ -749,7 +795,8 @@ export async function openConversation(id: string, force = false): Promise<void>
     conversationCache.set(id, recovered.turns)
     loadedConversationId.value = id
     messages.value = recovered.turns
-    activeTurnId.value = ''
+    activeTurnId.value = activeTurnsByConversation.get(id) || ''
+    if (live) restoreLiveTurn(id)
     if (recovered.recovered > 0) {
       conversationRecovered.value = `已从本地缓存补回 ${recovered.recovered} 条未落盘记录`
       // 立刻把补回的内容写回磁盘，避免下一次启动又只剩旧文件。
@@ -758,7 +805,8 @@ export async function openConversation(id: string, force = false): Promise<void>
     void hydrateConversationFiles(id)
   } catch (error) {
     if (token === conversationLoadToken && aiActiveConversationId.value === id) {
-      loadedConversationId.value = ''
+      // 有缓存时读盘失败也保留缓存，不要把已经画出来的对话清掉。
+      if (!cached) loadedConversationId.value = ''
       conversationError.value = (error as Error).message
     }
   } finally {
@@ -1171,9 +1219,41 @@ function readUsage(raw: unknown): ChatTurnUsage | null {
   return { promptTokens, completionTokens, totalTokens, cachedTokens, cacheHitRate }
 }
 
+/**
+ * 后台对话的事件如果比本地正文更早到达（例如刚切走、缓存还没回填），
+ * 这里给它补一个属于该对话的占位回合，事件就不会因为 activeTurn 为空被丢掉。
+ */
+function ensureLiveTurn(convId: string): ChatTurn | null {
+  const existing = activeTurn(convId)
+  // 活动指针可能还停在上一轮已完成的回合上；新一轮 run_start 必须新建回合，
+  // 否则后续 delta 会写进已结束的答案里。
+  if (existing && existing.status === 'running') return existing
+  const turns = conversationCache.get(convId) || (convId === loadedConversationId.value ? messages.value : null)
+  if (!turns) return null
+  const turn: ChatTurn = {
+    id: createId(),
+    role: 'assistant',
+    text: '',
+    time: nowLabel(),
+    status: 'running',
+    activity: []
+  }
+  turns.push(turn)
+  conversationCache.set(convId, turns)
+  activeTurnsByConversation.set(convId, turn.id)
+  return turn
+}
+
 export function handleEvent(event: AgentEvent): void {
   const name = event.event
-  const convId = textOf(event.conversationId) || loadedConversationId.value || aiActiveConversationId.value || 'default'
+  // 事件自带 conversationId 时以它为准；没有时才回退，且优先当前激活对话。
+  const convId = textOf(event.conversationId) || aiActiveConversationId.value || loadedConversationId.value || 'default'
+  // 运行开始时就把该对话标记为 running：切走再切回、甚至窗口重载后，
+  // 都不会把仍在跑的任务显示成“已停止”。
+  if (name === 'run_start') {
+    setConversationRunning(convId, true)
+    ensureLiveTurn(convId)
+  }
   // 非流式事件到达时，先把上一段流式正文落到 turn.text，保证工具调用/结果看到完整前文。
   if (name !== 'model_delta') flushStreamDeltas()
 
@@ -1269,7 +1349,7 @@ export function handleEvent(event: AgentEvent): void {
       break
     }
     case 'model_delta': {
-      const turn = activeTurn(convId)
+      const turn = ensureLiveTurn(convId)
       if (turn) {
         const last = turn.activity[turn.activity.length - 1]
         if (last && last.kind === 'reasoning' && last.status === 'running') last.status = 'ok'
@@ -1762,12 +1842,14 @@ watch(aiActiveConversationId, (id, oldId) => {
     // 切走时先更新内存缓存，把 1MB 级深拷贝/落盘让到切换动画之后，避免点击后整段卡住。
     scheduleConversationPersist(oldId, messages.value, 800)
   }
-  loadedConversationId.value = ''
+  // 不在切换瞬间把 loadedConversationId 摘空：openConversation 会先画缓存，
+  // 这段空窗正是“切对话先白一下”的来源。真正没有缓存时由 openConversation 清理。
   activeTurnId.value = ''
   conversationError.value = ''
   conversationRecovered.value = ''
   conversationSaveError.value = ''
   if (!id) {
+    loadedConversationId.value = ''
     messages.value = [introTurn()]
     conversationLoading.value = false
     return

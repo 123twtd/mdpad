@@ -663,7 +663,12 @@ onBeforeUnmount(() => {
     0 4px 14px rgba(15, 23, 42, 0.08),
     inset 0 1px 0 rgba(255, 255, 255, 0.08);
   backdrop-filter: blur(18px) saturate(130%);
-  transition: box-shadow 0.18s ease, border-color 0.18s ease;
+  transition:
+    width 0.24s cubic-bezier(0.22, 0.8, 0.24, 1),
+    height 0.24s cubic-bezier(0.22, 0.8, 0.24, 1),
+    border-radius 0.2s ease,
+    box-shadow 0.18s ease,
+    border-color 0.18s ease;
   animation: fp-fade 0.2s ease;
   will-change: transform;
 }
@@ -696,7 +701,10 @@ onBeforeUnmount(() => {
   box-shadow: none;
   backdrop-filter: none;
   animation: none;
-  transition: width 0.22s cubic-bezier(0.4, 0, 0.2, 1);
+  transition:
+    width 0.26s cubic-bezier(0.22, 0.8, 0.24, 1),
+    height 0.26s cubic-bezier(0.22, 0.8, 0.24, 1),
+    border-radius 0.2s ease;
 }
 
 .floating-panel.docked.resizing {
@@ -1150,6 +1158,7 @@ onBeforeUnmount(() => {
   .fp-orbit-ring,
   .fp-dock-preview {
     animation: none;
+    transition: none;
   }
 }
 </style>

@@ -159,9 +159,12 @@ export async function selectAiConversation(conversationId: string): Promise<void
   const meta = aiConversations.value.find((item) => item.id === conversationId)
   if (!meta) return
   aiScopeNotice.value = ''
+  const changed = aiActiveConversationId.value !== meta.id
   aiActiveProjectId.value = meta.projectId
   aiActiveConversationId.value = meta.id
-  aiConversationRevision.value += 1
+  // 只有真的换了对话才强制重读。点当前对话不应再触发一次读盘，
+  // 否则运行中的 live 回合会被磁盘旧内容覆盖，看起来就像“自动停止”。
+  if (changed) aiConversationRevision.value += 1
   rememberProject(meta.projectId)
   rememberConversation(meta.projectId, meta.id)
 }
