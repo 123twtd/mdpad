@@ -639,7 +639,7 @@ const svgOf = ({ defs, body }) =>
 
 /* ---------------- 光栅化 ---------------- */
 
-const hostPath = path.join(root, 'tests/.artifacts/art-main.cjs')
+const hostPath = path.join(root, 'scripts/skin-art-host.cjs')
 fs.mkdirSync(path.dirname(hostPath), { recursive: true })
 fs.writeFileSync(
   hostPath,
