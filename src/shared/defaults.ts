@@ -9,6 +9,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   skinPatterns: true,
   skinForeground: true,
   skinMotion: 'idle',
+  skinFraming: {},
   defaultViewMode: 'edit',
   fontSize: 14,
   fontFamily: "'Cascadia Code', 'Consolas', 'Microsoft YaHei', monospace",

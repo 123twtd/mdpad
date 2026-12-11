@@ -36,6 +36,30 @@ function normalizeReadingTranslucency(input: Partial<AppSettings>): number {
   return DEFAULT_SETTINGS.skinReadingTranslucency
 }
 
+/**
+ * 图层取景覆盖：值会被直接写进 CSS 的 background-size / background-position，
+ * 所以只放行数字、单位、百分比与少数定位关键字，括号 / 分号 / url() 一律丢弃。
+ */
+const FRAMING_VALUE = /^[A-Za-z0-9%.,\-\s]{1,60}$/
+
+function normalizeSkinFraming(value: unknown): Record<string, { size: string; position: string }> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+  const out: Record<string, { size: string; position: string }> = {}
+  let count = 0
+  for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
+    if (count >= 200) break
+    if (typeof key !== 'string' || key.length > 120 || !/^[a-z0-9_-]+:(light|dark):[a-z0-9_-]+$/i.test(key)) continue
+    if (!raw || typeof raw !== 'object') continue
+    const size = (raw as { size?: unknown }).size
+    const position = (raw as { position?: unknown }).position
+    if (typeof size !== 'string' || typeof position !== 'string') continue
+    if (!FRAMING_VALUE.test(size) || !FRAMING_VALUE.test(position)) continue
+    out[key] = { size: size.trim(), position: position.trim() }
+    count += 1
+  }
+  return out
+}
+
 const SIDEBAR_MODULE_ORDERS: SidebarModuleOrder[] = [
   'ai-category-history',
   'ai-history-category',
@@ -240,6 +264,7 @@ export function normalizeSettings(input: Partial<AppSettings>): AppSettings {
       merged.skinMotion === 'off' || merged.skinMotion === 'idle' || merged.skinMotion === 'always'
         ? merged.skinMotion
         : DEFAULT_SETTINGS.skinMotion,
+    skinFraming: normalizeSkinFraming((merged as { skinFraming?: unknown }).skinFraming),
     defaultViewMode: isViewMode(merged.defaultViewMode)
       ? merged.defaultViewMode
       : DEFAULT_SETTINGS.defaultViewMode,

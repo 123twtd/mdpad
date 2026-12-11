@@ -86,10 +86,10 @@
           "target": "all",
           "asset": "assets/dragon-ascent-light.webp",
           "repeat": "no-repeat",
-          "size": "135% auto",
-          "position": "135% 108%",
+          "size": "146% auto",
+          "position": "-96% 14%",
           "opacity": 0.35,
-          "blend": "multiply",
+          "blend": "normal",
           "parallax": 0.9,
           "animate": "swim",
           "speed": 0.55

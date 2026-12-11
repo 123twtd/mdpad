@@ -254,6 +254,12 @@ export type AppIconVariant = 'a' | 'b' | 'c' | 'd' | 'e' | 'f'
 /** 技能 / 工具选择面板的呈现方式：前三种只在对话区里，后两种铺到整个窗口 */
 export type AiCapPanelMode = 'full' | 'drawer' | 'float' | 'app-full' | 'app-drawer'
 
+/** 单层取景覆盖：直接写 CSS 的 background-size / background-position */
+export interface SkinLayerFraming {
+  size: string
+  position: string
+}
+
 /** 应用设置 */
 export interface AppSettings {
   theme: 'light' | 'dark' | 'system'
@@ -269,6 +275,11 @@ export interface AppSettings {
   skinForeground: boolean
   /** 图案动效策略 */
   skinMotion: SkinMotion
+  /**
+   * 图层取景覆盖：键为 `${skinId}:${mode}:${layerId}`，值为直接覆盖清单的
+   * background-size / background-position。用户在设置页拖动取景框时写入。
+   */
+  skinFraming: Record<string, SkinLayerFraming>
   defaultViewMode: ViewMode
   fontSize: number
   fontFamily: string

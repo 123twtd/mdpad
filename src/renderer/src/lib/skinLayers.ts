@@ -27,6 +27,8 @@ export interface SkinLayerOptions {
   readingTranslucency: number
   foreground: boolean
   motion: SkinMotion
+  /** 逐层取景覆盖（键为图层 id），用户在设置页拖出来的值优先于清单 */
+  framing?: Record<string, { size: string; position: string }>
 }
 
 let current: SkinLayerOptions | null = null
@@ -68,10 +70,12 @@ function createLayer(options: SkinLayerOptions, layer: SkinLayer, behind: boolea
   const art = document.createElement('div')
   art.className = layer.animate === 'none' ? 'md-skin-layer-art' : 'md-skin-layer-art is-animated'
   art.dataset.animate = layer.animate
+  // 用户拖出来的取景优先；清单里的值只是默认
+  const override = options.framing?.[layer.id]
   art.style.backgroundImage = `url(${JSON.stringify(url)})`
   art.style.backgroundRepeat = layer.repeat
-  art.style.backgroundSize = layer.size
-  art.style.backgroundPosition = layer.position
+  art.style.backgroundSize = override?.size || layer.size
+  art.style.backgroundPosition = override?.position || layer.position
   art.style.setProperty('--md-layer-speed', String(layer.speed))
   el.appendChild(art)
   return el
@@ -168,7 +172,10 @@ function computeSignature(options: SkinLayerOptions): string {
     options.foreground ? 'f1' : 'f0',
     options.motion,
     root ? 'root' : 'noroot',
-    hosts
+    hosts,
+    Object.entries(options.framing ?? {})
+      .map(([id, value]) => `${id}=${value.size}@${value.position}`)
+      .join(';')
   ].join('|')
 }
 

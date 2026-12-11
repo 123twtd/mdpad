@@ -193,7 +193,8 @@ export async function updateSettings(patch: Partial<AppSettings>): Promise<void>
     'skinPatterns' in patch ||
     'skinReadingTranslucency' in patch ||
     'skinForeground' in patch ||
-    'skinMotion' in patch
+    'skinMotion' in patch ||
+    'skinFraming' in patch
   ) {
     syncSkinLayers()
   }
@@ -230,8 +231,21 @@ export function syncSkinLayers(): void {
     patterns: settings.value.skinPatterns,
     readingTranslucency: effectiveReadingTranslucency(),
     foreground: settings.value.skinForeground,
-    motion: settings.value.skinMotion
+    motion: settings.value.skinMotion,
+    framing: currentSkinFraming()
   })
+}
+
+/** 当前皮肤 + 当前模式下的逐层取景覆盖，转成以图层 id 为键的表 */
+function currentSkinFraming(): Record<string, { size: string; position: string }> {
+  const all = settings.value.skinFraming ?? {}
+  const prefix = `${activeSkinId.value}:${activeSkinMode.value}:`
+  const out: Record<string, { size: string; position: string }> = {}
+  for (const [key, value] of Object.entries(all)) {
+    if (!key.startsWith(prefix)) continue
+    out[key.slice(prefix.length)] = value
+  }
+  return out
 }
 
 export function applyTheme(theme: 'light' | 'dark' | 'system'): void {

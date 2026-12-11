@@ -23,7 +23,7 @@ import {
   exportSkinTemplate
 } from '../lib/skinRegistry'
 import { DEFAULT_DARK_SKIN, DEFAULT_LIGHT_SKIN } from '../../../shared/skinManifest.mjs'
-import type { AppSettings, InstalledSkin, SkinVariant } from '../../../shared/types'
+import type { AppSettings, InstalledSkin, SkinLayer, SkinVariant } from '../../../shared/types'
 import AppIcon from './AppIcon.vue'
 import UpdateDialog from './UpdateDialog.vue'
 import type {
@@ -371,6 +371,145 @@ function patch<K extends keyof typeof settings.value>(key: K, value: (typeof set
   void updateSettings({ [key]: value } as never)
 }
 
+/* ---------- 前景取景：拖方框选素材的哪一块 ----------
+   取景不走新的素材格式，只是把清单里那一层的 background-size / background-position
+   覆盖掉，存进设置的 skinFraming。公式用的是 CSS 自己的百分比语义：
+   offset = p × (容器 - 素材)，所以拖 1px 对应的 p 增量是 dx / (容器 × (zoom - 1))。 */
+
+const framingStage = ref<HTMLElement | null>(null)
+
+const framingTarget = computed<{ skin: InstalledSkin; layer: SkinLayer } | null>(() => {
+  const skin = allSkins.value.find((item) => item.id === activeSkinId.value)
+  if (!skin) return null
+  const layers = variantOf(skin)?.layers ?? []
+  // 取景要框的是画面里的"主体"：优先带 swim 动效的那层（帝王金就是龙），
+  // 没有就退回最下层的 foreground —— 不能用数组最后一个，那往往是最上层的印章 / 金尘。
+  const layer =
+    layers.find((item) => item.plane === 'foreground' && item.animate === 'swim') ??
+    layers.find((item) => item.plane === 'foreground')
+  return layer ? { skin, layer } : null
+})
+
+const framingKey = computed<string>(() => {
+  const target = framingTarget.value
+  return target ? `${target.skin.id}:${currentMode.value}:${target.layer.id}` : ''
+})
+
+const framingValue = computed<{ size: string; position: string } | null>(() => {
+  const target = framingTarget.value
+  if (!target) return null
+  const override = settings.value.skinFraming?.[framingKey.value]
+  return {
+    size: override?.size || target.layer.size,
+    position: override?.position || target.layer.position
+  }
+})
+
+/** 从 size 里读放大倍数（%）；cover / px 这类无法反解的值返回 null */
+const framingZoom = computed<number>(() => {
+  const size = framingValue.value?.size ?? ''
+  const match = /^(\d+(?:\.\d+)?)%/.exec(size.trim())
+  return match ? Math.round(Number(match[1])) : 100
+})
+
+const framingAdjustable = computed<boolean>(() => framingZoom.value > 100)
+
+/** position 只认两值数字；清单里的四值语法（left 48% top -18%）先按 50/50 起算 */
+const framingPos = computed<{ x: number; y: number }>(() => {
+  const raw = (framingValue.value?.position ?? '').trim()
+  const numbers = raw.match(/-?\d+(?:\.\d+)?/g)
+  if (!numbers || numbers.length < 2) return { x: 50, y: 50 }
+  return { x: Number(numbers[0]), y: Number(numbers[1]) }
+})
+
+/** 取景框的标题：告诉用户这块是什么素材 */
+const framingLayerLabel = computed<string>(() => {
+  const size = framingValue.value?.size ?? ''
+  return /^cover|^contain/.test(size.trim()) ? '整张素材已压进窗口' : `${framingZoom.value}% 放大`
+})
+
+const framingArtStyle = computed<Record<string, string>>((): Record<string, string> => {
+  const target = framingTarget.value
+  const value = framingValue.value
+  if (!target || !value) return {}
+  const url = target.skin.assets[target.layer.asset]
+  if (!url) return {}
+  return {
+    backgroundImage: `url("${url}")`,
+    backgroundSize: value.size,
+    backgroundPosition: value.position,
+    opacity: String(Math.min(1, target.layer.opacity * 2.2))
+  }
+})
+
+function writeFraming(next: { size: string; position: string } | null): void {
+  const key = framingKey.value
+  if (!key) return
+  const map = { ...(settings.value.skinFraming ?? {}) }
+  if (next) map[key] = next
+  else delete map[key]
+  void updateSettings({ skinFraming: map })
+}
+
+function onFramingZoom(value: number): void {
+  const zoom = Math.min(400, Math.max(100, Math.round(value)))
+  const current = framingValue.value
+  if (!current) return
+  writeFraming({ size: `${zoom}% auto`, position: current.position })
+}
+
+function onFramingPreset(mode: 'fill' | 'fit' | 'center' | 'reset'): void {
+  const current = framingValue.value
+  if (mode === 'reset') {
+    writeFraming(null)
+    return
+  }
+  if (!current) return
+  if (mode === 'fill') writeFraming({ size: 'cover', position: 'center center' })
+  else if (mode === 'fit') writeFraming({ size: 'contain', position: 'center center' })
+  else writeFraming({ size: current.size, position: '50% 50%' })
+}
+
+let frameDrag: { x: number; y: number; px: number; py: number; w: number; h: number } | null = null
+
+function onFrameDown(event: PointerEvent): void {
+  if (!framingAdjustable.value) return
+  const stage = framingStage.value
+  if (!stage) return
+  const rect = stage.getBoundingClientRect()
+  frameDrag = { x: event.clientX, y: event.clientY, px: framingPos.value.x, py: framingPos.value.y, w: rect.width, h: rect.height }
+  stage.setPointerCapture(event.pointerId)
+  stage.classList.add('is-dragging')
+}
+
+function onFrameMove(event: PointerEvent): void {
+  if (!frameDrag) return
+  const zoom = framingZoom.value / 100
+  const spanX = frameDrag.w * (zoom - 1) || 1
+  const spanY = frameDrag.h * (zoom - 1) || 1
+  // 素材跟着手走：向右拖，图右移，p 变小
+  const px = frameDrag.px - ((event.clientX - frameDrag.x) / spanX) * 100
+  const py = frameDrag.py - ((event.clientY - frameDrag.y) / spanY) * 100
+  const current = framingValue.value
+  if (!current) return
+  writeFraming({
+    size: `${framingZoom.value}% auto`,
+    position: `${Math.round(px * 10) / 10}% ${Math.round(py * 10) / 10}%`
+  })
+}
+
+function onFrameUp(event: PointerEvent): void {
+  if (!frameDrag) return
+  frameDrag = null
+  framingStage.value?.classList.remove('is-dragging')
+  framingStage.value?.releasePointerCapture?.(event.pointerId)
+}
+
+function onFrameWheel(event: WheelEvent): void {
+  if (!framingTarget.value) return
+  onFramingZoom(framingZoom.value + (event.deltaY < 0 ? 6 : -6))
+}
+
 const FONT_OPTIONS = [
   { label: "Cascadia Code（推荐）", value: "'Cascadia Code', 'Consolas', 'Microsoft YaHei', monospace" },
   { label: 'Consolas', value: "'Consolas', 'Microsoft YaHei', monospace" },
@@ -679,6 +818,50 @@ async function purgeMissing(): Promise<void> {
                   :disabled="!settings.skinPatterns"
                   @update:model-value="(v: any) => patch('skinForeground', !!v)"
                 />
+              </div>
+              <div v-if="framingTarget" class="row">
+                <div class="row-label">
+                  <span>前景取景</span>
+                  <span class="row-hint">框里就是窗口看到的那一块：拖动移动素材，滚轮缩放</span>
+                </div>
+                <div class="skin-slider">
+                  <input
+                    type="range"
+                    min="100"
+                    max="400"
+                    step="2"
+                    :value="framingZoom"
+                    :disabled="!settings.skinPatterns || !settings.skinForeground"
+                    aria-label="前景放大倍数"
+                    @input="(e: Event) => onFramingZoom(Number((e.target as HTMLInputElement).value))"
+                  />
+                  <span class="skin-slider-value">{{ framingZoom }}%</span>
+                </div>
+              </div>
+              <div v-if="framingTarget" class="skin-framing">
+                <div
+                  ref="framingStage"
+                  class="fr-stage"
+                  :class="{ 'is-static': !framingAdjustable }"
+                  @pointerdown="onFrameDown"
+                  @pointermove="onFrameMove"
+                  @pointerup="onFrameUp"
+                  @pointercancel="onFrameUp"
+                  @wheel.prevent="onFrameWheel"
+                >
+                  <span class="fr-art" :style="framingArtStyle"></span>
+                  <span class="fr-grid" aria-hidden="true"></span>
+                  <span class="fr-tag">{{ framingLayerLabel }}</span>
+                </div>
+                <div class="fr-tools">
+                  <div class="fr-btns">
+                    <button type="button" @click="onFramingPreset('fit')">全图</button>
+                    <button type="button" @click="onFramingPreset('fill')">铺满</button>
+                    <button type="button" @click="onFramingPreset('center')">居中</button>
+                    <button type="button" @click="onFramingPreset('reset')">复位</button>
+                  </div>
+                  <span class="fr-note">放大到 100% 以上才能拖动</span>
+                </div>
               </div>
               <div class="row">
                 <div class="row-label">
@@ -2432,5 +2615,103 @@ async function purgeMissing(): Promise<void> {
   color: var(--el-text-color-secondary);
   font-size: var(--md-font-caption);
   text-align: right;
+}
+
+/* 前景取景：小画幅预览窗口本身，用来选素材的哪一块 */
+.skin-framing {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: flex-end;
+  padding: 10px 12px 12px;
+  margin-top: 2px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 10px;
+  background: var(--el-fill-color-blank);
+}
+
+.fr-stage {
+  position: relative;
+  flex: 1 1 260px;
+  max-width: 340px;
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  border-radius: 8px;
+  background: var(--el-fill-color);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.fr-stage.is-dragging {
+  cursor: grabbing;
+}
+
+.fr-stage.is-static {
+  cursor: default;
+}
+
+.fr-art {
+  position: absolute;
+  inset: 0;
+  display: block;
+  background-repeat: no-repeat;
+}
+
+.fr-grid {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(to right, color-mix(in srgb, var(--el-color-primary) 26%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in srgb, var(--el-color-primary) 26%, transparent) 1px, transparent 1px);
+  background-size: 33.333% 33.333%;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--el-color-primary) 30%, transparent);
+}
+
+.fr-tag {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--el-bg-color) 82%, transparent);
+  color: var(--el-text-color-secondary);
+  font-size: var(--md-font-caption);
+  pointer-events: none;
+}
+
+.fr-tools {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 6px;
+  align-items: flex-start;
+}
+
+.fr-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.fr-btns button {
+  padding: 4px 10px;
+  border: 1px solid var(--el-border-color);
+  border-radius: 7px;
+  background: var(--el-fill-color-blank);
+  color: var(--el-text-color-regular);
+  font-size: var(--md-font-caption);
+  cursor: pointer;
+}
+
+.fr-btns button:hover {
+  border-color: var(--el-color-primary);
+  color: var(--el-color-primary);
+}
+
+.fr-note {
+  color: var(--el-text-color-placeholder);
+  font-size: var(--md-font-caption);
 }
 </style>
