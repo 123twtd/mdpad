@@ -42,7 +42,8 @@ export const DEFAULT_DARK_SKIN = 'minimal-void'
 
 /** 材质纹路：只按名字取值，具体画法在 theme-atmosphere.css 里按 html[data-skin-fx] 决定 */
 export const FX = [
-  'none', 'soft', 'rule', 'news', 'grid', 'clouds', 'hud', 'book', 'glow', 'cut', 'scan', 'orbit', 'paper'
+  'none', 'soft', 'rule', 'news', 'grid', 'clouds', 'hud', 'book', 'glow', 'cut', 'scan', 'orbit', 'paper',
+  'imperial'
 ]
 
 /** 阅读区最多能透出多少底图：再多就不是「点缀」而是「干扰正文」了 */

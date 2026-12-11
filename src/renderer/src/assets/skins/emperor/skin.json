@@ -2,208 +2,268 @@
   "format": "mdpad-skin/1",
   "id": "emperor",
   "name": "帝王金",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "author": "MdPad",
-  "description": "墨黑底 · 团金龙纹 · 龙鳞祥云",
-  "frameVeil": 0.72,
+  "description": "墨漆金龙 · 织锦回纹 · 御笔朱印",
+  "frameVeil": 0.76,
   "layers": [
     {
       "id": "wallpaper",
       "plane": "wallpaper",
-      "asset": "assets/wallpaper.jpg",
+      "asset": "assets/wallpaper.webp",
       "size": "cover",
       "position": "center",
       "repeat": "no-repeat",
-      "opacity": 0.85,
+      "opacity": 0.94,
       "animate": "drift",
-      "speed": 0.6,
-      "parallax": 0.2
+      "speed": 0.45,
+      "parallax": 0.16
     },
     {
-      "id": "sidebar-scales",
+      "id": "sidebar-lattice",
       "plane": "frame",
       "target": "sidebar",
-      "asset": "assets/scales.svg",
+      "asset": "assets/lattice.svg",
       "repeat": "repeat",
-      "size": "72px 72px",
-      "opacity": 0.07
+      "size": "40px 40px",
+      "opacity": 0.072
     },
     {
-      "id": "sidebar-dragon",
-      "plane": "frame",
-      "target": "sidebar",
-      "asset": "assets/dragon-medallion.webp",
-      "repeat": "no-repeat",
-      "size": "330px 330px",
-      "position": "center 62%",
-      "opacity": 0.1
-    },
-    {
-      "id": "title-dragon",
+      "id": "title-fret",
       "plane": "frame",
       "target": "title-bar",
-      "asset": "assets/dragon-band.webp",
+      "asset": "assets/fret-band.svg",
       "repeat": "repeat-x",
-      "size": "300px 75px",
+      "size": "96px 28px",
       "position": "left center",
-      "opacity": 0.1
+      "opacity": 0.069
     },
     {
-      "id": "status-dragon",
+      "id": "status-fret",
       "plane": "frame",
       "target": "status-bar",
-      "asset": "assets/dragon-band.webp",
+      "asset": "assets/fret-band.svg",
       "repeat": "repeat-x",
-      "size": "240px 60px",
+      "size": "96px 28px",
       "position": "left center",
-      "opacity": 0.1
+      "opacity": 0.069
     },
     {
-      "id": "empty-scales",
-      "plane": "frame",
-      "target": "empty-state",
-      "asset": "assets/scales.svg",
-      "repeat": "repeat",
-      "size": "72px 72px",
-      "opacity": 0.08
-    },
-    {
-      "id": "corner-cloud",
+      "id": "fg-glow",
       "plane": "foreground",
-      "asset": "assets/cloud.svg",
-      "size": "420px 420px",
-      "position": "left bottom",
+      "asset": "assets/glow.svg",
       "repeat": "no-repeat",
+      "size": "1240px 1240px",
+      "position": "right -300px bottom -340px",
       "opacity": 0.3,
-      "parallax": 1,
-      "animate": "float",
-      "speed": 0.8
+      "blend": "screen",
+      "animate": "breathe",
+      "speed": 0.6,
+      "parallax": 0.4
     },
     {
-      "id": "corner-dragon",
+      "id": "fg-mandala",
+      "plane": "foreground",
+      "asset": "assets/mandala.webp",
+      "repeat": "no-repeat",
+      "size": "820px 820px",
+      "position": "right -230px top -310px",
+      "opacity": 0.13,
+      "blend": "screen",
+      "animate": "spin",
+      "speed": 0.3,
+      "parallax": 0.5
+    },
+    {
+      "id": "fg-dragon",
       "plane": "foreground",
       "asset": "assets/dragon-medallion.webp",
-      "size": "520px 520px",
-      "position": "right -40px bottom -8px",
       "repeat": "no-repeat",
-      "opacity": 0.2,
-      "parallax": 0.7,
+      "size": "700px 700px",
+      "position": "right -140px bottom -150px",
+      "opacity": 0.3,
+      "blend": "screen",
       "animate": "float",
-      "speed": 0.5
+      "speed": 0.5,
+      "parallax": 0.65
+    },
+    {
+      "id": "fg-cloud",
+      "plane": "foreground",
+      "asset": "assets/cloud-band.svg",
+      "repeat": "no-repeat",
+      "size": "1280px 480px",
+      "position": "left -200px bottom -10px",
+      "opacity": 0.24,
+      "blend": "screen",
+      "animate": "drift",
+      "speed": 0.4,
+      "parallax": 1
+    },
+    {
+      "id": "fg-lattice",
+      "plane": "foreground",
+      "asset": "assets/lattice.svg",
+      "repeat": "repeat",
+      "size": "40px 40px",
+      "opacity": 0.05,
+      "blend": "overlay"
+    },
+    {
+      "id": "fg-motes",
+      "plane": "foreground",
+      "asset": "assets/motes.svg",
+      "repeat": "repeat",
+      "size": "900px 900px",
+      "position": "center",
+      "opacity": 0.16,
+      "blend": "screen",
+      "animate": "drift",
+      "speed": 0.8,
+      "parallax": 0.5
+    },
+    {
+      "id": "fg-seal",
+      "plane": "foreground",
+      "asset": "assets/seal.svg",
+      "repeat": "no-repeat",
+      "size": "70px 70px",
+      "position": "right 306px bottom 116px",
+      "opacity": 0.26,
+      "parallax": 0.2
     }
   ],
   "variants": {
     "dark": {
       "colors": {
-        "chrome": "#120d06",
-        "sidebar": "#17100a",
-        "surface": "#1f170d",
-        "editor": "#130e07",
-        "accent": "#e0b34f"
+        "chrome": "#0c0803",
+        "sidebar": "#130d06",
+        "surface": "#1c140b",
+        "editor": "#0e0a04",
+        "accent": "#e6bd63"
       },
       "tint": [
         38,
-        0.22
+        0.26
       ],
-      "fx": "none"
+      "fx": "imperial"
     },
     "light": {
       "colors": {
-        "chrome": "#f4efe4",
-        "sidebar": "#efe8da",
-        "surface": "#fbf8f1",
-        "editor": "#f7f2e7",
-        "accent": "#9a6d1f"
+        "chrome": "#f2ebdc",
+        "sidebar": "#eee6d5",
+        "surface": "#fbf7ee",
+        "editor": "#f8f3e7",
+        "accent": "#8d6417"
       },
       "tint": [
         40,
-        0.18
+        0.16
       ],
-      "fx": "none",
+      "fx": "imperial",
+      "frameVeil": 0.84,
       "layers": [
         {
           "id": "wallpaper",
           "plane": "wallpaper",
-          "asset": "assets/wallpaper.jpg",
+          "asset": "assets/wallpaper-light.webp",
           "size": "cover",
           "position": "center",
           "repeat": "no-repeat",
-          "opacity": 0.22,
+          "opacity": 0.62,
           "animate": "drift",
-          "speed": 0.6,
-          "parallax": 0.2
+          "speed": 0.45,
+          "parallax": 0.16
         },
         {
-          "id": "sidebar-scales",
+          "id": "sidebar-lattice",
           "plane": "frame",
           "target": "sidebar",
-          "asset": "assets/scales.svg",
+          "asset": "assets/lattice-light.svg",
           "repeat": "repeat",
-          "size": "72px 72px",
-          "opacity": 0.07
+          "size": "40px 40px",
+          "opacity": 0.12,
+          "blend": "multiply"
         },
         {
-          "id": "sidebar-dragon",
-          "plane": "frame",
-          "target": "sidebar",
-          "asset": "assets/dragon-medallion.webp",
-          "repeat": "no-repeat",
-          "size": "330px 330px",
-          "position": "center 62%",
-          "opacity": 0.09
-        },
-        {
-          "id": "title-dragon",
+          "id": "title-fret",
           "plane": "frame",
           "target": "title-bar",
-          "asset": "assets/dragon-band.webp",
+          "asset": "assets/fret-band-light.svg",
           "repeat": "repeat-x",
-          "size": "300px 75px",
+          "size": "96px 28px",
           "position": "left center",
-          "opacity": 0.16
+          "opacity": 0.16,
+          "blend": "multiply"
         },
         {
-          "id": "status-dragon",
+          "id": "status-fret",
           "plane": "frame",
           "target": "status-bar",
-          "asset": "assets/dragon-band.webp",
+          "asset": "assets/fret-band-light.svg",
           "repeat": "repeat-x",
-          "size": "240px 60px",
+          "size": "96px 28px",
           "position": "left center",
-          "opacity": 0.14
+          "opacity": 0.14,
+          "blend": "multiply"
         },
         {
-          "id": "empty-scales",
-          "plane": "frame",
-          "target": "empty-state",
-          "asset": "assets/scales.svg",
-          "repeat": "repeat",
-          "size": "72px 72px",
-          "opacity": 0.07
-        },
-        {
-          "id": "corner-cloud",
-          "plane": "foreground",
-          "asset": "assets/cloud.svg",
-          "size": "420px 420px",
-          "position": "left bottom",
-          "repeat": "no-repeat",
-          "opacity": 0.28,
-          "parallax": 1,
-          "animate": "float",
-          "speed": 0.8
-        },
-        {
-          "id": "corner-dragon",
+          "id": "fg-dragon",
           "plane": "foreground",
           "asset": "assets/dragon-medallion.webp",
-          "size": "520px 520px",
-          "position": "right -40px bottom -8px",
           "repeat": "no-repeat",
-          "opacity": 0.15,
-          "parallax": 0.7,
+          "size": "680px 680px",
+          "position": "right -130px bottom -140px",
+          "opacity": 0.2,
+          "blend": "multiply",
           "animate": "float",
-          "speed": 0.5
+          "speed": 0.5,
+          "parallax": 0.65
+        },
+        {
+          "id": "fg-cloud",
+          "plane": "foreground",
+          "asset": "assets/cloud-band.svg",
+          "repeat": "no-repeat",
+          "size": "1240px 460px",
+          "position": "left -190px bottom -10px",
+          "opacity": 0.2,
+          "blend": "multiply",
+          "animate": "drift",
+          "speed": 0.4,
+          "parallax": 1
+        },
+        {
+          "id": "fg-lattice",
+          "plane": "foreground",
+          "asset": "assets/lattice.svg",
+          "repeat": "repeat",
+          "size": "40px 40px",
+          "opacity": 0.05,
+          "blend": "multiply"
+        },
+        {
+          "id": "fg-motes",
+          "plane": "foreground",
+          "asset": "assets/motes.svg",
+          "repeat": "repeat",
+          "size": "900px 900px",
+          "position": "center",
+          "opacity": 0.1,
+          "blend": "multiply",
+          "animate": "drift",
+          "speed": 0.8,
+          "parallax": 0.5
+        },
+        {
+          "id": "fg-seal",
+          "plane": "foreground",
+          "asset": "assets/seal.svg",
+          "repeat": "no-repeat",
+          "size": "66px 66px",
+          "position": "right 300px bottom 112px",
+          "opacity": 0.22,
+          "parallax": 0.2
         }
       ]
     }

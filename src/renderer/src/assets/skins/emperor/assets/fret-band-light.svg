@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="24" viewBox="0 0 48 24">
+  <!-- 回纹（云雷纹）饰带：方折回旋，横向无缝平铺 -->
+  <g fill="none" stroke="#e2c891" stroke-linecap="square" stroke-linejoin="miter">
+    <path d="M0 18H6V6H18V18H30V6H42V18H48" stroke-width="1.5" opacity="0.85" />
+    <path d="M3 12H6M9 9V6H15V12H9V18" stroke-width="0.9" opacity="0.4" />
+    <path d="M27 12H30M33 9V6H39V12H33V18" stroke-width="0.9" opacity="0.4" />
+    <path d="M0 22H48" stroke-width="0.8" opacity="0.45" />
+    <path d="M0 2H48" stroke-width="0.8" opacity="0.28" />
+  </g>
+</svg>

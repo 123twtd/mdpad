@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="900" viewBox="0 0 900 900">
+  <!-- 金晕：慢呼吸的大光斑，压在前景做「御案打光」的气口 -->
+  <defs>
+    <radialGradient id="core" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ffe6a6" stop-opacity="0.5" />
+      <stop offset="26%" stop-color="#f0c463" stop-opacity="0.3" />
+      <stop offset="56%" stop-color="#a8791f" stop-opacity="0.12" />
+      <stop offset="100%" stop-color="#6b4a10" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="rim" cx="50%" cy="50%" r="50%">
+      <stop offset="82%" stop-color="#ffe0a0" stop-opacity="0" />
+      <stop offset="94%" stop-color="#ffe0a0" stop-opacity="0.24" />
+      <stop offset="100%" stop-color="#ffe0a0" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+  <circle cx="450" cy="450" r="450" fill="url(#core)" />
+  <circle cx="450" cy="450" r="380" fill="url(#rim)" />
+  <g fill="none" stroke="#f4d489" stroke-width="0.8" opacity="0.18">
+    <circle cx="450" cy="450" r="300" />
+    <circle cx="450" cy="450" r="300" stroke-dasharray="2 10" opacity="0.7" />
+  </g>
+</svg>

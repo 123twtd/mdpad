@@ -520,6 +520,53 @@ html[data-skin-fx='paper'] .empty-state::before {
   animation: md-fx-tile-y 40s linear infinite;
 }
 
+/* ---------- 御锦（imperial）：织锦斜纹 + 金线压边 + 御案光晕 ----------
+   帝王金专用。斜纹周期 13px，位移关键帧走 26px（两个整周期），暂停时不会跳半格。 */
+html[data-skin-fx='imperial'] .title-bar::after {
+  background:
+    repeating-linear-gradient(45deg, rgb(var(--md-fx-accent) / calc(0.055 * var(--md-fx-tex))) 0 1px, transparent 1px 13px),
+    repeating-linear-gradient(-45deg, rgb(var(--md-fx-accent) / calc(0.035 * var(--md-fx-tex))) 0 1px, transparent 1px 13px),
+    radial-gradient(ellipse 60% 220% at 12% 30%, rgb(var(--md-fx-accent) / calc(0.07 * var(--md-fx-tex))), transparent 72%);
+  background-size: 26px 26px, 26px 26px, 100% 100%;
+  box-shadow:
+    inset 0 -4px 0 rgb(var(--md-fx-accent) / 0.26),
+    inset 0 -1px 0 rgb(var(--md-fx-accent) / 0.72);
+  animation: md-fx-tile-x 64s linear infinite;
+}
+
+html[data-skin-fx='imperial'] .sidebar::after {
+  background:
+    repeating-linear-gradient(45deg, rgb(var(--md-fx-accent) / calc(0.05 * var(--md-fx-tex))) 0 1px, transparent 1px 13px),
+    repeating-linear-gradient(-45deg, rgb(var(--md-fx-accent) / calc(0.032 * var(--md-fx-tex))) 0 1px, transparent 1px 13px),
+    linear-gradient(180deg, rgb(var(--md-fx-accent) / calc(0.06 * var(--md-fx-tex))), transparent 40%);
+  background-size: 26px 26px, 26px 26px, 100% 100%;
+  box-shadow: inset -1px 0 0 rgb(var(--md-fx-accent) / 0.22);
+  animation: md-fx-tile-y 72s linear infinite;
+}
+
+html[data-skin-fx='imperial'] .status-bar::after {
+  background:
+    repeating-linear-gradient(90deg, rgb(var(--md-fx-accent) / 0.22) 0 12px, transparent 12px 26px),
+    linear-gradient(90deg, rgb(var(--md-fx-accent) / calc(0.07 * var(--md-fx-tex))), transparent 46%);
+  background-size: 100% 1px, 100% 100%;
+  background-position: left top, 0 0;
+  background-repeat: no-repeat, no-repeat;
+  box-shadow:
+    inset 0 1px 0 rgb(var(--md-fx-accent) / 0.55),
+    inset 0 4px 0 rgb(var(--md-fx-accent) / 0.18);
+}
+
+html[data-skin-fx='imperial'] .empty-state::before {
+  background:
+    conic-gradient(from var(--md-fx-angle, 0deg), transparent 0 288deg, rgb(var(--md-fx-accent) / 0.32) 340deg, transparent 360deg),
+    radial-gradient(circle at 50% 50%, transparent 0 33%, rgb(var(--md-fx-accent) / calc(0.09 * var(--md-fx-tex))) 33% 34%, transparent 35%),
+    radial-gradient(circle at 50% 50%, transparent 0 46%, rgb(var(--md-fx-accent) / calc(0.06 * var(--md-fx-tex))) 46% 47%, transparent 48%),
+    radial-gradient(ellipse at 50% 46%, rgb(var(--md-fx-accent) / calc(0.12 * var(--md-fx-tex))), transparent 62%);
+  -webkit-mask-image: radial-gradient(circle at 50% 50%, transparent 0 31%, #000 32% 52%, transparent 53%);
+  mask-image: radial-gradient(circle at 50% 50%, transparent 0 31%, #000 32% 52%, transparent 53%);
+  animation: md-fx-orbit 160s linear infinite;
+}
+
 /* ---------- 动效策略：与图层共用同一套开关 ----------
    这里必须放在所有 fx 规则之后：fx 规则里的 animation 简写会把 play-state 重置成 running。 */
 

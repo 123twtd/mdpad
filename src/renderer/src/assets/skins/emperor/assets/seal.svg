@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="110" height="110" viewBox="0 0 110 110">
+  <!-- 朱文御印：压在正文右下角，给界面一点「落款」的重量 -->
+  <rect x="4" y="4" width="102" height="102" rx="10" fill="#9e2418" opacity="0.86" />
+  <rect x="9" y="9" width="92" height="92" rx="7" fill="none" stroke="#ffe9cf" stroke-width="2.4" opacity="0.85" />
+  <g fill="none" stroke="#ffe9cf" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round" opacity="0.92">
+    <!-- 上方：横折与短竖，取「御」上部意象 -->
+    <path d="M28 28H56M42 28V44M56 28V40" />
+    <path d="M62 24H76V44H62V24" />
+    <!-- 中部：承上启下的长横 -->
+    <path d="M24 52H86" />
+    <!-- 下方：回折与点，取「御」下部意象 -->
+    <path d="M32 62V86H60V62" />
+    <path d="M46 62V86" />
+    <path d="M70 62H82V74" />
+    <path d="M70 80H82" />
+    <circle cx="76" cy="25" r="2.6" fill="#ffe9cf" stroke="none" opacity="0.9" />
+  </g>
+</svg>
