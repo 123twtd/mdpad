@@ -149,6 +149,12 @@ function mount(options: SkinLayerOptions): void {
   }
 
   bindParallax(hasParallax(options) && options.motion !== 'off' && !reducedMotion())
+  bindRoar(
+    options.foreground &&
+      layers.some((layer) => layer.animate === 'swim') &&
+      options.motion !== 'off' &&
+      !reducedMotion()
+  )
 }
 
 /** 宿主（空状态等）会随界面状态出现或消失，用签名判断是否需要重建 */
@@ -196,6 +202,51 @@ export function stopSkinLayerWatcher(): void {
   observer?.disconnect()
   observer = null
   unbindParallax()
+  unbindRoar()
+}
+
+/* ---------- 惊起（点击窗口时主体向前一扑） ----------
+   只有带 swim 前景图层的皮肤才有这个反应；点按钮 / 输入框这类可交互元素不触发，
+   免得每次点操作都被特效打断。纯装饰，全部由 CSS 关键帧完成，不产生任何逻辑副作用。 */
+
+const ROAR_MS = 1250
+let roarBound = false
+let roarTimer = 0
+
+function onPointerDown(event: PointerEvent): void {
+  const target = event.target as HTMLElement | null
+  if (
+    target?.closest(
+      'button, a, input, textarea, select, summary, label, [contenteditable="true"], [role="button"], [role="menuitem"], [role="tab"]'
+    )
+  ) {
+    return
+  }
+  const html = document.documentElement
+  html.classList.add('md-skin-roar')
+  if (roarTimer) window.clearTimeout(roarTimer)
+  roarTimer = window.setTimeout(() => {
+    roarTimer = 0
+    html.classList.remove('md-skin-roar')
+  }, ROAR_MS)
+}
+
+function bindRoar(enabled: boolean): void {
+  if (enabled && !roarBound) {
+    window.addEventListener('pointerdown', onPointerDown, { passive: true })
+    roarBound = true
+  } else if (!enabled && roarBound) {
+    unbindRoar()
+  }
+}
+
+function unbindRoar(): void {
+  if (!roarBound) return
+  window.removeEventListener('pointerdown', onPointerDown)
+  roarBound = false
+  if (roarTimer) window.clearTimeout(roarTimer)
+  roarTimer = 0
+  document.documentElement.classList.remove('md-skin-roar')
 }
 
 /* ---------- 视差 ---------- */

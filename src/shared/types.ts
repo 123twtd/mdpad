@@ -131,7 +131,7 @@ export type DarkPalette = BuiltinSkinId | (string & {})
 export type SkinPlane = 'wallpaper' | 'frame' | 'reading' | 'foreground'
 /** 框架平面的落点 */
 export type SkinFrameTarget = 'all' | 'title-bar' | 'sidebar' | 'status-bar' | 'empty-state'
-export type SkinAnimation = 'none' | 'drift' | 'breathe' | 'float' | 'scan' | 'spin'
+export type SkinAnimation = 'none' | 'drift' | 'breathe' | 'float' | 'scan' | 'spin' | 'swim' | 'rise'
 /** 材质纹路：具体画法在 theme-atmosphere.css 里按 html[data-skin-fx] 决定 */
 export type SkinFx =
   | 'none'

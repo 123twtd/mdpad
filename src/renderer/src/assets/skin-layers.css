@@ -167,6 +167,63 @@ html.md-skin-wallpaper.md-skin-layers .status-bar {
   }
 }
 
+/* 游：给「整条龙 / 长条主体」用的对角位移加微转，比 float 多一层方向与倾角，
+   看上去是往一个方向游过去，而不是原地上下呼吸。 */
+@keyframes md-skin-swim {
+  0%,
+  100% {
+    transform: translate3d(-2.1%, 2.6%, 0) rotate(-1.7deg);
+  }
+  50% {
+    transform: translate3d(2.3%, -3%, 0) rotate(1.9deg);
+  }
+}
+
+/* 升：细碎粒子向上飘并明暗交替，做金尘 / 灰烬 / 星屑。 */
+@keyframes md-skin-rise {
+  0%,
+  100% {
+    transform: translate3d(0, 2.4%, 0);
+    opacity: 0.45;
+  }
+  50% {
+    transform: translate3d(0, -2.4%, 0);
+    opacity: 1;
+  }
+}
+
+/* 惊：点击窗口时主体向前一扑再收回。只在有 swim 图层的皮肤上触发。 */
+@keyframes md-skin-lunge {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  16% {
+    transform: translate3d(-1.6%, -2%, 0) scale(1.045);
+  }
+  46% {
+    transform: translate3d(0.7%, 0.5%, 0) scale(1.012);
+  }
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+/* 惊：伴随的光晕鼓一下 */
+@keyframes md-skin-flare {
+  0% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  26% {
+    opacity: 0.4;
+    transform: scale(1.16);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
 .md-skin-layer-art[data-animate='drift'] {
   animation: md-skin-drift calc(36s / var(--md-layer-speed, 1)) ease-in-out infinite;
 }
@@ -181,6 +238,20 @@ html.md-skin-wallpaper.md-skin-layers .status-bar {
 }
 .md-skin-layer-art[data-animate='spin'] {
   animation: md-skin-spin calc(120s / var(--md-layer-speed, 1)) linear infinite;
+}
+.md-skin-layer-art[data-animate='swim'] {
+  animation: md-skin-swim calc(26s / var(--md-layer-speed, 1)) ease-in-out infinite;
+}
+.md-skin-layer-art[data-animate='rise'] {
+  animation: md-skin-rise calc(14s / var(--md-layer-speed, 1)) ease-in-out infinite;
+}
+
+/* 点击惊起：有 body 长度主体的皮肤才播（JS 里已经判过存在 swim 图层才加类） */
+html.md-skin-roar .md-skin-layer-art[data-animate='swim'] {
+  animation: md-skin-lunge 1.25s cubic-bezier(0.22, 0.68, 0.24, 1) 1;
+}
+html.md-skin-roar .md-skin-layer-art[data-animate='breathe'] {
+  animation: md-skin-flare 1.25s ease-out 1;
 }
 
 /* 动效策略：off 全停；idle 只在闲置与 AI 生成时跑；always 常开 */
@@ -200,4 +271,21 @@ html.md-skin-motion-idle.md-fx-busy .md-skin-layer-art {
   .md-skin-layer {
     transform: none !important;
   }
+}
+
+/* 写实画风素材（金漆照片类）在 screen 混合下会发灰，得像调色一样补对比：
+   压掉中间的雾、把高光顶起来，才接近缩略图里那种“碎金”质感。 */
+html.dark[data-skin-id='emperor'] [data-layer-id='fg-dragon'] .md-skin-layer-art {
+  filter: contrast(1.2) saturate(1.1) brightness(1.1)
+    drop-shadow(0 0 26px rgba(232, 172, 66, 0.32));
+}
+
+/* 浅色是白描淡墨，本身对比很弱，不压一下几乎看不见 */
+html:not(.dark)[data-skin-id='emperor'] [data-layer-id='fg-dragon'] .md-skin-layer-art {
+  filter: contrast(1.9) brightness(0.62) saturate(1.2);
+}
+
+/* 金尘要比主体更跳，才看得出在飘 */
+html[data-skin-id='emperor'] [data-layer-id='fg-motes'] .md-skin-layer-art {
+  filter: brightness(1.35) saturate(1.1);
 }

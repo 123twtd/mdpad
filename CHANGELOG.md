@@ -1,3 +1,14 @@
+## 1.8.0-alpha.20 — 帝王金：团龙换成侧身腾龙，加「游 / 升 / 惊起」三档动效（2026-12-11）
+
+- **「跟个宠物一样」的根因**：上一版前景是**圆形正面团龙**（`dragon-medallion.webp`，外圈满铺祥云），是「印章 / 徽章」构图，天生对称、无动势，所以看着像贴纸。龙的威压在侧身 S 形腾跃、昂首张口、前爪探出。
+- **素材换掉**：AI 重出侧身腾龙（透明底），再用 `tests/.artifacts/convert-dragon.mjs` 旋转 42° 让龙首昂起来（原图龙首朝左下，平放看着像趴着），按 alpha 裁掉透明边后转 webp——`dragon-ascent.webp`（1700×1403，透明 61.9%）、`dragon-ascent-light.webp`（1650×1028，透明 75.2%）。`dragon-medallion.webp` 删除。
+- **构图改成「龙自右下腾起」**：深色 `820px / right -160px bottom -50px / 0.35`，浅色 `720px / -140px / -30px / 0.35`；龙首落在正文右侧中段、昂头朝左，龙身盘绕出画。云带挪到龙身下方做「云从龙」，金尘缩小到 480px 让碎金变密。
+- **新增两个动画（引擎级）**：`ANIMATIONS` 从 6 项扩到 8 项——`swim`（对角位移 ±2.1/2.6% + 反向微转，看着像往一个方向游过去）与 `rise`（向上飘 + 明暗 0.45↔1，做金尘）。`SkinAnimation` 类型同步。
+- **可玩性：点击惊起**：`skinLayers.ts` 新增 `onPointerDown`，在按钮 / 输入框 / 可编辑区之外点击时给 `html` 加 1.25s 的 `md-skin-roar`——主体播 `md-skin-lunge`（前扑 1.045 再收回），光晕播 `md-skin-flare`（鼓一下）。只在「有前景层 + 存在 swim 图层 + 动效非 off + 未开减弱动效」时绑定。
+- **写实素材要单独调色**：screen 混合会把照片感金龙压成灰金，`skin-layers.css` 给 `fg-dragon` 补 `contrast(1.2) saturate(1.1) brightness(1.1) + 26px 暖金 drop-shadow`（深色）与 `contrast(1.9) brightness(0.62)`（浅色白描，否则几乎看不见）；金尘再提亮 1.35。这些都是按 `html[data-skin-id='emperor']` 精准命中的，不影响其他皮肤。
+- **氛围收口**：深色 `frameVeil` 0.76→0.72、`editor` 提暖到 `#12100a`、`tint` 到 `[38, 0.3]`，侧栏织锦与回纹浓度回升；新增 `fg-motes-far` 远层金尘（980px / 0.14 / drift），深色到 12 层上限。浅色壁纸 0.62→0.78、龙 0.35、`frameVeil` 0.8。
+- **回归**：`npm run typecheck` 通过；`npm test` **85/85**；`npm run build` 通过；实机探针确认深浅两套主窗口、设置页不透明。
+
 ## 1.8.0-alpha.19 — 帝王金推到极限：墨漆金龙 · 织锦回纹 · 御笔朱印（2026-12-11）
 
 - **整窗插画壁纸**：AI 重画深浅两张 2048×1152 壁纸（`wallpaper.webp` 墨漆底金龙盘成 C 形、龙头压右下、中央留黑；`wallpaper-light.webp` 米白绢本 + 淡墨暗金白描龙），替换原来那张双龙贴边、实际只剩鱼鳞纹的旧图。

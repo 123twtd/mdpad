@@ -5,7 +5,7 @@
   "version": "1.3.0",
   "author": "MdPad",
   "description": "墨漆金龙 · 织锦回纹 · 御笔朱印",
-  "frameVeil": 0.76,
+  "frameVeil": 0.72,
   "layers": [
     {
       "id": "wallpaper",
@@ -53,9 +53,9 @@
       "plane": "foreground",
       "asset": "assets/glow.svg",
       "repeat": "no-repeat",
-      "size": "1240px 1240px",
-      "position": "right -300px bottom -340px",
-      "opacity": 0.3,
+      "size": "1200px 1200px",
+      "position": "right -280px bottom -300px",
+      "opacity": 0.2,
       "blend": "screen",
       "animate": "breathe",
       "speed": 0.6,
@@ -75,29 +75,42 @@
       "parallax": 0.5
     },
     {
+      "id": "fg-motes-far",
+      "plane": "foreground",
+      "asset": "assets/motes.svg",
+      "repeat": "repeat",
+      "size": "980px 980px",
+      "position": "center",
+      "opacity": 0.14,
+      "blend": "screen",
+      "animate": "drift",
+      "speed": 0.35,
+      "parallax": 0.35
+    },
+    {
       "id": "fg-dragon",
       "plane": "foreground",
-      "asset": "assets/dragon-medallion.webp",
+      "asset": "assets/dragon-ascent.webp",
       "repeat": "no-repeat",
-      "size": "700px 700px",
-      "position": "right -140px bottom -150px",
-      "opacity": 0.3,
+      "size": "820px auto",
+      "position": "right -160px bottom -50px",
+      "opacity": 0.35,
       "blend": "screen",
-      "animate": "float",
-      "speed": 0.5,
-      "parallax": 0.65
+      "animate": "swim",
+      "speed": 0.55,
+      "parallax": 0.9
     },
     {
       "id": "fg-cloud",
       "plane": "foreground",
       "asset": "assets/cloud-band.svg",
       "repeat": "no-repeat",
-      "size": "1280px 480px",
-      "position": "left -200px bottom -10px",
-      "opacity": 0.24,
+      "size": "1120px 420px",
+      "position": "left -180px bottom 40px",
+      "opacity": 0.2,
       "blend": "screen",
       "animate": "drift",
-      "speed": 0.4,
+      "speed": 0.85,
       "parallax": 1
     },
     {
@@ -114,12 +127,12 @@
       "plane": "foreground",
       "asset": "assets/motes.svg",
       "repeat": "repeat",
-      "size": "900px 900px",
+      "size": "480px 480px",
       "position": "center",
-      "opacity": 0.16,
+      "opacity": 0.3,
       "blend": "screen",
-      "animate": "drift",
-      "speed": 0.8,
+      "animate": "rise",
+      "speed": 1.2,
       "parallax": 0.5
     },
     {
@@ -139,12 +152,12 @@
         "chrome": "#0c0803",
         "sidebar": "#130d06",
         "surface": "#1c140b",
-        "editor": "#0e0a04",
+        "editor": "#12100a",
         "accent": "#e6bd63"
       },
       "tint": [
         38,
-        0.26
+        0.3
       ],
       "fx": "imperial"
     },
@@ -161,7 +174,7 @@
         0.16
       ],
       "fx": "imperial",
-      "frameVeil": 0.84,
+      "frameVeil": 0.8,
       "layers": [
         {
           "id": "wallpaper",
@@ -170,7 +183,7 @@
           "size": "cover",
           "position": "center",
           "repeat": "no-repeat",
-          "opacity": 0.62,
+          "opacity": 0.78,
           "animate": "drift",
           "speed": 0.45,
           "parallax": 0.16
@@ -210,24 +223,24 @@
         {
           "id": "fg-dragon",
           "plane": "foreground",
-          "asset": "assets/dragon-medallion.webp",
+          "asset": "assets/dragon-ascent-light.webp",
           "repeat": "no-repeat",
-          "size": "680px 680px",
-          "position": "right -130px bottom -140px",
-          "opacity": 0.2,
+          "size": "720px auto",
+          "position": "right -140px bottom -30px",
+          "opacity": 0.35,
           "blend": "multiply",
-          "animate": "float",
-          "speed": 0.5,
-          "parallax": 0.65
+          "animate": "swim",
+          "speed": 0.55,
+          "parallax": 0.9
         },
         {
           "id": "fg-cloud",
           "plane": "foreground",
           "asset": "assets/cloud-band.svg",
           "repeat": "no-repeat",
-          "size": "1240px 460px",
-          "position": "left -190px bottom -10px",
-          "opacity": 0.2,
+          "size": "1000px 380px",
+          "position": "left -160px bottom 50px",
+          "opacity": 0.14,
           "blend": "multiply",
           "animate": "drift",
           "speed": 0.4,
@@ -247,12 +260,12 @@
           "plane": "foreground",
           "asset": "assets/motes.svg",
           "repeat": "repeat",
-          "size": "900px 900px",
+          "size": "560px 560px",
           "position": "center",
-          "opacity": 0.1,
+          "opacity": 0.2,
           "blend": "multiply",
-          "animate": "drift",
-          "speed": 0.8,
+          "animate": "rise",
+          "speed": 1.2,
           "parallax": 0.5
         },
         {

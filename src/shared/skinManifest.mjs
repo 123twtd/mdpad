@@ -60,7 +60,7 @@ export const FRAME_SAMPLE_PERCENTILE = 0.85
 /** 图层所在平面：壁纸（最底）/ 框架（标题栏、侧栏、状态栏、空状态）/ 阅读区 / 前景（压在文字之上） */
 export const PLANES = ['wallpaper', 'frame', 'reading', 'foreground']
 export const FRAME_TARGETS = ['all', 'title-bar', 'sidebar', 'status-bar', 'empty-state']
-export const ANIMATIONS = ['none', 'drift', 'breathe', 'float', 'scan', 'spin']
+export const ANIMATIONS = ['none', 'drift', 'breathe', 'float', 'scan', 'spin', 'swim', 'rise']
 export const REPEATS = ['no-repeat', 'repeat', 'repeat-x', 'repeat-y']
 export const BLENDS = ['normal', 'multiply', 'screen', 'overlay', 'soft-light', 'luminosity']
 export const ASSET_EXTENSIONS = ['png', 'jpg', 'jpeg', 'webp', 'svg']
