@@ -4,7 +4,7 @@ import type { InstalledSkin, SkinImportResult, SkinVariant } from '../../../shar
 import { bundledSkins } from './bundledSkins'
 
 /**
- * 皮肤注册表：随包 17 套（15 套纯色 + 2 套图案）+ 用户导入的皮肤包，全部走同一份清单格式。
+ * 皮肤注册表：随包 7 套（极简 + 6 套图案）+ 用户导入的皮肤包，全部走同一份清单格式。
  *
  * 明暗模式不再决定「有哪些皮肤」，只决定「当前皮肤用哪套配色」：
  *  - 随包皮肤带 light / dark 两个变体，模式分段器在两套之间切换；

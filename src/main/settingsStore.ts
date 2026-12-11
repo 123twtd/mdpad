@@ -16,7 +16,7 @@ import { BUNDLED_SKIN_IDS, MAX_READING_TRANSLUCENCY } from '../shared/skinManife
 
 const APP_ICON_VARIANTS: AppIconVariant[] = ['a', 'b', 'c', 'd', 'e', 'f']
 
-/** 随包 17 套 + 已安装的自定义皮肤都算合法 id */
+/** 随包 7 套 + 已安装的自定义皮肤都算合法 id */
 function isKnownPalette(value: unknown): boolean {
   if (typeof value !== 'string' || !value) return false
   return BUNDLED_SKIN_IDS.includes(value) || installedSkinIds().includes(value)

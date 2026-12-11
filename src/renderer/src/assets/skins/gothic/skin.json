@@ -2,9 +2,9 @@
   "format": "mdpad-skin/1",
   "id": "gothic",
   "name": "哥特黑金",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "author": "MdPad",
-  "description": "墨黑 · 双金线",
+  "description": "墨黑 · 玫瑰窗 · 尖拱饰带",
   "frameVeil": 0.7,
   "layers": [
     {
@@ -15,6 +15,46 @@
       "position": "center",
       "repeat": "no-repeat",
       "opacity": 0.9
+    },
+    {
+      "id": "title-tracery",
+      "plane": "foreground",
+      "asset": "assets/tracery.svg",
+      "repeat": "repeat-x",
+      "size": "180px 52px",
+      "position": "left top",
+      "opacity": 0.1
+    },
+    {
+      "id": "rose",
+      "plane": "foreground",
+      "asset": "assets/rose-window.webp",
+      "size": "480px 480px",
+      "position": "right -70px bottom -90px",
+      "repeat": "no-repeat",
+      "opacity": 0.3,
+      "parallax": 1,
+      "animate": "breathe",
+      "speed": 0.5
+    },
+    {
+      "id": "status-tracery",
+      "plane": "foreground",
+      "asset": "assets/tracery.svg",
+      "repeat": "repeat-x",
+      "size": "180px 52px",
+      "position": "left bottom",
+      "opacity": 0.09
+    },
+    {
+      "id": "empty-rose",
+      "plane": "frame",
+      "target": "empty-state",
+      "asset": "assets/rose-window.webp",
+      "repeat": "no-repeat",
+      "size": "320px 320px",
+      "position": "center",
+      "opacity": 0.1
     }
   ],
   "variants": {
@@ -53,7 +93,49 @@
           "size": "cover",
           "position": "center",
           "repeat": "no-repeat",
-          "opacity": 0.18
+          "opacity": 0.14
+        },
+        {
+          "id": "title-tracery",
+          "plane": "foreground",
+          "asset": "assets/tracery.svg",
+          "repeat": "repeat-x",
+          "size": "180px 52px",
+          "position": "left top",
+          "opacity": 0.1
+        },
+        {
+          "id": "rose",
+          "plane": "foreground",
+          "asset": "assets/rose-window.webp",
+          "size": "480px 480px",
+          "position": "right -70px bottom -90px",
+          "repeat": "no-repeat",
+          "opacity": 0.16,
+          "blend": "multiply",
+          "parallax": 1,
+          "animate": "breathe",
+          "speed": 0.5
+        },
+        {
+          "id": "status-tracery",
+          "plane": "foreground",
+          "asset": "assets/tracery.svg",
+          "repeat": "repeat-x",
+          "size": "180px 52px",
+          "position": "left bottom",
+          "opacity": 0.09
+        },
+        {
+          "id": "empty-rose",
+          "plane": "frame",
+          "target": "empty-state",
+          "asset": "assets/rose-window.webp",
+          "repeat": "no-repeat",
+          "size": "320px 320px",
+          "position": "center",
+          "opacity": 0.08,
+          "blend": "multiply"
         }
       ]
     }

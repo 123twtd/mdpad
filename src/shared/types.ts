@@ -116,21 +116,11 @@ export interface FloatingPanelState {
 
 /** 内置皮肤 id；自定义皮肤包可以带自己的 id，因此类型上允许任意字符串 */
 export type BuiltinSkinId =
-  | 'mist'
-  | 'graphite'
-  | 'midnight'
-  | 'warm'
+  | 'minimal-void'
+  | 'ink-wash'
   | 'starship'
   | 'gothic'
-  | 'synth'
-  | 'cyber'
-  | 'terminal'
-  | 'minimal-void'
-  | 'cream-soft'
-  | 'editorial'
   | 'newsprint'
-  | 'blueprint'
-  | 'ink-wash'
   | 'emperor'
   | 'jiangnan'
 

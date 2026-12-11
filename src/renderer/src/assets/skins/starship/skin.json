@@ -2,9 +2,9 @@
   "format": "mdpad-skin/1",
   "id": "starship",
   "name": "星舰指挥舱",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "author": "MdPad",
-  "description": "深蓝 · HUD 扫描线",
+  "description": "深空蓝 · 舰体线稿 · HUD 刻度带",
   "frameVeil": 0.7,
   "layers": [
     {
@@ -15,6 +15,46 @@
       "position": "center",
       "repeat": "no-repeat",
       "opacity": 0.9
+    },
+    {
+      "id": "title-hud",
+      "plane": "foreground",
+      "asset": "assets/hud-band.svg",
+      "repeat": "repeat-x",
+      "size": "200px 20px",
+      "position": "left top",
+      "opacity": 0.1
+    },
+    {
+      "id": "cruiser",
+      "plane": "foreground",
+      "asset": "assets/cruiser.webp",
+      "size": "620px 620px",
+      "position": "right -110px bottom -70px",
+      "repeat": "no-repeat",
+      "opacity": 0.22,
+      "parallax": 1,
+      "animate": "float",
+      "speed": 0.35
+    },
+    {
+      "id": "status-hud",
+      "plane": "foreground",
+      "asset": "assets/hud-band.svg",
+      "repeat": "repeat-x",
+      "size": "200px 20px",
+      "position": "left bottom",
+      "opacity": 0.09
+    },
+    {
+      "id": "empty-cruiser",
+      "plane": "frame",
+      "target": "empty-state",
+      "asset": "assets/cruiser.webp",
+      "repeat": "no-repeat",
+      "size": "420px 420px",
+      "position": "center",
+      "opacity": 0.09
     }
   ],
   "variants": {
@@ -53,7 +93,49 @@
           "size": "cover",
           "position": "center",
           "repeat": "no-repeat",
-          "opacity": 0.18
+          "opacity": 0.16
+        },
+        {
+          "id": "title-hud",
+          "plane": "foreground",
+          "asset": "assets/hud-band.svg",
+          "repeat": "repeat-x",
+          "size": "200px 20px",
+          "position": "left top",
+          "opacity": 0.1
+        },
+        {
+          "id": "cruiser",
+          "plane": "foreground",
+          "asset": "assets/cruiser.webp",
+          "size": "620px 620px",
+          "position": "right -110px bottom -70px",
+          "repeat": "no-repeat",
+          "opacity": 0.14,
+          "blend": "multiply",
+          "parallax": 1,
+          "animate": "float",
+          "speed": 0.35
+        },
+        {
+          "id": "status-hud",
+          "plane": "foreground",
+          "asset": "assets/hud-band.svg",
+          "repeat": "repeat-x",
+          "size": "200px 20px",
+          "position": "left bottom",
+          "opacity": 0.09
+        },
+        {
+          "id": "empty-cruiser",
+          "plane": "frame",
+          "target": "empty-state",
+          "asset": "assets/cruiser.webp",
+          "repeat": "no-repeat",
+          "size": "420px 420px",
+          "position": "center",
+          "opacity": 0.07,
+          "blend": "multiply"
         }
       ]
     }

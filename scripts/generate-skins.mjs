@@ -34,62 +34,6 @@ const SKINS = [
     colors: { chrome: '#ffffff', sidebar: '#ffffff', surface: '#ffffff', editor: '#ffffff', accent: '#1a1a1a' },
     counterpart: { chrome: '#000000', sidebar: '#080808', surface: '#101010', editor: '#000000', accent: '#ffffff' }
   },
-  {
-    id: 'cream-soft', name: '奶油柔光', note: '暖纸 · 两侧柔光晕', mode: 'light', fx: 'soft', tint: [28, 0.16],
-    colors: { chrome: '#f3eee6', sidebar: '#efe9df', surface: '#fbf8f2', editor: '#fbf8f2', accent: '#b4553f' }
-  },
-  {
-    id: 'editorial', name: '编辑排版', note: '暖白 · 朱红规则线', mode: 'light', fx: 'rule', tint: [20, 0.08],
-    colors: { chrome: '#f6f4ef', sidebar: '#f1eee7', surface: '#fffdf9', editor: '#fffdf9', accent: '#c0241c' }
-  },
-  {
-    id: 'newsprint', name: '报纸印刷', note: '报刊米黄 · 细横纹', mode: 'light', fx: 'news', tint: [38, 0.14],
-    colors: { chrome: '#ece7d9', sidebar: '#e6e0cf', surface: '#f7f3e8', editor: '#f7f3e8', accent: '#8f2d22' }
-  },
-  {
-    id: 'blueprint', name: '工程蓝图', note: '冷白 · 工程网格', mode: 'light', fx: 'grid', tint: [210, 0.18],
-    colors: { chrome: '#e8eff6', sidebar: '#e2ebf4', surface: '#f8fbfe', editor: '#f8fbfe', accent: '#1b5fa8' }
-  },
-  {
-    id: 'ink-wash', name: '水墨纸本', note: '宣纸 · 祥云缭绕', mode: 'light', fx: 'clouds', tint: [34, 0.18],
-    colors: { chrome: '#f1ebdd', sidebar: '#ebe4d4', surface: '#fcfaf4', editor: '#fcfaf4', accent: '#a8321f' }
-  },
-  {
-    id: 'starship', name: '星舰指挥舱', note: '深蓝 · HUD 扫描线', mode: 'dark', fx: 'hud', tint: [212, 0.28],
-    colors: { chrome: '#050b18', sidebar: '#091326', surface: '#0e1a30', editor: '#060d1c', accent: '#6fc3ff' }
-  },
-  {
-    id: 'gothic', name: '哥特黑金', note: '墨黑 · 双金线', mode: 'dark', fx: 'book', tint: [36, 0.22],
-    colors: { chrome: '#0b0907', sidebar: '#120f0b', surface: '#19150f', editor: '#0c0a08', accent: '#cfa861' }
-  },
-  {
-    id: 'synth', name: '霓虹午夜', note: '紫夜 · 霓虹光晕', mode: 'dark', fx: 'glow', tint: [268, 0.26],
-    colors: { chrome: '#0b0816', sidebar: '#120d21', surface: '#1a122e', editor: '#0d0918', accent: '#c58bff' }
-  },
-  {
-    id: 'cyber', name: '赛博冲刺', note: '墨绿 · 硬边折线', mode: 'dark', fx: 'cut', tint: [166, 0.3],
-    colors: { chrome: '#03100d', sidebar: '#061a16', surface: '#0a251f', editor: '#04120f', accent: '#2ae8c4' }
-  },
-  {
-    id: 'terminal', name: '复古终端', note: '墨绿 · 扫描线', mode: 'dark', fx: 'scan', tint: [120, 0.26],
-    colors: { chrome: '#040c04', sidebar: '#071507', surface: '#0b1e0b', editor: '#050d05', accent: '#58d65e' }
-  },
-  {
-    id: 'mist', name: '雾青玻璃', note: '雾青 · 柔光晕', mode: 'dark', fx: 'soft', tint: [178, 0.14],
-    colors: { chrome: '#0e1517', sidebar: '#131b1e', surface: '#192326', editor: '#10181a', accent: '#52b8aa' }
-  },
-  {
-    id: 'graphite', name: '石墨制图', note: '石墨 · 工程网格', mode: 'dark', fx: 'grid', tint: [220, 0.1],
-    colors: { chrome: '#101012', sidebar: '#161618', surface: '#1d1d20', editor: '#111113', accent: '#82a9d2' }
-  },
-  {
-    id: 'midnight', name: '午夜航图', note: '午夜蓝 · 星环', mode: 'dark', fx: 'orbit', tint: [222, 0.24],
-    colors: { chrome: '#0a1124', sidebar: '#0f1930', surface: '#15213b', editor: '#0b1326', accent: '#7099f8' }
-  },
-  {
-    id: 'warm', name: '暖砂手账', note: '暖砂 · 纸纹', mode: 'dark', fx: 'paper', tint: [28, 0.2],
-    colors: { chrome: '#15110e', sidebar: '#1c1712', surface: '#241d17', editor: '#171310', accent: '#d2946a' }
-  }
 ]
 
 const hsl = (h, s, l) => rgbToHex(hslToRgb([h, s, l]))
@@ -101,22 +45,8 @@ const hsl = (h, s, l) => rgbToHex(hslToRgb([h, s, l]))
  * animate 只给「氛围型」构图，技术图纸保持静止。
  */
 const WALLPAPER = {
-  // 深色变体沿用同一张近白底图，但只留极淡的一层：叠在纯黑上必须仍然读作纯黑
-  'minimal-void': { opacity: 0.9, veil: 0.7, mirror: 0.06, mirrorVeil: 0.86 },
-  'cream-soft': { opacity: 0.9, veil: 0.7, mirror: 0.18, mirrorVeil: 0.84, animate: 'drift', speed: 0.5, parallax: 0.2 },
-  editorial: { opacity: 0.9, veil: 0.7, mirror: 0.18, mirrorVeil: 0.8 },
-  newsprint: { opacity: 0.9, veil: 0.7, mirror: 0.18, mirrorVeil: 0.78 },
-  blueprint: { opacity: 0.9, veil: 0.7, mirror: 0.18 },
-  'ink-wash': { opacity: 0.9, veil: 0.7, mirror: 0.18, mirrorVeil: 0.84, animate: 'drift', speed: 0.45, parallax: 0.2 },
-  starship: { opacity: 0.9, veil: 0.7, mirror: 0.18 },
-  gothic: { opacity: 0.9, veil: 0.7, mirror: 0.18 },
-  synth: { opacity: 0.9, veil: 0.7, mirror: 0.18, animate: 'drift', speed: 0.5, parallax: 0.2 },
-  cyber: { opacity: 0.9, veil: 0.7, mirror: 0.18 },
-  terminal: { opacity: 0.9, veil: 0.7, mirror: 0.18 },
-  mist: { opacity: 0.9, veil: 0.7, mirror: 0.18, animate: 'drift', speed: 0.5, parallax: 0.2 },
-  graphite: { opacity: 0.85, veil: 0.7, mirror: 0.18 },
-  midnight: { opacity: 0.9, veil: 0.7, mirror: 0.18, animate: 'drift', speed: 0.4, parallax: 0.2 },
-  warm: { opacity: 0.9, veil: 0.7, mirror: 0.18 }
+  // 极简：浅色近白、深色只留极淡一层，叠在纯黑上必须仍然读作纯黑
+  'minimal-void': { opacity: 0.9, veil: 0.7, mirror: 0.06, mirrorVeil: 0.86 }
 }
 
 const wallpaperLayer = (art, opacity) => ({

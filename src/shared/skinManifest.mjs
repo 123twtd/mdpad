@@ -21,14 +21,14 @@ export const SKIN_FORMAT = 'mdpad-skin/1'
 
 /** 内置皮肤 id（自定义皮肤不得占用）
  *  「极简留白」与「极简黑白」已合并成一套「极简」（浅色纯白 / 深色纯黑），旧的 void id 不再随包：
- *  存了 void 的旧设置在 normalizeSettings 里会被判为未知皮肤，自动回落到默认的 minimal-void。 */
-export const BUILTIN_SKIN_IDS = [
-  'minimal-void', 'cream-soft', 'editorial', 'newsprint', 'blueprint', 'ink-wash',
-  'starship', 'gothic', 'synth', 'cyber', 'terminal', 'mist', 'graphite', 'midnight', 'warm'
-]
+ *  存了 void 的旧设置在 normalizeSettings 里会被判为未知皮肤，自动回落到默认的 minimal-void。
+ *  1.8.0-alpha.18 起随包只留 7 套：极简 + 6 套图案皮肤，其余纯色皮肤（奶油柔光、编辑排版、
+ *  工程蓝图、霓虹午夜、赛博冲刺、复古终端、雾青玻璃、石墨制图、午夜航图、暖砂手账）已下线，
+ *  旧设置里的这些 id 同 void 一样按未知皮肤回落到默认。 */
+export const BUILTIN_SKIN_IDS = ['minimal-void']
 
 /** 随包分发的图案皮肤 id：与内置纯色皮肤一样，不允许被自定义皮肤包占用 */
-export const BUNDLED_PATTERN_SKIN_IDS = ['emperor', 'jiangnan']
+export const BUNDLED_PATTERN_SKIN_IDS = ['ink-wash', 'starship', 'gothic', 'newsprint', 'emperor', 'jiangnan']
 
 /** 全部随包皮肤 id（画廊里的「随包」一档） */
 export const BUNDLED_SKIN_IDS = [...BUILTIN_SKIN_IDS, ...BUNDLED_PATTERN_SKIN_IDS]

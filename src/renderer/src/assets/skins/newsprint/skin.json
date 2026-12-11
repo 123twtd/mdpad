@@ -2,9 +2,9 @@
   "format": "mdpad-skin/1",
   "id": "newsprint",
   "name": "报纸印刷",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "author": "MdPad",
-  "description": "报刊米黄 · 细横纹",
+  "description": "报刊米黄 · 铜版花饰 · 双细线栏",
   "frameVeil": 0.7,
   "layers": [
     {
@@ -15,6 +15,46 @@
       "position": "center",
       "repeat": "no-repeat",
       "opacity": 0.9
+    },
+    {
+      "id": "title-rule",
+      "plane": "foreground",
+      "asset": "assets/rule-band.svg",
+      "repeat": "repeat-x",
+      "size": "180px 28px",
+      "position": "left top",
+      "opacity": 0.12
+    },
+    {
+      "id": "flourish",
+      "plane": "foreground",
+      "asset": "assets/flourish.webp",
+      "size": "460px 460px",
+      "position": "right -80px bottom -90px",
+      "repeat": "no-repeat",
+      "opacity": 0.26,
+      "parallax": 1,
+      "animate": "breathe",
+      "speed": 0.45
+    },
+    {
+      "id": "status-rule",
+      "plane": "foreground",
+      "asset": "assets/rule-band.svg",
+      "repeat": "repeat-x",
+      "size": "180px 28px",
+      "position": "left bottom",
+      "opacity": 0.09
+    },
+    {
+      "id": "empty-flourish",
+      "plane": "frame",
+      "target": "empty-state",
+      "asset": "assets/flourish.webp",
+      "repeat": "no-repeat",
+      "size": "460px 460px",
+      "position": "center",
+      "opacity": 0.1
     }
   ],
   "variants": {
@@ -54,7 +94,47 @@
           "size": "cover",
           "position": "center",
           "repeat": "no-repeat",
-          "opacity": 0.18
+          "opacity": 0.22
+        },
+        {
+          "id": "title-rule",
+          "plane": "foreground",
+          "asset": "assets/rule-band.svg",
+          "repeat": "repeat-x",
+          "size": "180px 28px",
+          "position": "left top",
+          "opacity": 0.12
+        },
+        {
+          "id": "flourish",
+          "plane": "foreground",
+          "asset": "assets/flourish-pale.webp",
+          "size": "460px 460px",
+          "position": "right -80px bottom -90px",
+          "repeat": "no-repeat",
+          "opacity": 0.18,
+          "parallax": 1,
+          "animate": "breathe",
+          "speed": 0.45
+        },
+        {
+          "id": "status-rule",
+          "plane": "foreground",
+          "asset": "assets/rule-band.svg",
+          "repeat": "repeat-x",
+          "size": "180px 28px",
+          "position": "left bottom",
+          "opacity": 0.09
+        },
+        {
+          "id": "empty-flourish",
+          "plane": "frame",
+          "target": "empty-state",
+          "asset": "assets/flourish-pale.webp",
+          "repeat": "no-repeat",
+          "size": "460px 460px",
+          "position": "center",
+          "opacity": 0.08
         }
       ]
     }

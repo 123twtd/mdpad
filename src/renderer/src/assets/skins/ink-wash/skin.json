@@ -2,9 +2,9 @@
   "format": "mdpad-skin/1",
   "id": "ink-wash",
   "name": "水墨纸本",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "author": "MdPad",
-  "description": "宣纸 · 祥云缭绕",
+  "description": "宣纸底 · 墨竹斜出 · 水纹横带",
   "frameVeil": 0.7,
   "layers": [
     {
@@ -18,6 +18,45 @@
       "animate": "drift",
       "speed": 0.45,
       "parallax": 0.2
+    },
+    {
+      "id": "title-wave",
+      "plane": "foreground",
+      "asset": "assets/wave-band.svg",
+      "repeat": "repeat-x",
+      "size": "160px 64px",
+      "position": "left top",
+      "opacity": 0.1
+    },
+    {
+      "id": "bamboo",
+      "plane": "foreground",
+      "asset": "assets/bamboo.webp",
+      "size": "560px 560px",
+      "position": "right -70px bottom -110px",
+      "repeat": "no-repeat",
+      "opacity": 0.15,
+      "parallax": 1,
+      "animate": "float",
+      "speed": 0.6
+    },
+    {
+      "id": "status-wave",
+      "plane": "foreground",
+      "asset": "assets/wave-band.svg",
+      "repeat": "repeat-x",
+      "size": "160px 64px",
+      "position": "left bottom",
+      "opacity": 0.09
+    },
+    {
+      "id": "empty-wave",
+      "plane": "frame",
+      "target": "empty-state",
+      "asset": "assets/wave-band.svg",
+      "repeat": "repeat",
+      "size": "160px 64px",
+      "opacity": 0.07
     }
   ],
   "variants": {
@@ -57,10 +96,49 @@
           "size": "cover",
           "position": "center",
           "repeat": "no-repeat",
-          "opacity": 0.18,
+          "opacity": 0.24,
           "animate": "drift",
           "speed": 0.45,
           "parallax": 0.2
+        },
+        {
+          "id": "title-wave",
+          "plane": "foreground",
+          "asset": "assets/wave-band.svg",
+          "repeat": "repeat-x",
+          "size": "160px 64px",
+          "position": "left top",
+          "opacity": 0.1
+        },
+        {
+          "id": "bamboo",
+          "plane": "foreground",
+          "asset": "assets/bamboo-pale.webp",
+          "size": "560px 560px",
+          "position": "right -70px bottom -110px",
+          "repeat": "no-repeat",
+          "opacity": 0.12,
+          "parallax": 1,
+          "animate": "float",
+          "speed": 0.6
+        },
+        {
+          "id": "status-wave",
+          "plane": "foreground",
+          "asset": "assets/wave-band.svg",
+          "repeat": "repeat-x",
+          "size": "160px 64px",
+          "position": "left bottom",
+          "opacity": 0.09
+        },
+        {
+          "id": "empty-wave",
+          "plane": "frame",
+          "target": "empty-state",
+          "asset": "assets/wave-band.svg",
+          "repeat": "repeat",
+          "size": "160px 64px",
+          "opacity": 0.06
         }
       ]
     }

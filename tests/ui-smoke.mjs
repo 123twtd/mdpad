@@ -146,15 +146,15 @@ try {
     return '6 枚可选 / A ↔ E 生效 / 已持久化'
   })
 
-  await check('奶油主题：设置层用细分隔线区分导航与内容', async () => {
+  await check('水墨主题：设置层用细分隔线区分导航与内容', async () => {
     await openSettingsFromMenu()
     await sleep(400)
     let detail = ''
     try {
-      // 皮肤画廊是统一的一批（随包 17 套 + 导入包）；测试先固定浅色，避免跟随系统时落到深色
+      // 皮肤画廊是统一的一批（随包 7 套 + 导入包）；测试先固定浅色，避免跟随系统时落到深色
       await page.locator('.appearance-segment button', { hasText: '浅色' }).click()
       await sleep(350)
-      await page.locator('.skin-card-main', { hasText: '奶油柔光' }).click()
+      await page.locator('.skin-card-main', { hasText: '水墨纸本' }).click()
       await sleep(500)
       const layers = await page.locator('.settings-nav').evaluate((nav) => {
         const navStyle = getComputedStyle(nav)
@@ -167,12 +167,12 @@ try {
       if (!layers.navBorder || layers.navBorder.includes('rgba(0, 0, 0, 0)')) throw new Error(`导航分隔线颜色=${layers.navBorder}`)
       fs.mkdirSync(path.join(root, 'tests', '.artifacts'), { recursive: true })
       await page.locator('.settings-dialog').screenshot({
-        path: path.join(root, 'tests', '.artifacts', 'settings-cream.png')
+        path: path.join(root, 'tests', '.artifacts', 'settings-ink.png')
       })
       detail = `分隔线 ${layers.navBorderWidth} / ${layers.navBorder}`
       return detail
     } finally {
-      const plain = page.locator('.skin-card-main', { hasText: '极简留白' })
+      const plain = page.locator('.skin-card-main', { hasText: '极简' })
       if (await plain.count()) await plain.click().catch(() => {})
       await sleep(300)
       await page.keyboard.press('Escape')
@@ -191,7 +191,7 @@ try {
     try {
       const before = await readFrame()
       const cards = await page.locator('.skin-card').count()
-      if (cards !== 17) throw new Error(`外观皮肤卡=${cards}，应是统一画廊里的 17 套随包皮肤`)
+      if (cards !== 7) throw new Error(`外观皮肤卡=${cards}，应是统一画廊里的 7 套随包皮肤`)
       const scroll = await page.locator('.settings-panel').evaluate((el) => ({
         client: el.clientHeight,
         scroll: el.scrollHeight,

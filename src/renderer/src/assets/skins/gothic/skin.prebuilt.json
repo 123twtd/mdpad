@@ -2,9 +2,9 @@
   "format": "mdpad-skin/1",
   "id": "gothic",
   "name": "哥特黑金",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "author": "MdPad",
-  "description": "墨黑 · 双金线",
+  "description": "墨黑 · 玫瑰窗 · 尖拱饰带",
   "preview": null,
   "variants": {
     "light": {
@@ -32,15 +32,71 @@
           "repeat": "no-repeat",
           "size": "cover",
           "position": "center",
-          "opacity": 0.18,
+          "opacity": 0.14,
           "blend": "normal",
+          "parallax": 0,
+          "animate": "none",
+          "speed": 1
+        },
+        {
+          "id": "title-tracery",
+          "plane": "foreground",
+          "target": "all",
+          "asset": "assets/tracery.svg",
+          "repeat": "repeat-x",
+          "size": "180px 52px",
+          "position": "left top",
+          "opacity": 0.1,
+          "blend": "normal",
+          "parallax": 0,
+          "animate": "none",
+          "speed": 1
+        },
+        {
+          "id": "rose",
+          "plane": "foreground",
+          "target": "all",
+          "asset": "assets/rose-window.webp",
+          "repeat": "no-repeat",
+          "size": "480px 480px",
+          "position": "right -70px bottom -90px",
+          "opacity": 0.16,
+          "blend": "multiply",
+          "parallax": 1,
+          "animate": "breathe",
+          "speed": 0.5
+        },
+        {
+          "id": "status-tracery",
+          "plane": "foreground",
+          "target": "all",
+          "asset": "assets/tracery.svg",
+          "repeat": "repeat-x",
+          "size": "180px 52px",
+          "position": "left bottom",
+          "opacity": 0.09,
+          "blend": "normal",
+          "parallax": 0,
+          "animate": "none",
+          "speed": 1
+        },
+        {
+          "id": "empty-rose",
+          "plane": "frame",
+          "target": "empty-state",
+          "asset": "assets/rose-window.webp",
+          "repeat": "no-repeat",
+          "size": "320px 320px",
+          "position": "center",
+          "opacity": 0.08,
+          "blend": "multiply",
           "parallax": 0,
           "animate": "none",
           "speed": 1
         }
       ],
       "frameVeil": 0.7,
-      "readingVeil": 0.669,
+      "readingVeil": 0.583,
       "tokens": {
         "--md-chrome-bg": "#f5f4f2",
         "--md-sidebar-bg": "#efece9",
@@ -112,10 +168,12 @@
         "mode": "light"
       },
       "limits": {
-        "minFrameVeil": 0.458,
-        "minReadingVeil": 0.669,
-        "maxReadingTranslucency": 0.331,
-        "frameCaps": {}
+        "minFrameVeil": 0.256,
+        "minReadingVeil": 0.583,
+        "maxReadingTranslucency": 0.417,
+        "frameCaps": {
+          "empty-rose": 0.145
+        }
       }
     },
     "dark": {
@@ -148,10 +206,66 @@
           "parallax": 0,
           "animate": "none",
           "speed": 1
+        },
+        {
+          "id": "title-tracery",
+          "plane": "foreground",
+          "target": "all",
+          "asset": "assets/tracery.svg",
+          "repeat": "repeat-x",
+          "size": "180px 52px",
+          "position": "left top",
+          "opacity": 0.1,
+          "blend": "normal",
+          "parallax": 0,
+          "animate": "none",
+          "speed": 1
+        },
+        {
+          "id": "rose",
+          "plane": "foreground",
+          "target": "all",
+          "asset": "assets/rose-window.webp",
+          "repeat": "no-repeat",
+          "size": "480px 480px",
+          "position": "right -70px bottom -90px",
+          "opacity": 0.3,
+          "blend": "normal",
+          "parallax": 1,
+          "animate": "breathe",
+          "speed": 0.5
+        },
+        {
+          "id": "status-tracery",
+          "plane": "foreground",
+          "target": "all",
+          "asset": "assets/tracery.svg",
+          "repeat": "repeat-x",
+          "size": "180px 52px",
+          "position": "left bottom",
+          "opacity": 0.09,
+          "blend": "normal",
+          "parallax": 0,
+          "animate": "none",
+          "speed": 1
+        },
+        {
+          "id": "empty-rose",
+          "plane": "frame",
+          "target": "empty-state",
+          "asset": "assets/rose-window.webp",
+          "repeat": "no-repeat",
+          "size": "320px 320px",
+          "position": "center",
+          "opacity": 0.1,
+          "blend": "normal",
+          "parallax": 0,
+          "animate": "none",
+          "speed": 1
         }
       ],
       "frameVeil": 0.7,
-      "readingVeil": 0.287,
+      "readingVeil": 0.024,
       "tokens": {
         "--md-chrome-bg": "#0b0907",
         "--md-sidebar-bg": "#120f0b",
@@ -163,9 +277,9 @@
         "--md-line": "rgba(62, 56, 46, 0.72)",
         "--md-line-strong": "#3e382e",
         "--md-text-strong": "#c1b39e",
-        "--md-text-regular": "#b1a38f",
-        "--md-text-secondary": "#948774",
-        "--md-text-placeholder": "#797061",
+        "--md-text-regular": "#b6a997",
+        "--md-text-secondary": "#9e9281",
+        "--md-text-placeholder": "#887d6d",
         "--md-text-disabled": "#59534a",
         "--md-selection-bg": "rgba(207, 168, 97, 0.34)",
         "--md-selection-fg": "#c1b39e",
@@ -184,9 +298,9 @@
         "--el-color-primary-light-9": "#201a11",
         "--el-color-primary-dark-2": "#a6864e",
         "--el-text-color-primary": "#c1b39e",
-        "--el-text-color-regular": "#b1a38f",
-        "--el-text-color-secondary": "#948774",
-        "--el-text-color-placeholder": "#797061",
+        "--el-text-color-regular": "#b6a997",
+        "--el-text-color-secondary": "#9e9281",
+        "--el-text-color-placeholder": "#887d6d",
         "--el-text-color-disabled": "#59534a",
         "--el-bg-color": "#19150f",
         "--el-bg-color-page": "#0c0a08",
@@ -202,15 +316,15 @@
         "--el-border-color-lighter": "#221f19",
         "--el-border-color-extra-light": "#181512",
         "--md-code-bg": "#171411",
-        "--md-code-text": "#c1bbb2",
-        "--md-code-comment": "#888888",
-        "--md-code-keyword": "#d9655c",
-        "--md-code-string": "#4d8ccb",
-        "--md-code-number": "#9c76d1",
-        "--md-code-title": "#b56bce",
-        "--md-code-builtin": "#c47631",
-        "--md-code-attr": "#339a67",
-        "--md-code-meta": "#888888",
+        "--md-code-text": "#c6c1b8",
+        "--md-code-comment": "#919191",
+        "--md-code-keyword": "#dc726a",
+        "--md-code-string": "#5b95cf",
+        "--md-code-number": "#a480d5",
+        "--md-code-title": "#bb76d1",
+        "--md-code-builtin": "#cd7e38",
+        "--md-code-attr": "#36a36d",
+        "--md-code-meta": "#919191",
         "--md-fx-accent": "207 168 97",
         "--md-fx-ink": "193 179 158",
         "--md-fx-surface": "25 21 15"
@@ -224,9 +338,11 @@
       },
       "limits": {
         "minFrameVeil": 0,
-        "minReadingVeil": 0.287,
+        "minReadingVeil": 0.024,
         "maxReadingTranslucency": 0.5,
-        "frameCaps": {}
+        "frameCaps": {
+          "empty-rose": 0.145
+        }
       }
     }
   }

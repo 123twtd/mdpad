@@ -5,7 +5,7 @@ import { BUNDLED_SKIN_IDS } from '../../../shared/skinManifest.mjs'
  * 随应用一起分发的皮肤（15 套纯色 + 2 套图案）。
  *
  * 清单与校验都在构建期完成：scripts/generate-skins.mjs 把每套皮肤校验后的结果写成
- * skin.prebuilt.json，渲染层只读结果，不在启动时重算对比度（现算 17 套要 800ms+）。
+ * skin.prebuilt.json，渲染层只读结果，不在启动时重算对比度（现算 7 套也要几百毫秒）。
  * 改了 skin.json / 素材之后必须重跑生成器，否则预构建结果会与清单不一致
  * （tests/unit.test.mjs 里有对账用例兜底）。
  */

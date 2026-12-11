@@ -171,27 +171,6 @@ const ART = {
   },
 
   /* 奶油柔光：暖奶油渐变 + 柔光团 + 细圆弧 */
-  'cream-soft': () => {
-    const [defs, base] = backdrop({
-      from: '#fbf8f2',
-      to: '#eadcc6',
-      glows: [
-        [240, 200, 380, '#ffffff', 0.85],
-        [1360, 720, 420, '#e0c6a4', 0.6],
-        [920, 120, 260, '#f7ead8', 0.55]
-      ]
-    })
-    return {
-      defs,
-      body: [
-        base,
-        circle(1180, 460, 300, 'none', 0.16, 'stroke="#b4553f" stroke-width="1.6"'),
-        circle(1180, 460, 390, 'none', 0.11, 'stroke="#b4553f" stroke-width="1.4"'),
-        circle(1180, 460, 480, 'none', 0.07, 'stroke="#b4553f" stroke-width="1.2"'),
-        dotField({ step: 34, r: 2, fill: '#b4553f', opacity: 0.2, x0: 40, y0: 640, x1: 560, y1: 880 })
-      ].join('')
-    }
-  },
 
   /* 编辑排版：稿纸横线 + 朱红栏线 + 报头细条 */
   editorial: () => {

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="180" height="28" viewBox="0 0 180 28" fill="none">
+  <g stroke="#1b1611" fill="none">
+    <path d="M0 6h180" stroke-width="1.5" opacity="0.8"/>
+    <path d="M0 13h180" stroke-width="0.8" opacity="0.5"/>
+    <path d="M0 22h180" stroke-width="0.6" opacity="0.28"/>
+    <path d="M12 6v-4M48 6v-4M84 6v-4M120 6v-4M156 6v-4" stroke-width="0.8" opacity="0.35"/>
+    <path d="M30 16.5l3 3 3-3-3-3zM66 16.5l3 3 3-3-3-3zM102 16.5l3 3 3-3-3-3zM138 16.5l3 3 3-3-3-3z" stroke-width="0.8" opacity="0.55"/>
+  </g>
+</svg>

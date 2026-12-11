@@ -2228,7 +2228,7 @@ test('皮肤包：导入包写 variants 一律拒绝', () => {
 test('皮肤包：清单里的危险与越界写法一律拒绝', () => {
   const cases = [
     [baseManifest({ format: 'mdpad-skin/2' }), /format/],
-    [baseManifest({ id: 'graphite' }), /已被占用/],
+    [baseManifest({ id: 'minimal-void' }), /已被占用/],
     [baseManifest({ id: 'Bad Id' }), /id 只能是/],
     [baseManifest({ mode: 'sepia' }), /mode/],
     [baseManifest({ fx: 'sparkle' }), /fx/],
