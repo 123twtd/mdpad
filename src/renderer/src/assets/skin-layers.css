@@ -289,3 +289,41 @@ html:not(.dark)[data-skin-id='emperor'] [data-layer-id='fg-dragon'] .md-skin-lay
 html[data-skin-id='emperor'] [data-layer-id='fg-motes'] .md-skin-layer-art {
   filter: brightness(1.35) saturate(1.1);
 }
+
+/* 流光：一条斜向柔光带每隔十几秒从左上扫到右下，模拟金箔的反光流动。
+   动画按图层 id 直接指定，不进 ANIMATIONS 枚举，避免为一次性效果扩公共契约。 */
+@keyframes md-sheen-sweep {
+  0% {
+    transform: translate3d(-52%, 0, 0) rotate(14deg);
+    opacity: 0;
+  }
+  4% {
+    opacity: 0.9;
+  }
+  20% {
+    transform: translate3d(56%, 0, 0) rotate(14deg);
+    opacity: 0;
+  }
+  100% {
+    transform: translate3d(56%, 0, 0) rotate(14deg);
+    opacity: 0;
+  }
+}
+
+html[data-skin-id='emperor'] [data-layer-id='fg-sheen'] .md-skin-layer-art {
+  animation: md-sheen-sweep 12s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  animation-play-state: paused;
+}
+
+html.md-skin-motion-always [data-layer-id='fg-sheen'] .md-skin-layer-art,
+html.md-skin-motion-idle.md-fx-idle [data-layer-id='fg-sheen'] .md-skin-layer-art,
+html.md-skin-motion-idle.md-fx-busy [data-layer-id='fg-sheen'] .md-skin-layer-art {
+  animation-play-state: running;
+}
+
+/* 惊起时流光同时炸一下，点按的反馈更明显 */
+html.md-skin-roar [data-layer-id='fg-sheen'] .md-skin-layer-art {
+  animation: md-sheen-sweep 1.25s ease-out 1;
+  animation-play-state: running;
+  opacity: 0.9;
+}

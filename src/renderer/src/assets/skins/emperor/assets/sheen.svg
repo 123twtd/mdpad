@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="1600" viewBox="0 0 360 1600">
+  <defs>
+    <linearGradient id="sheen" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ffe6a8" stop-opacity="0" />
+      <stop offset="0.38" stop-color="#ffe6a8" stop-opacity="0.18" />
+      <stop offset="0.48" stop-color="#fff6d8" stop-opacity="0.42" />
+      <stop offset="0.52" stop-color="#fff6d8" stop-opacity="0.52" />
+      <stop offset="0.62" stop-color="#ffe6a8" stop-opacity="0.18" />
+      <stop offset="1" stop-color="#ffe6a8" stop-opacity="0" />
+    </linearGradient>
+    <linearGradient id="fade" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity="0" />
+      <stop offset="0.2" stop-color="#fff" stop-opacity="1" />
+      <stop offset="0.8" stop-color="#fff" stop-opacity="1" />
+      <stop offset="1" stop-color="#fff" stop-opacity="0" />
+    </linearGradient>
+    <mask id="band">
+      <rect width="360" height="1600" fill="url(#fade)" />
+    </mask>
+  </defs>
+  <rect width="360" height="1600" fill="url(#sheen)" mask="url(#band)" />
+</svg>
