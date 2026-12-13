@@ -5,8 +5,9 @@ import type { SkinLayer, SkinLayerFraming } from '../../../shared/types'
 /**
  * 前景取景：一个独立的裁剪窗口。
  *
- * 舞台上完整显示素材，选框代表"主窗口看到的那一块"，比例锁死为主窗口宽高比；
- * 选框可以拖到素材外面 —— 窗外那部分在主窗口里就是透明的（和极简皮肤一样）。
+ * 舞台是一块大于主窗口的工作区；选框本身就是主窗口，框内按真实底图、
+ * 透明度和混合模式合成，所见即主窗口实际效果。选框比例锁死为主窗口宽高比，
+ * 可以拖到素材外面 —— 窗外那部分在主窗口里就是透明的（和极简皮肤一样）。
  * 只有按「确认」才写回设置，取消不动任何东西。
  */
 
@@ -47,20 +48,6 @@ const fit = computed<{ w: number; h: number; ox: number; oy: number } | null>(()
   return { w: aw * s, h: ah * s, ox: (pw - aw * s) / 2, oy: (ph - ah * s) / 2 }
 })
 
-const artStyle = computed<Record<string, string>>(() => {
-  const target = props.layer
-  const url = target ? props.assets[target.asset] : ''
-  const box = fit.value
-  if (!target || !url || !box) return {} as Record<string, string>
-  return {
-    left: `${box.ox}px`,
-    top: `${box.oy}px`,
-    width: `${box.w}px`,
-    height: `${box.h}px`,
-    backgroundImage: `url("${url}")`
-  }
-})
-
 function parsePercent(size: string): number {
   const match = /^(\d+(?:\.\d+)?)%/.exec(size.trim())
   return match ? Number(match[1]) : 100
@@ -90,6 +77,44 @@ const crop = computed<Crop | null>(() => {
   const x = box.ox + (p.x / 100) * (box.w - w)
   const y = box.oy + (p.y / 100) * (box.h - h)
   return { x, y, w, h }
+})
+
+const cropStyle = computed<Record<string, string>>(() => {
+  const rect = crop.value
+  if (!rect) return {} as Record<string, string>
+  return {
+    left: `${rect.x}px`,
+    top: `${rect.y}px`,
+    width: `${rect.w}px`,
+    height: `${rect.h}px`
+  }
+})
+
+/** 框内就是主窗口：底图按 cover 铺满，前景按真实透明度和混合模式叠上去，框外只是取景余量 */
+const windowWallStyle = computed<Record<string, string>>(() => {
+  if (!props.wallpaper) return {} as Record<string, string>
+  return {
+    backgroundImage: `url("${props.wallpaper}")`,
+    backgroundSize: 'cover',
+    backgroundPosition: 'center'
+  }
+})
+
+const windowArtStyle = computed<Record<string, string>>(() => {
+  const target = props.layer
+  const url = target ? props.assets[target.asset] : ''
+  const box = fit.value
+  const rect = crop.value
+  if (!target || !url || !box || !rect) return {} as Record<string, string>
+  return {
+    left: `${box.ox - rect.x}px`,
+    top: `${box.oy - rect.y}px`,
+    width: `${box.w}px`,
+    height: `${box.h}px`,
+    backgroundImage: `url("${url}")`,
+    opacity: String(target.opacity),
+    mixBlendMode: target.blend === 'normal' ? 'normal' : target.blend
+  }
 })
 
 function clampCrop(rect: Crop): Crop {
@@ -342,30 +367,7 @@ function preset(mode: 'fit' | 'fill' | 'center' | 'reset'): void {
   commit({ x: box.ox + (box.w - w) / 2, y: box.oy + (box.h - h) / 2, w, h })
 }
 
-/* ---------- 右侧预览：壁纸 + 这一层按真实 size/position 叠上去 ---------- */
-
-const previewWallpaper = computed<Record<string, string>>(() => {
-  if (!props.wallpaper) return {} as Record<string, string>
-  return {
-    backgroundImage: `url("${props.wallpaper}")`,
-    backgroundSize: 'cover',
-    backgroundPosition: 'center'
-  }
-})
-
-const previewLayer = computed<Record<string, string>>(() => {
-  const layer = props.layer
-  const value = draft.value
-  const url = layer ? props.assets[layer.asset] : ''
-  if (!layer || !url || !value) return {} as Record<string, string>
-  return {
-    backgroundImage: `url("${url}")`,
-    backgroundSize: value.size,
-    backgroundPosition: value.position,
-    opacity: String(layer.opacity),
-    mixBlendMode: layer.blend === 'normal' ? 'normal' : layer.blend
-  }
-})
+/* ---------- 舞台内已经是主窗口的实际合成，不再另外做右侧小预览 ---------- */
 
 const sizeLabel = computed<string>(() => {
   const current = crop.value
@@ -400,7 +402,7 @@ const HANDLES: Handle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
       <div class="sfd-panel" role="dialog" aria-modal="true" aria-label="调整前景取景">
         <header class="sfd-head">
           <span class="sfd-title">调整前景取景</span>
-          <span class="sfd-sub">选框按当前窗口比例锁定 · {{ aspectLabel }}</span>
+          <span class="sfd-sub">框内即主窗口实际效果 · 比例锁定 {{ aspectLabel }}</span>
           <button type="button" class="sfd-close" aria-label="关闭" @click="close">✕</button>
         </header>
         <div class="sfd-body">
@@ -414,17 +416,11 @@ const HANDLES: Handle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
               @pointercancel="onUp"
               @wheel.prevent="onWheel"
             >
-              <span class="sfd-art" :style="artStyle"></span>
-              <span
-                v-if="crop"
-                class="sfd-crop"
-                :style="{
-                  left: `${crop.x}px`,
-                  top: `${crop.y}px`,
-                  width: `${crop.w}px`,
-                  height: `${crop.h}px`
-                }"
-              >
+              <span v-if="crop" class="sfd-window" :style="cropStyle" aria-hidden="true">
+                <span class="sfd-window-wall" :style="windowWallStyle"></span>
+                <span class="sfd-window-art" :style="windowArtStyle"></span>
+              </span>
+              <span v-if="crop" class="sfd-crop" :style="cropStyle">
                 <span
                   v-for="handle in HANDLES"
                   :key="handle"
@@ -442,17 +438,9 @@ const HANDLES: Handle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
               <span class="sfd-zoom">取景 {{ sizeLabel }}</span>
             </div>
             <p class="sfd-note">
-              拖框内平移，拖八个把手改边（比例锁定为主窗口比例）；把框拖到素材外，窗口里多出的部分就是透明。
+              框内就是主窗口的实际合成：真底图铺满，前景按真实透明度和混合模式叠上去。拖框内平移，拖八个把手改边（比例锁定为主窗口比例）；把框拖到素材外，窗口里多出的部分是透明的，会直接露出底图。
             </p>
           </div>
-          <aside class="sfd-aside">
-            <span class="sfd-aside-title">预览</span>
-            <div class="sfd-preview" :style="{ aspectRatio: String(ASPECT) }">
-              <span class="sfd-preview-wall" :style="previewWallpaper"></span>
-              <span class="sfd-preview-art" :style="previewLayer"></span>
-            </div>
-            <span class="sfd-aside-hint">按真实不透明度叠在壁纸上，窗外部分是透明的</span>
-          </aside>
         </div>
         <footer class="sfd-foot">
           <button type="button" class="sfd-btn" @click="close">取消</button>
@@ -525,10 +513,9 @@ const HANDLES: Handle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
 }
 
 .sfd-body {
-  display: grid;
+  display: flex;
   flex: 1;
-  grid-template-columns: minmax(0, 1fr) 220px;
-  gap: 16px;
+  flex-direction: column;
   min-height: 0;
   padding: 14px 16px;
   overflow: auto;
@@ -536,6 +523,7 @@ const HANDLES: Handle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
 
 .sfd-stage-wrap {
   display: flex;
+  flex: 1;
   flex-direction: column;
   gap: 10px;
   min-width: 0;
@@ -543,7 +531,7 @@ const HANDLES: Handle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
 
 .sfd-stage {
   position: relative;
-  height: 380px;
+  height: 460px;
   overflow: hidden;
   border-radius: 10px;
   background-color: var(--el-fill-color);
@@ -563,7 +551,28 @@ const HANDLES: Handle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
   cursor: grabbing;
 }
 
-.sfd-art {
+/* 框内就是主窗口：底图 + 这一层按真实透明度/混合模式合成，框外只是取景余量 */
+.sfd-window {
+  position: absolute;
+  z-index: 1;
+  display: block;
+  overflow: hidden;
+  background: var(--el-fill-color);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  isolation: isolate;
+  pointer-events: none;
+}
+
+.sfd-window-wall {
+  position: absolute;
+  inset: 0;
+  display: block;
+  background-repeat: no-repeat;
+  background-position: center;
+  pointer-events: none;
+}
+
+.sfd-window-art {
   position: absolute;
   display: block;
   background-repeat: no-repeat;
@@ -573,7 +582,7 @@ const HANDLES: Handle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
 
 .sfd-crop {
   position: absolute;
-  z-index: 1;
+  z-index: 2;
   cursor: move;
   border: 1.5px solid var(--el-color-primary);
   box-shadow: 0 0 0 2000px rgba(10, 8, 6, 0.46);
@@ -678,46 +687,6 @@ const HANDLES: Handle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
 
 .sfd-note {
   margin: 0;
-  color: var(--el-text-color-placeholder);
-  font-size: var(--md-font-caption);
-  line-height: 1.6;
-}
-
-.sfd-aside {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-width: 0;
-}
-
-.sfd-aside-title {
-  color: var(--el-text-color-secondary);
-  font-size: var(--md-font-caption);
-}
-
-.sfd-preview {
-  position: relative;
-  width: 100%;
-  overflow: hidden;
-  border-radius: 8px;
-  border: 1px solid var(--el-border-color-lighter);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.12);
-}
-
-.sfd-preview-wall,
-.sfd-preview-art {
-  position: absolute;
-  inset: 0;
-  display: block;
-  background-repeat: no-repeat;
-  background-position: center;
-} 
-
-.sfd-preview-art {
-  background-size: 100% 100%;
-}
-
-.sfd-aside-hint {
   color: var(--el-text-color-placeholder);
   font-size: var(--md-font-caption);
   line-height: 1.6;
