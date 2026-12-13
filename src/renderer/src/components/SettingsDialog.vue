@@ -23,8 +23,9 @@ import {
   exportSkinTemplate
 } from '../lib/skinRegistry'
 import { DEFAULT_DARK_SKIN, DEFAULT_LIGHT_SKIN } from '../../../shared/skinManifest.mjs'
-import type { AppSettings, InstalledSkin, SkinLayer, SkinVariant } from '../../../shared/types'
+import type { AppSettings, InstalledSkin, SkinLayer, SkinLayerFraming, SkinVariant } from '../../../shared/types'
 import AppIcon from './AppIcon.vue'
+import SkinFramingDialog from './SkinFramingDialog.vue'
 import UpdateDialog from './UpdateDialog.vue'
 import type {
   AiCapPanelMode,
@@ -371,21 +372,16 @@ function patch<K extends keyof typeof settings.value>(key: K, value: (typeof set
   void updateSettings({ [key]: value } as never)
 }
 
-/* ---------- 前景取景：拖方框选素材的哪一块 ----------
-   取景不走新的素材格式，只是把清单里那一层的 background-size / background-position
-   覆盖掉，存进设置的 skinFraming。公式用的是 CSS 自己的百分比语义：
-   offset = p × (容器 - 素材)，所以拖 1px 对应的 p 增量是 dx / (容器 × (zoom - 1))。 */
-
-const framingStage = ref<HTMLElement | null>(null)
-const stageBox = ref({ w: 0, h: 0 })
-const artNatural = ref({ w: 0, h: 0 })
+/* ---------- 前景取景：独立裁剪窗口 ----------
+   取景不新增素材格式，只覆盖清单里那一层的 background-size / background-position，
+   存进设置的 skinFraming。真正的裁剪交互在 SkinFramingDialog 里完成，这里只负责
+   挑目标、锁定主窗口比例，并把确认结果同时写到明暗两条 key。 */
 
 const framingTarget = computed<{ skin: InstalledSkin; layer: SkinLayer } | null>(() => {
   const skin = allSkins.value.find((item) => item.id === activeSkinId.value)
   if (!skin) return null
   const layers = variantOf(skin)?.layers ?? []
-  // 取景要框的是画面里的"主体"：优先带 swim 动效的那层（帝王金就是龙），
-  // 没有就退回最下层的 foreground —— 不能用数组最后一个，那往往是最上层的印章 / 金尘。
+  // 取景框的是画面主体：优先带 swim 动效的前景层，否则退回最下层前景。
   const layer =
     layers.find((item) => item.plane === 'foreground' && item.animate === 'swim') ??
     layers.find((item) => item.plane === 'foreground')
@@ -396,254 +392,63 @@ const framingTarget = computed<{ skin: InstalledSkin; layer: SkinLayer } | null>
 const framingKeys = computed<string[]>(() => {
   const target = framingTarget.value
   if (!target) return []
-  const modes: Array<'light' | 'dark'> = ['light', 'dark']
-  return modes
+  return (['light', 'dark'] as const)
     .filter((mode) => (target.skin.variants[mode]?.layers ?? []).some((item) => item.id === target.layer.id))
     .map((mode) => `${target.skin.id}:${mode}:${target.layer.id}`)
 })
 
-const framingValue = computed<{ size: string; position: string } | null>(() => {
+/** 当前生效的取景：用户改过就用改过的，否则回落清单默认 */
+const framingValue = computed<SkinLayerFraming | null>(() => {
   const target = framingTarget.value
   if (!target) return null
-  const mine = settings.value.skinFraming?.[`${target.skin.id}:${currentMode.value}:${target.layer.id}`]
-  const anyMode = framingKeys.value
-    .map((key) => settings.value.skinFraming?.[key])
-    .find((item) => !!item)
-  const override = mine ?? anyMode
+  const override =
+    settings.value.skinFraming?.[`${target.skin.id}:${currentMode.value}:${target.layer.id}`] ??
+    framingKeys.value.map((key) => settings.value.skinFraming?.[key]).find((item) => !!item)
   return {
     size: override?.size || target.layer.size,
     position: override?.position || target.layer.position
   }
 })
 
-function parsePercent(size: string): number {
-  const match = /^(\d+(?:\.\d+)?)%/.exec(size.trim())
-  return match ? Number(match[1]) : 100
-}
-
-/** position 只认两值数字；四值语法（left 48% top -18%）按 50/50 起算 */
-function parsePosition(position: string): { x: number; y: number } {
-  const numbers = position.trim().match(/-?\d+(?:\.\d+)?/g)
-  if (!numbers || numbers.length < 2) return { x: 50, y: 50 }
-  return { x: Number(numbers[0]), y: Number(numbers[1]) }
-}
-
-/** 素材按 contain 铺进预览框后的实际位置，所有框选坐标都以它为基准 */
-const artFit = computed<{ s: number; w: number; h: number; ox: number; oy: number; aw: number; ah: number } | null>(() => {
-  const { w: pw, h: ph } = stageBox.value
-  const { w: aw, h: ah } = artNatural.value
-  if (!pw || !ph || !aw || !ah) return null
-  const s = Math.min(pw / aw, ph / ah)
-  return { s, w: aw * s, h: ah * s, ox: (pw - aw * s) / 2, oy: (ph - ah * s) / 2, aw, ah }
-})
-
-/** 由 size/position 反推"窗口选框"在预览框里的矩形（可以超出素材，代表露出画布外） */
-const marquee = computed<{ x: number; y: number; w: number; h: number } | null>(() => {
-  const fit = artFit.value
+const framingPercentLabel = computed<string>(() => {
   const value = framingValue.value
-  if (!fit || !value) return null
-  const pw = stageBox.value.w || 1
-  const ph = stageBox.value.h || 1
-  // 取景器的基准是"素材铺满预览框"，因此只表达裁切放大：zoom 至少为 1
-  const zoom = Math.min(6, Math.max(1, parsePercent(value.size) / 100))
-  const p = parsePosition(value.position)
-  const w = fit.w / zoom
-  const h = (w * ph) / pw
-  return {
-    x: fit.ox + (p.x / 100) * (fit.w - w),
-    y: fit.oy + (p.y / 100) * (fit.h - h),
-    w,
-    h
-  }
+  const match = value ? /^(\d+(?:\.\d+)?)%/.exec(value.size.trim()) : null
+  return match ? `${Math.round(Number(match[1]))}%` : '自动'
 })
 
-/** 选框 → 清单里的 size / position（窗口投影，允许超出素材边界） */
-function commitMarquee(next: { x: number; y: number; w: number }): void {
-  const fit = artFit.value
-  const pw = stageBox.value.w
-  const ph = stageBox.value.h
-  if (!fit || !pw || !ph) return
-  const w = Math.min(fit.w, Math.max(fit.w / 6, next.w))
-  const zoom = fit.w / w
-  // 素材渲染后的总宽/总高（相对窗口）：宽满即 1 倍，框越小放大越多
-  const renderW = zoom * pw
-  const renderH = renderW * (fit.h / fit.w)
-  const qx = (next.x - fit.ox) / fit.w
-  const qy = (next.y - fit.oy) / fit.h
-  const px = renderW - pw < 12 ? 50 : (qx * renderW) / (renderW - pw) * 100
-  const py = renderH - ph < 12 ? 50 : (qy * renderH) / (renderH - ph) * 100
-  const round = (value: number) => Math.round(Math.min(400, Math.max(-400, value)) * 10) / 10
-  writeFraming({ size: `${round(zoom * 100)}% auto`, position: `${round(px)}% ${round(py)}%` })
-}
+const framingOpen = ref(false)
 
-function measureStage(): void {
-  const el = framingStage.value
-  if (!el) return
-  const rect = el.getBoundingClientRect()
-  if (rect.width > 4 && rect.height > 4) {
-    const next = { w: rect.width, h: rect.height }
-    if (Math.abs(next.w - stageBox.value.w) > 0.5 || Math.abs(next.h - stageBox.value.h) > 0.5) {
-      stageBox.value = next
-    }
-  }
-}
-
-onMounted(() => window.addEventListener('resize', measureStage))
-onBeforeUnmount(() => window.removeEventListener('resize', measureStage))
-watch(visible, (open) => {
-  if (open) void nextTick(measureStage)
+/** 选框比例锁死为主窗口内容区的宽高比：皮肤图层铺满整个窗口 */
+const framingAspect = computed<number>(() => {
+  const w = window.innerWidth || 1280
+  const h = window.innerHeight || 800
+  return w / Math.max(1, h)
 })
-watch(framingTarget, async (target) => {
-  const url = target ? target.skin.assets[target.layer.asset] : ''
-  if (!url) {
-    artNatural.value = { w: 0, h: 0 }
-    return
-  }
-  const image = new Image()
-  image.src = url
-  try {
-    await image.decode()
-  } catch {
-    /* 素材读不出来就退回 1:1，框选仍可用 */
-  }
-  artNatural.value = { w: image.naturalWidth || 1, h: image.naturalHeight || 1 }
-  void nextTick(measureStage)
-}, { immediate: true })
 
-/** 预览里永远显示整张素材（contain），选框才是"窗口" */
-const framingArtStyle = computed<Record<string, string>>((): Record<string, string> => {
+const framingAssets = computed<Record<string, string>>(() => framingTarget.value?.skin.assets ?? {})
+
+const framingWallpaper = computed<string | null>(() => {
   const target = framingTarget.value
-  if (!target) return {}
-  const url = target.skin.assets[target.layer.asset]
-  if (!url) return {}
-  return {
-    backgroundImage: `url("${url}")`,
-    opacity: String(Math.min(1, target.layer.opacity * 2.2))
-  }
+  if (!target) return null
+  const layers = target.skin.variants[currentMode.value]?.layers ?? []
+  const wallpaper = layers.find((item) => item.plane === 'wallpaper')
+  return wallpaper ? target.skin.assets[wallpaper.asset] ?? null : null
 })
 
-/** 整图入画时没有可拖动余量，直接给一句引导，避免用户以为拖拽失灵 */
-const framingHint = computed<string>(() => {
-  const fit = artFit.value
-  const mark = marquee.value
-  if (!fit || !mark) return '框外压暗部分不会出现在窗口里；滚轮缩放框'
-  if (mark.w >= fit.w - 1) return '当前是整图入画：在素材上向内拖出一个更小的框，就能裁切放大'
-  return '框外压暗部分不会出现在窗口里；拖框内可平移，滚轮缩放框'
-})
+function openFraming(): void {
+  if (!framingTarget.value) return
+  framingOpen.value = true
+}
 
-const framingZoomLabel = computed<string>(() => {
-  const fit = artFit.value
-  const mark = marquee.value
-  if (!fit || !mark) return ''
-  return `${Math.round((fit.w / mark.w) * 100)}%`
-})
-
-function writeFraming(next: { size: string; position: string } | null): void {
+function onFramingSave(next: SkinLayerFraming | null): void {
   const keys = framingKeys.value
   if (!keys.length) return
   const map = { ...(settings.value.skinFraming ?? {}) }
   for (const key of keys) {
-    if (next) map[key] = next
+    if (next) map[key] = { size: next.size, position: next.position }
     else delete map[key]
   }
   void updateSettings({ skinFraming: map })
-}
-
-let frameDrag:
-  | { mode: 'create' | 'move'; originX: number; originY: number; startX: number; startY: number; base: { x: number; y: number; w: number } }
-  | null = null
-
-function stagePoint(event: PointerEvent): { x: number; y: number } {
-  const rect = (framingStage.value as HTMLElement).getBoundingClientRect()
-  return { x: event.clientX - rect.left, y: event.clientY - rect.top }
-}
-
-function onFrameDown(event: PointerEvent): void {
-  const stage = framingStage.value
-  const current = marquee.value
-  if (!stage || !current) return
-  const point = stagePoint(event)
-  const inside =
-    point.x >= current.x && point.x <= current.x + current.w && point.y >= current.y && point.y <= current.y + current.h
-  frameDrag = {
-    mode: inside ? 'move' : 'create',
-    originX: point.x,
-    originY: point.y,
-    startX: point.x,
-    startY: point.y,
-    base: { x: current.x, y: current.y, w: current.w }
-  }
-  stage.setPointerCapture(event.pointerId)
-  stage.classList.add('is-dragging')
-}
-
-function onFrameMove(event: PointerEvent): void {
-  if (!frameDrag) return
-  const fit = artFit.value
-  if (!fit) return
-  const point = stagePoint(event)
-  const ratio = stageBox.value.h / stageBox.value.w
-  if (frameDrag.mode === 'move') {
-    commitMarquee({
-      x: frameDrag.base.x + (point.x - frameDrag.startX),
-      y: frameDrag.base.y + (point.y - frameDrag.startY),
-      w: frameDrag.base.w
-    })
-    return
-  }
-  // 框选：从按下的角向拖动方向张开，比例锁死为窗口比例
-  const dx = Math.abs(point.x - frameDrag.originX)
-  const dy = Math.abs(point.y - frameDrag.originY)
-  const w = Math.max(24, Math.max(dx, dy / ratio))
-  const h = w * ratio
-  commitMarquee({
-    x: point.x < frameDrag.originX ? frameDrag.originX - w : frameDrag.originX,
-    y: point.y < frameDrag.originY ? frameDrag.originY - h : frameDrag.originY,
-    w
-  })
-}
-
-function onFrameUp(event: PointerEvent): void {
-  if (!frameDrag) return
-  frameDrag = null
-  framingStage.value?.classList.remove('is-dragging')
-  framingStage.value?.releasePointerCapture?.(event.pointerId)
-}
-
-function onFrameWheel(event: WheelEvent): void {
-  const current = marquee.value
-  const fit = artFit.value
-  if (!current || !fit) return
-  const factor = event.deltaY < 0 ? 0.92 : 1.08
-  const w = Math.min(fit.w, Math.max(fit.w / 6, current.w * factor))
-  const h = (w * stageBox.value.h) / stageBox.value.w
-  commitMarquee({
-    x: current.x + (current.w - w) / 2,
-    y: current.y + (current.h - h) / 2,
-    w
-  })
-}
-
-function onFramingPreset(mode: 'fill' | 'fit' | 'center' | 'reset'): void {
-  const fit = artFit.value
-  const current = marquee.value
-  if (mode === 'reset' || !fit || !current) {
-    writeFraming(null)
-    return
-  }
-  const ratio = stageBox.value.h / stageBox.value.w
-  if (mode === 'fit') {
-    commitMarquee({ x: fit.ox, y: fit.oy, w: fit.w })
-    return
-  }
-  if (mode === 'center') {
-    commitMarquee({ x: fit.ox + (fit.w - current.w) / 2, y: fit.oy + (fit.h - current.h) / 2, w: current.w })
-    return
-  }
-  // 铺满：选框缩到"只要盖住整张素材"的最小窗口比例矩形
-  const w = Math.max(fit.w, fit.h / ratio)
-  const h = w * ratio
-  commitMarquee({ x: fit.ox + (fit.w - w) / 2, y: fit.oy + (fit.h - h) / 2, w })
 }
 
 const FONT_OPTIONS = [
@@ -915,15 +720,71 @@ async function purgeMissing(): Promise<void> {
               </button>
             </div>
             <div class="skin-toggles">
+              <div class="skin-group-head">
+                <span>装饰图层</span>
+                <span class="skin-group-note">只作用于当前皮肤；关掉总开关后整体退回纯色</span>
+              </div>
               <div class="row">
                 <div class="row-label">
                   <span>皮肤图案</span>
-                  <span class="row-hint">关掉后所有图层不挂载，皮肤退回纯色</span>
+                  <span class="row-hint">总开关。关掉后壁纸、纹样、前景都不挂载，皮肤退回纯色</span>
                 </div>
                 <el-switch
                   :model-value="settings.skinPatterns"
                   @update:model-value="(v: any) => patch('skinPatterns', !!v)"
                 />
+              </div>
+              <div class="row" :class="{ 'is-muted': !settings.skinPatterns }">
+                <div class="row-label">
+                  <span>图案动效</span>
+                  <span class="row-hint">无操作或 AI 生成时才动；关闭后壁纸与纹样全部静止</span>
+                </div>
+                <div
+                  class="appearance-segment"
+                  :class="{ 'is-disabled': !settings.skinPatterns }"
+                  role="radiogroup"
+                  aria-label="图案动效"
+                >
+                  <button
+                    v-for="opt in SKIN_MOTION_OPTIONS"
+                    :key="opt.value"
+                    type="button"
+                    :class="{ active: settings.skinMotion === opt.value }"
+                    :aria-checked="settings.skinMotion === opt.value"
+                    :disabled="!settings.skinPatterns"
+                    role="radio"
+                    @click="patch('skinMotion', opt.value)"
+                  >
+                    <span>{{ opt.label }}</span>
+                  </button>
+                </div>
+              </div>
+              <div class="row" :class="{ 'is-muted': !settings.skinPatterns }">
+                <div class="row-label">
+                  <span>前景装饰层</span>
+                  <span class="row-hint">压在文字之上的装饰（祥云、飞鸟等），会随鼠标轻微视差移动</span>
+                </div>
+                <div class="skin-framing-ctl">
+                  <button
+                    v-if="framingTarget"
+                    type="button"
+                    class="skin-text-btn"
+                    :disabled="!settings.skinPatterns || !settings.skinForeground"
+                    @click="openFraming"
+                  >
+                    <span>调整取景</span>
+                    <span class="skin-text-btn-num">{{ framingPercentLabel }}</span>
+                  </button>
+                  <el-switch
+                    :model-value="settings.skinForeground"
+                    :disabled="!settings.skinPatterns"
+                    @update:model-value="(v: any) => patch('skinForeground', !!v)"
+                  />
+                </div>
+              </div>
+              <div class="skin-group-head is-reading">
+                <span>阅读区</span>
+                <span class="skin-group-note">影响正文可读性，与装饰开关无关</span>
               </div>
               <div class="row">
                 <div class="row-label">
@@ -944,78 +805,17 @@ async function purgeMissing(): Promise<void> {
                   <span class="skin-slider-value">{{ readingPercent }}%</span>
                 </div>
               </div>
-              <div class="row">
-                <div class="row-label">
-                  <span>前景装饰层</span>
-                  <span class="row-hint">压在文字之上的装饰（祥云、飞鸟等），会随鼠标轻微视差移动</span>
-                </div>
-                <el-switch
-                  :model-value="settings.skinForeground"
-                  :disabled="!settings.skinPatterns"
-                  @update:model-value="(v: any) => patch('skinForeground', !!v)"
-                />
-              </div>
-              <div v-if="framingTarget" class="row">
-                <div class="row-label">
-                  <span>前景取景</span>
-                  <span class="row-hint">在缩略图上拖出方框，框里就是窗口看到的那一块；可以框到素材外面</span>
-                </div>
-                <div class="skin-slider">
-                  <span class="skin-slider-value">{{ framingZoomLabel }}</span>
-                </div>
-              </div>
-              <div v-if="framingTarget" class="skin-framing">
-                <div
-                  ref="framingStage"
-                  class="fr-stage"
-                  @pointerdown="onFrameDown"
-                  @pointermove="onFrameMove"
-                  @pointerup="onFrameUp"
-                  @pointercancel="onFrameUp"
-                  @wheel.prevent="onFrameWheel"
-                >
-                  <span class="fr-art" :style="framingArtStyle"></span>
-                  <span
-                    v-if="marquee"
-                    class="fr-marquee"
-                    :style="{
-                      left: `${marquee.x}px`,
-                      top: `${marquee.y}px`,
-                      width: `${marquee.w}px`,
-                      height: `${marquee.h}px`
-                    }"
-                  ></span>
-                </div>
-                <div class="fr-tools">
-                  <div class="fr-btns">
-                    <button type="button" @click="onFramingPreset('fit')">全选素材</button>
-                    <button type="button" @click="onFramingPreset('fill')">铺满窗口</button>
-                    <button type="button" @click="onFramingPreset('center')">居中</button>
-                    <button type="button" @click="onFramingPreset('reset')">复位</button>
-                  </div>
-                  <span class="fr-note">{{ framingHint }}</span>
-                </div>
-              </div>
-              <div class="row">
-                <div class="row-label">
-                  <span>图案动效</span>
-                  <span class="row-hint">闲置与生成时：只在无操作或 AI 生成中才动</span>
-                </div>
-                <div class="appearance-segment" role="radiogroup" aria-label="图案动效">
-                  <button
-                    v-for="opt in SKIN_MOTION_OPTIONS"
-                    :key="opt.value"
-                    type="button"
-                    :class="{ active: settings.skinMotion === opt.value }"
-                    :aria-checked="settings.skinMotion === opt.value"
-                    role="radio"
-                    @click="patch('skinMotion', opt.value)"
-                  >
-                    <span>{{ opt.label }}</span>
-                  </button>
-                </div>
-              </div>
             </div>
+            <SkinFramingDialog
+              v-if="framingTarget"
+              v-model:visible="framingOpen"
+              :assets="framingAssets"
+              :layer="framingTarget.layer"
+              :value="framingValue"
+              :aspect="framingAspect"
+              :wallpaper="framingWallpaper"
+              @save="onFramingSave"
+            />
           </div>
           <div class="theme-section">
             <div class="theme-section-head">
@@ -1731,6 +1531,18 @@ async function purgeMissing(): Promise<void> {
   color: var(--el-text-color-primary);
   font-weight: 600;
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12), 0 0 0 1px color-mix(in srgb, var(--md-border) 70%, transparent);
+}
+
+.appearance-segment.is-disabled {
+  opacity: 0.55;
+}
+
+.appearance-segment.is-disabled button,
+.appearance-segment.is-disabled button:hover {
+  background: transparent;
+  color: var(--el-text-color-secondary);
+  box-shadow: none;
+  cursor: not-allowed;
 }
 
 .workspace-layout-grid {
@@ -2750,100 +2562,88 @@ async function purgeMissing(): Promise<void> {
   text-align: right;
 }
 
-/* 前景取景：小画幅预览窗口本身，用来选素材的哪一块 */
-.skin-framing {
+/* 开关分组：装饰图层在上，阅读区在下，中间一条细分隔 */
+.skin-group-head {
   display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-  align-items: flex-end;
-  padding: 10px 12px 12px;
-  margin-top: 2px;
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 10px;
-  background: var(--el-fill-color-blank);
+  gap: 8px;
+  align-items: baseline;
+  padding: 2px 0 2px;
+  color: var(--md-text);
+  font-size: var(--md-font-caption);
+  font-weight: 600;
+  letter-spacing: 0.02em;
 }
 
-.fr-stage {
-  position: relative;
-  flex: 1 1 260px;
-  max-width: 340px;
-  aspect-ratio: 16 / 10;
-  overflow: hidden;
-  border-radius: 8px;
-  background: var(--el-fill-color);
-  cursor: grab;
-  touch-action: none;
-  user-select: none;
+.skin-group-head.is-reading {
+  padding-top: 14px;
+  margin-top: 10px;
+  border-top: 1px solid var(--el-border-color-lighter);
 }
 
-.fr-stage.is-dragging {
-  cursor: grabbing;
+.skin-group-note {
+  color: var(--md-text-soft);
+  font-size: var(--md-font-caption);
+  font-weight: 400;
+  letter-spacing: 0;
 }
 
-.fr-stage.is-static {
-  cursor: default;
+/* 组内每行给一点纵向呼吸，避免标签和下一行粘在一起 */
+.skin-toggles .row {
+  gap: 16px;
+  padding: 8px 0;
 }
 
-.fr-art {
-  position: absolute;
-  inset: 0;
-  display: block;
-  background-repeat: no-repeat;
-  background-position: center;
-  background-size: contain;
+.skin-toggles .row-label {
+  flex: 1 1 auto;
 }
 
-/* 选框：框内是窗口内容，框外用超大 box-shadow 压暗，一眼能看出取到哪一块 */
-.fr-marquee {
-  position: absolute;
-  border: 1.5px solid var(--el-color-primary);
-  border-radius: 2px;
-  box-shadow: 0 0 0 900px rgba(8, 6, 3, 0.52);
-  pointer-events: none;
+.skin-toggles .row-hint {
+  max-width: 400px;
 }
 
-.fr-marquee::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background-image:
-    linear-gradient(to right, color-mix(in srgb, var(--el-color-primary) 40%, transparent) 1px, transparent 1px),
-    linear-gradient(to bottom, color-mix(in srgb, var(--el-color-primary) 40%, transparent) 1px, transparent 1px);
-  background-size: 33.333% 33.333%;
-  opacity: 0.7;
+.skin-toggles .row > .row-label + * {
+  flex: 0 0 auto;
 }
 
-.fr-tools {
+/* 前景开关这一行：左「调整取景」文字按钮 + 右开关 */
+.skin-framing-ctl {
   display: flex;
   flex: 0 0 auto;
-  flex-direction: column;
-  gap: 6px;
-  align-items: flex-start;
+  gap: 10px;
+  align-items: center;
 }
 
-.fr-btns {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.fr-btns button {
-  padding: 4px 10px;
-  border: 1px solid var(--el-border-color);
-  border-radius: 7px;
-  background: var(--el-fill-color-blank);
-  color: var(--el-text-color-regular);
+.skin-text-btn {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--md-text-soft);
   font-size: var(--md-font-caption);
   cursor: pointer;
+  transition: color 0.15s, background 0.15s;
 }
 
-.fr-btns button:hover {
-  border-color: var(--el-color-primary);
-  color: var(--el-color-primary);
+.skin-text-btn:hover:not(:disabled) {
+  background: var(--el-fill-color-light);
+  color: var(--el-text-color-primary);
 }
 
-.fr-note {
+.skin-text-btn:disabled {
   color: var(--el-text-color-placeholder);
-  font-size: var(--md-font-caption);
+  cursor: not-allowed;
+}
+
+.skin-text-btn-num {
+  color: var(--el-text-color-placeholder);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 总开关关掉时，从属项整行变淡，一眼看出它现在无效 */
+.skin-toggles .row.is-muted {
+  opacity: 0.55;
 }
 </style>

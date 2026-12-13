@@ -2,10 +2,10 @@
   "format": "mdpad-skin/1",
   "id": "emperor",
   "name": "帝王金",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "author": "MdPad",
-  "description": "墨漆金龙 · 织锦回纹 · 御笔朱印",
-  "frameVeil": 0.72,
+  "description": "黑漆描金 · 织锦回纹 · 御笔朱印",
+  "frameVeil": 0.74,
   "layers": [
     {
       "id": "wallpaper",
@@ -88,13 +88,13 @@
       "parallax": 0.35
     },
     {
-      "id": "fg-dragon",
+      "id": "fg-stream",
       "plane": "foreground",
-      "asset": "assets/dragon-ascent.webp",
+      "asset": "assets/gold-stream.webp",
       "repeat": "no-repeat",
-      "size": "96% auto",
-      "position": "50% 46%",
-      "opacity": 0.35,
+      "size": "62% auto",
+      "position": "88% 88%",
+      "opacity": 0.14,
       "blend": "screen",
       "animate": "swim",
       "speed": 0.55,
@@ -208,7 +208,7 @@
           "repeat": "repeat-x",
           "size": "96px 28px",
           "position": "left center",
-          "opacity": 0.16,
+          "opacity": 0.13,
           "blend": "multiply"
         },
         {
@@ -219,20 +219,20 @@
           "repeat": "repeat-x",
           "size": "96px 28px",
           "position": "left center",
-          "opacity": 0.14,
+          "opacity": 0.11,
           "blend": "multiply"
         },
         {
-          "id": "fg-dragon",
+          "id": "fg-stream",
           "plane": "foreground",
-          "asset": "assets/dragon-ascent-light.webp",
+          "asset": "assets/gold-stream-light.webp",
           "repeat": "no-repeat",
-          "size": "96% auto",
-          "position": "50% 46%",
-          "opacity": 0.44,
-          "blend": "normal",
+          "size": "74% auto",
+          "position": "70% 100%",
+          "opacity": 0.16,
+          "blend": "multiply",
           "animate": "swim",
-          "speed": 0.55,
+          "speed": 0.5,
           "parallax": 0.9
         },
         {
