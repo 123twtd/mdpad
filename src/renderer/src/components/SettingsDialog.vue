@@ -166,9 +166,25 @@ function setReadingPercent(percent: number): void {
 }
 
 const readingHint = computed<string>(() => {
-  if (readingMaxPercent.value <= 0) return '当前皮肤没有底图，正文保持不透明'
-  if (readingPercent.value <= 0) return '0% 时不垫底图；往右拉能看见皮肤自己的壁纸'
-  return `正文上压着一层底色，透过它能看见皮肤壁纸；这套皮肤的可读性上限是 ${readingMaxPercent.value}%`
+  if (readingMaxPercent.value <= 0) return '这套皮肤没有壁纸，正文保持不透明'
+  if (readingPercent.value <= 0) return '0% 是纯色；往右能看到这套皮肤的壁纸'
+  return `这套皮肤最多 ${readingMaxPercent.value}%`
+})
+
+/** 当前皮肤的标志壁纸：直接铺在设置页顶部，换主题时第一眼就能看到它 */
+const activeSkinHero = computed<{ style: Record<string, string>; name: string; note: string } | null>(() => {
+  const skin = allSkins.value.find((item) => item.id === activeSkinId.value)
+  if (!skin) return null
+  const variant = variantOf(skin)
+  const layers = variant?.layers ?? []
+  const layer = layers.find((item) => item.plane === 'wallpaper') ?? layers[0]
+  const url = (layer ? skin.assets[layer.asset] : null) ?? skinThumb(skin)
+  if (!url) return null
+  return {
+    style: { backgroundImage: `url("${url}")` },
+    name: skin.name,
+    note: `${currentMode.value === 'dark' ? '深色' : '浅色'} · ${layers.length} 个图层`
+  }
 })
 
 const skinBusy = ref(false)
@@ -628,7 +644,7 @@ async function purgeMissing(): Promise<void> {
             <div class="theme-section-head theme-mode-head">
               <div>
                 <strong>皮肤</strong>
-                <span>随包 {{ bundledCount }} 套与导入的皮肤包都在这里；先选明暗模式，再挑一套配色或图案</span>
+                <span>随包 {{ bundledCount }} 套与导入的皮肤包</span>
               </div>
               <div class="appearance-segment" role="radiogroup" aria-label="外观模式">
                 <button
@@ -660,6 +676,12 @@ async function purgeMissing(): Promise<void> {
                   <AppIcon name="monitor" :size="13" /><span>跟随系统</span>
                 </button>
               </div>
+            </div>
+            <div v-if="activeSkinHero" class="skin-hero" :style="activeSkinHero.style">
+              <span class="skin-hero-copy">
+                <strong>{{ activeSkinHero.name }}</strong>
+                <span>{{ activeSkinHero.note }}</span>
+              </span>
             </div>
             <p v-if="fallbackNote" class="skin-empty">{{ fallbackNote }}</p>
             <div class="skin-gallery">
@@ -719,76 +741,73 @@ async function purgeMissing(): Promise<void> {
               </button>
             </div>
             <div class="skin-toggles">
-              <div class="skin-group-head">
-                <span>装饰图层</span>
-                <span class="skin-group-note">选了主题就自带图案；这里只调它的动效与取景</span>
-              </div>
-              <div class="row">
-                <div class="row-label">
-                  <span>图案动效</span>
-                  <span class="row-hint">无操作或 AI 生成时才动；关闭后壁纸与纹样全部静止</span>
-                </div>
-                <div class="appearance-segment" role="radiogroup" aria-label="图案动效">
-                  <button
-                    v-for="opt in SKIN_MOTION_OPTIONS"
-                    :key="opt.value"
-                    type="button"
-                    :class="{ active: settings.skinMotion === opt.value }"
-                    :aria-checked="settings.skinMotion === opt.value"
-                    role="radio"
-                    @click="patch('skinMotion', opt.value)"
-                  >
-                    <span>{{ opt.label }}</span>
-                  </button>
-                </div>
-              </div>
-              <div class="row row-stacked">
-                <div class="row-inline">
+              <section class="skin-group">
+                <div class="skin-group-head"><span>装饰</span></div>
+                <div class="row">
                   <div class="row-label">
-                    <span>前景装饰层</span>
-                    <span class="row-hint">压在文字之上的装饰（祥云、金尘等），随鼠标轻微视差</span>
+                    <span>图案动效</span>
+                    <span class="row-hint">闲置或 AI 生成时才动</span>
                   </div>
-                  <el-switch
-                    :model-value="settings.skinForeground"
-                    aria-label="前景装饰层"
-                    @update:model-value="(v: any) => patch('skinForeground', !!v)"
-                  />
+                  <div class="appearance-segment" role="radiogroup" aria-label="图案动效">
+                    <button
+                      v-for="opt in SKIN_MOTION_OPTIONS"
+                      :key="opt.value"
+                      type="button"
+                      :class="{ active: settings.skinMotion === opt.value }"
+                      :aria-checked="settings.skinMotion === opt.value"
+                      role="radio"
+                      @click="patch('skinMotion', opt.value)"
+                    >
+                      <span>{{ opt.label }}</span>
+                    </button>
+                  </div>
                 </div>
-                <div v-if="framingTarget" class="row-sub">
-                  <button
-                    type="button"
-                    class="skin-text-btn is-link"
-                    :disabled="!settings.skinForeground"
-                    @click="openFraming"
-                  >
-                    <span>调整这层的取景</span>
-                  </button>
-                  <span class="row-sub-note">打开后拖动选框，选它露出哪一块</span>
+                <div class="row row-stacked">
+                  <div class="row-inline">
+                    <div class="row-label">
+                      <span>前景装饰层</span>
+                      <span class="row-hint">压在文字之上，随鼠标轻微视差</span>
+                    </div>
+                    <el-switch
+                      :model-value="settings.skinForeground"
+                      aria-label="前景装饰层"
+                      @update:model-value="(v: any) => patch('skinForeground', !!v)"
+                    />
+                  </div>
+                  <div v-if="framingTarget" class="row-sub">
+                    <button
+                      type="button"
+                      class="skin-text-btn is-link"
+                      :disabled="!settings.skinForeground"
+                      @click="openFraming"
+                    >
+                      <span>调整这层的取景</span>
+                    </button>
+                  </div>
                 </div>
-              </div>
-              <div class="skin-group-head is-reading">
-                <span>阅读区</span>
-                <span class="skin-group-note">影响正文可读性，与装饰开关无关</span>
-              </div>
-              <div class="row">
-                <div class="row-label">
-                  <span>正文底下的图案浓度</span>
-                  <span class="row-hint">{{ readingHint }}</span>
+              </section>
+              <section class="skin-group">
+                <div class="skin-group-head"><span>阅读区</span></div>
+                <div class="row">
+                  <div class="row-label">
+                    <span>正文底下的图案浓度</span>
+                    <span class="row-hint">{{ readingHint }}</span>
+                  </div>
+                  <div class="skin-slider">
+                    <input
+                      type="range"
+                      min="0"
+                      :max="Math.max(readingMaxPercent, 1)"
+                      step="1"
+                      :value="readingPercent"
+                      :disabled="readingMaxPercent <= 0"
+                      aria-label="正文底下的图案浓度"
+                      @input="(e: Event) => setReadingPercent(Number((e.target as HTMLInputElement).value))"
+                    />
+                    <span class="skin-slider-value">{{ readingPercent }}%</span>
+                  </div>
                 </div>
-                <div class="skin-slider">
-                  <input
-                    type="range"
-                    min="0"
-                    :max="Math.max(readingMaxPercent, 1)"
-                    step="1"
-                    :value="readingPercent"
-                    :disabled="readingMaxPercent <= 0"
-                    aria-label="正文底下的图案浓度"
-                    @input="(e: Event) => setReadingPercent(Number((e.target as HTMLInputElement).value))"
-                  />
-                  <span class="skin-slider-value">{{ readingPercent }}%</span>
-                </div>
-              </div>
+              </section>
             </div>
             <SkinFramingDialog
               v-if="framingTarget"
@@ -2333,8 +2352,62 @@ async function purgeMissing(): Promise<void> {
 .skin-toggles {
   display: flex;
   flex-direction: column;
+  gap: 12px;
+  margin-top: 14px;
+}
+
+/* 每组一张卡：标题在卡内顶部，行与行之间用发丝线分开 */
+.skin-group {
+  padding: 2px 14px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 12px;
+  background: var(--el-bg-color);
+}
+
+.skin-group + .skin-group {
+  margin-top: 0;
+}
+
+/* 当前皮肤的壁纸横幅：换主题时第一眼看到的就是它 */
+.skin-hero {
+  position: relative;
+  height: 128px;
+  margin-top: 12px;
+  overflow: hidden;
+  border-radius: 12px;
+  background-position: center;
+  background-size: cover;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08);
+}
+
+.skin-hero::after {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0) 42%, rgba(0, 0, 0, 0.58) 100%);
+  content: '';
+}
+
+.skin-hero-copy {
+  position: absolute;
+  bottom: 12px;
+  left: 16px;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
   gap: 2px;
-  margin-top: 6px;
+  color: #fff;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.45);
+}
+
+.skin-hero-copy strong {
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.skin-hero-copy span {
+  font-size: var(--md-font-caption);
+  opacity: 0.85;
 }
 
 .skin-gallery {
@@ -2548,35 +2621,26 @@ async function purgeMissing(): Promise<void> {
   text-align: right;
 }
 
-/* 开关分组：装饰图层在上，阅读区在下，中间一条细分隔 */
+/* 组标题：小号字 + 字距，把层级交给卡片和发丝线 */
 .skin-group-head {
   display: flex;
   gap: 8px;
   align-items: baseline;
-  padding: 2px 0 2px;
-  color: var(--md-text);
-  font-size: var(--md-font-caption);
-  font-weight: 600;
-  letter-spacing: 0.02em;
-}
-
-.skin-group-head.is-reading {
-  padding-top: 14px;
-  margin-top: 10px;
-  border-top: 1px solid var(--el-border-color-lighter);
-}
-
-.skin-group-note {
+  padding: 11px 0 2px;
   color: var(--md-text-soft);
-  font-size: var(--md-font-caption);
-  font-weight: 400;
-  letter-spacing: 0;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
 }
 
 /* 组内每行给一点纵向呼吸，避免标签和下一行粘在一起 */
 .skin-toggles .row {
   gap: 16px;
-  padding: 8px 0;
+  padding: 10px 0;
+}
+
+.skin-toggles .row + .row {
+  border-top: 1px solid var(--md-line, var(--el-border-color-lighter));
 }
 
 .skin-toggles .row-label {
@@ -2611,17 +2675,6 @@ async function purgeMissing(): Promise<void> {
   align-items: center;
   margin-top: 6px;
   padding-left: 1px;
-}
-
-.row-sub-note {
-  color: var(--el-text-color-secondary);
-  font-size: var(--md-font-caption);
-}
-
-.row-sub-note::before {
-  content: '·';
-  margin-right: 6px;
-  color: var(--el-text-color-placeholder);
 }
 
 .skin-text-btn {

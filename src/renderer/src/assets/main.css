@@ -123,8 +123,8 @@
  * 三块各收成独立卡片，不再给整个 workspace-shell 套一层大边框。
  */
 .app-container.surface-rounded .app-body {
-  gap: 8px;
-  padding: 8px;
+  gap: 10px;
+  padding: 14px;
   background: var(--md-chrome-bg);
 }
 
