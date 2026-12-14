@@ -77,7 +77,8 @@ const crop = computed<Crop | null>(() => {
   const h = w / ASPECT.value
   const x = box.ox + (p.x / 100) * (box.w - w)
   const y = box.oy + (p.y / 100) * (box.h - h)
-  return { x, y, w, h }
+  // 回读旧设置时也要落在舞台内，避免历史 position 把选框推到看不见的地方
+  return clampCrop({ x, y, w, h })
 })
 
 const cropStyle = computed<Record<string, string>>(() => {
@@ -211,17 +212,25 @@ function previewArtStyle(item: SkinLayer): Record<string, string> {
   return layerArtStyle(item, canvasScale.value * scale, false)
 }
 
+/** 选框最大宽度：舞台可视区减去留边，保证把手和边框都露在外面 */
+function cropLimitW(): number {
+  const stageRect = stageBox.value
+  const pad = 20
+  return Math.max(48, Math.min(stageRect.w - pad * 2, (stageRect.h - pad * 2) * ASPECT.value))
+}
+
 function clampCrop(rect: Crop): Crop {
   const box = card.value
   if (!box) return rect
-  // 选框可以略大于素材（全选素材时包住整张图），但不能超出舞台
-  const maxW = Math.min(stageBox.value.w, Math.max(box.w, box.h * ASPECT.value))
-  const w = Math.min(maxW, Math.max(24, rect.w))
+  // 选框整块留在舞台可视区里（再留 20px 给把手），不会出现“框出去多少看不见”
+  const stageRect = stageBox.value
+  const pad = 20
+  const w = Math.min(cropLimitW(), Math.max(24, rect.w))
   const h = w / ASPECT.value
-  const xMin = Math.min(0, box.w - w)
-  const yMin = Math.min(0, box.h - h)
-  const x = Math.min(Math.max(xMin, rect.x), Math.max(0, box.w - w))
-  const y = Math.min(Math.max(yMin, rect.y), Math.max(0, box.h - h))
+  const loX = -box.x + pad
+  const loY = -box.y + pad
+  const x = Math.min(Math.max(loX, rect.x), Math.max(loX, stageRect.w - box.x - w - pad))
+  const y = Math.min(Math.max(loY, rect.y), Math.max(loY, stageRect.h - box.y - h - pad))
   return { x, y, w, h }
 }
 
@@ -433,8 +442,8 @@ function onWheel(event: WheelEvent): void {
   const cardRect = card.value
   if (!current || !box || !cardRect) return
   const factor = event.deltaY < 0 ? 0.92 : 1.08
-  const maxW = Math.min(stageBox.value.w, Math.max(box.w, box.h * ASPECT.value))
-  const w = Math.min(maxW, Math.max(box.w / 4, current.w * factor))
+  // 上限与 clampCrop 一致：框最大到舞台可视区，允许比素材大（窗口露出留白）
+  const w = Math.min(cropLimitW(), Math.max(box.w / 4, current.w * factor))
   const h = w / ASPECT.value
   commit({ x: current.x + (current.w - w) / 2, y: current.y + (current.h - h) / 2, w, h })
 }
@@ -471,6 +480,14 @@ function preset(mode: 'fit' | 'fill' | 'center' | 'reset'): void {
 const sizeLabel = computed<string>(() => {
   const current = crop.value
   return current ? `${Math.round((fit.value!.w / current.w) * 100)}%` : '—'
+})
+
+/** 框比素材大时，直接标出多出来的比例（素材没有铺满窗口的部分） */
+const outsideLabel = computed<string>(() => {
+  const art = fit.value
+  const current = crop.value
+  if (!art || !current || current.w <= art.w + 0.5) return ''
+  return `框比素材大 ${Math.round((current.w / art.w - 1) * 100)}%`
 })
 
 const aspectLabel = computed<string>(() => {
@@ -551,7 +568,7 @@ const HANDLES: Handle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
               <button type="button" @click="preset('fill')">铺满窗口</button>
               <button type="button" @click="preset('center')">居中</button>
               <button type="button" @click="preset('reset')">复位</button>
-              <span class="sfd-zoom">取景 {{ sizeLabel }}</span>
+              <span class="sfd-zoom">取景 {{ sizeLabel }}<span v-if="outsideLabel" class="sfd-extra"> · {{ outsideLabel }}</span></span>
             </div>
           </div>
           <aside class="sfd-aside">
@@ -828,6 +845,10 @@ const HANDLES: Handle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
   margin-left: auto;
   color: var(--el-text-color-secondary);
   font-size: var(--md-font-caption);
+}
+
+.sfd-extra {
+  color: var(--el-color-warning);
 }
 
 .sfd-aside {
