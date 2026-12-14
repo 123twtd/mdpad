@@ -419,10 +419,16 @@ const framingPercentLabel = computed<string>(() => {
 const framingOpen = ref(false)
 
 /** 选框比例锁死为主窗口内容区的宽高比：皮肤图层铺满整个窗口 */
-const framingAspect = computed<number>(() => {
-  const w = window.innerWidth || 1280
-  const h = window.innerHeight || 800
-  return w / Math.max(1, h)
+const framingViewport = computed<{ w: number; h: number }>(() => ({
+  w: window.innerWidth || 1280,
+  h: window.innerHeight || 800
+}))
+const framingAspect = computed<number>(() => framingViewport.value.w / Math.max(1, framingViewport.value.h))
+
+const framingLayers = computed<SkinLayer[]>(() => {
+  const target = framingTarget.value
+  if (!target) return []
+  return target.skin.variants[currentMode.value]?.layers ?? []
 })
 
 const framingAssets = computed<Record<string, string>>(() => framingTarget.value?.skin.assets ?? {})
@@ -810,9 +816,11 @@ async function purgeMissing(): Promise<void> {
               v-if="framingTarget"
               v-model:visible="framingOpen"
               :assets="framingAssets"
+              :layers="framingLayers"
               :layer="framingTarget.layer"
               :value="framingValue"
               :aspect="framingAspect"
+              :viewport="framingViewport"
               :wallpaper="framingWallpaper"
               @save="onFramingSave"
             />

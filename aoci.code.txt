@@ -4,7 +4,7 @@
 .gitattributes[FC5T]: F:固定仓库文本文件的 LF 行尾，保证 AOCI 基线字节跨平台一致 | R:- | A:- | S:任何 autocrlf 重写都会让整棵树的源码指纹漂移，不能删掉 * text=auto eol=lf
 .gitignore[FC5T]: F:排除构建产物、安装包、日志、本地测试残留与 AOCI/恢复目录 | R:- | A:- | S:out/、release/、dist/、.recover/、.aoci/、resources/python/ 与 tests/.artifacts 是生成或运行资产，不得入库
 AGENTS.md[SQ5S]: F:规定 AOCI 在本仓库的接入、认知读取和任务收尾规则 | R:- | A:- | S:AOCI 规则块由 init 维护；不要手改 aoci.txt 或 aoci.code.txt，语义写入走 aoci_maintain 与 aoci_update_entry
-CHANGELOG.md[SV4L]: F:按版本倒序记录 MdPad 的功能、交互、缺陷修复与验证；1.8.0-alpha.26 记取景舞台改为真背景现场合成、撤掉右侧小预览 | R:code:package.json | A:- | S:最新版本置顶并与 package.json 版本同步；只写用户可见行为、取舍理由与验证结果
+CHANGELOG.md[SV4L]: F:按版本倒序记录 MdPad 的功能、交互、缺陷修复与验证；1.8.0-alpha.26 记取景改为固定画布加移动选框、右侧预览回归 | R:code:package.json | A:- | S:最新版本置顶并与 package.json 版本同步；只写用户可见行为、取舍理由与验证结果
 LICENSE[SZ2T]: F:声明 MdPad 以 MIT 许可证发布 | R:- | A:- | S:-
 README.md[SG8S]: F:介绍 MdPad 的编辑预览、图片、三段式侧栏、Windows 集成、AI 工作台、CLI 主代理与写入审查、六档权限、上下文预算条、原生 Office 生成、构建入口与数据位置，并标注未实现边界 | R:code:package.json,code:CHANGELOG.md,code:docs/MdPad-侧栏信息架构与交互规范.md | A:- | S:README 描述能力边界不定义实现，冲突以源码和 CHANGELOG 为准；侧栏为 AI 对话/分类/历史记录三段，折叠固定 34px，跨折叠仍可调比例；运行内核不再有全局开关，/agent 选 CLI 专家才走外部 CLI，模型条禁用；外部 CLI 用宿主 MCP 获得清单/询问/记忆/工作区工具，写入走审批桥并在退出前发 diff 进入修改审查；运行中切模型仅内核生效；子代理授权全不勾选即无授权；原生 Office 覆盖需 overwrite
 THIRD_PARTY_NOTICES.md[SV3S]: F:汇总随 MdPad 分发的第三方依赖、字体、素材与内置 Python 运行时许可证 | R:code:package.json,code:package-lock.json,code:licenses/OFL-1.1.txt,code:resources/python/LICENSE.txt | A:- | S:发布安装包必须保留本文件、licenses/ 与 Python LICENSE，不能只留在仓库
@@ -114,7 +114,7 @@ OfficeDocumentPane.vue[AU8L]: F:Office/PDF 选项卡只读预览：Word/PPT/Exce
 UpdateDialog.vue[AU6L]: F:版本与更新弹窗：展示当前/最新版本、Release 说明与随包 CHANGELOG，支持检查、跳过与打开发布页 | R:code:src/main/updateChecker.ts,code:src/shared/types.ts,code:src/renderer/src/store.ts | A:- | S:Markdown 禁止 HTML 直出；只允许 http(s) 链接走系统浏览器；更新内容与完整日志分开；有更新才显示下载与跳过；检查失败必须显示错误，不能伪装成最新；跳过只记版本不自动安装
 ProjectDeleteDialog.vue[AU6S]: F:删除项目对话框：三选一处理项目内对话——全部删除、迁移到其他项目、导出 ZIP 后删除；含目标项目下拉、忙碌态与确认 | R:code:src/renderer/src/aiWorkspace.ts,code:src/shared/types.ts,code:src/renderer/src/components/AiSidebar.vue,code:src/renderer/src/components/AiProjectDialog.vue | A:confirmDelete | S:迁移目标排除当前项目，无其他项目时禁用迁移；导出模式由主进程弹保存框，取消返回 null 时保持对话框；只有成功结果才 emit deleted 并关闭；busy 期间禁止重复确认；导出失败项目与对话保留
 DiffCompareDialog.vue[AU7L]: F:AI 修改审查的标准 unified diff 弹层，支持并排/统一视图、@@ hunk 头、3 行上下文、双行号、统计、逐处定位与复制 unified | R:code:src/renderer/src/lib/diffReview.ts,code:src/renderer/src/components/EditorPane.vue,code:src/shared/diffHunks.ts | A:- | S:仅读 props.review；displayHunks 由 buildDiffDisplay 生成，oldStart 由 diffHunks 计算；并排按行配对，统一显示 +/- 与双行号；复制 unified 拼 ---/+++ 与全部 hunk；关闭只 emit close，接受/拒绝仍由 EditorPane 调 diffReview；Teleport 锁滚动
-SkinFramingDialog.vue[AU7L]: F:独立的前景取景裁剪窗：大舞台上的八把手选框即主窗口，框内按真壁纸、透明度和混合模式现场合成；框可伸到素材外，确认后把 size/position 写回设置 | R:code:src/renderer/src/components/SettingsDialog.vue,code:src/shared/types.ts | A:update:visible,save | S:框内必须就是主窗口最终合成，不是素材示意图；size<100% 时舞台素材同比缩小，否则窗口框大于舞台、把手抓不到；px/关键字定位无可靠反推，parsePosition 回落 50%
+SkinFramingDialog.vue[AU7L]: F:独立前景取景窗：左侧固定画布上摆八把手选框，拖框只动选框；右侧 220px 预览是画布的选框裁剪副本，确认写回 size/position | R:code:src/renderer/src/components/SettingsDialog.vue,code:src/shared/types.ts | A:update:visible,save | S:画布必须固定、只有选框随拖拽移动；目标素材按完整尺寸绘制；预览必须用同一画布裁剪而不是重新排版，否则背景图案和选区对不上；px/关键字定位回落 50%
 
 ===F:/WorkSpace/03_vibe_apptools/MdPad/src/renderer/src/lib/===
 editorCompartments.ts[CU3T]: F:提供编辑器自动换行与 Tab 宽度的共享 CodeMirror Compartment | R:- | A:wrapCompartment,tabSizeCompartment | S:Compartment 必须模块级共享，组件内新建会让旧 EditorState 配置失效

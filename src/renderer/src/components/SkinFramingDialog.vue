@@ -17,9 +17,12 @@ type Handle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w'
 const props = defineProps<{
   visible: boolean
   assets: Record<string, string>
+  layers: SkinLayer[]
   layer: SkinLayer | null
   value: SkinLayerFraming | null
   aspect: number
+  /** 主窗口内容区的实际像素尺寸：舞台按这个尺寸等比缩成一扇小窗 */
+  viewport: { w: number; h: number }
   wallpaper: string | null
 }>()
 
@@ -90,32 +93,114 @@ const cropStyle = computed<Record<string, string>>(() => {
   }
 })
 
-/** 框内就是主窗口：底图按 cover 铺满，前景按真实透明度和混合模式叠上去，框外只是取景余量 */
-const windowWallStyle = computed<Record<string, string>>(() => {
-  if (!props.wallpaper) return {} as Record<string, string>
+/** 全部装饰层（框架层单独贴在侧栏/标题/状态栏，不在取景舞台里重复） */
+const sceneLayers = computed<SkinLayer[]>(() => props.layers.filter((item) => item.plane !== 'frame'))
+
+/** 固定画布：一扇完整窗口，盖住整个舞台，选框在它上面移动 */
+const card = computed<{ x: number; y: number; w: number; h: number } | null>(() => {
+  const { w: sw, h: sh } = stageBox.value
+  if (!sw || !sh) return null
+  const w = Math.max(sw, sh * ASPECT.value)
+  const h = w / ASPECT.value
+  return { x: (sw - w) / 2, y: (sh - h) / 2, w, h }
+})
+
+const canvasStyle = computed<Record<string, string>>(() => {
+  const box = card.value
+  if (!box) return {} as Record<string, string>
   return {
-    backgroundImage: `url("${props.wallpaper}")`,
-    backgroundSize: 'cover',
-    backgroundPosition: 'center'
+    left: `${box.x}px`,
+    top: `${box.y}px`,
+    width: `${box.w}px`,
+    height: `${box.h}px`
   }
 })
 
-const windowArtStyle = computed<Record<string, string>>(() => {
-  const target = props.layer
-  const url = target ? props.assets[target.asset] : ''
-  const box = fit.value
+const canvasScale = computed<number>(() => {
+  const box = card.value
+  const vp = props.viewport
+  return box && vp.w ? box.w / vp.w : 1
+})
+
+/** 右侧最终预览固定 220px 宽：把左侧画布的选框区域原样裁过来 */
+const PREVIEW_W = 220
+const previewScale = computed<number>(() => {
   const rect = crop.value
-  if (!target || !url || !box || !rect) return {} as Record<string, string>
+  return rect && rect.w ? PREVIEW_W / rect.w : 1
+})
+
+const previewCanvasStyle = computed<Record<string, string>>(() => {
+  const box = card.value
+  const rect = crop.value
+  if (!box || !rect) return {} as Record<string, string>
+  const scale = previewScale.value
   return {
-    left: `${box.ox - rect.x}px`,
-    top: `${box.oy - rect.y}px`,
-    width: `${box.w}px`,
-    height: `${box.h}px`,
-    backgroundImage: `url("${url}")`,
-    opacity: String(target.opacity),
-    mixBlendMode: target.blend === 'normal' ? 'normal' : target.blend
+    left: `${round((box.x - rect.x) * scale)}px`,
+    top: `${round((box.y - rect.y) * scale)}px`,
+    width: `${round(box.w * scale)}px`,
+    height: `${round(box.h * scale)}px`
   }
 })
+
+function scalePx(value: string, scale: number): string {
+  if (!value || scale === 1) return value
+  return value.replace(/(-?\d+(?:\.\d+)?)px/g, (_, raw: string) => `${round(Number(raw) * scale)}px`)
+}
+
+function layerHostStyle(item: SkinLayer): Record<string, string> {
+  return {
+    '--md-layer-opacity': String(item.opacity),
+    '--md-layer-blend': item.blend || 'normal',
+    '--md-layer-depth': '0'
+  }
+}
+
+function layerArtStyle(item: SkinLayer, scale: number, useDraft = true): Record<string, string> {
+  const url = props.assets[item.asset]
+  if (!url) return {} as Record<string, string>
+  const draftValue = useDraft && item.id === props.layer?.id ? draft.value : null
+  return {
+    backgroundImage: `url("${url}")`,
+    backgroundRepeat: item.repeat,
+    backgroundSize: scalePx(draftValue?.size || item.size, scale),
+    backgroundPosition: scalePx(draftValue?.position || item.position, scale)
+  }
+}
+
+/** 画布上的目标素材固定在自己的完整尺寸上；选框才是变量，拖框时素材不动 */
+function canvasArtStyle(item: SkinLayer): Record<string, string> {
+  const url = props.assets[item.asset]
+  if (!url) return {} as Record<string, string>
+  const box = fit.value
+  const cardRect = card.value
+  if (item.id === props.layer?.id && box && cardRect) {
+    return {
+      backgroundImage: `url("${url}")`,
+      backgroundRepeat: 'no-repeat',
+      backgroundSize: `${round(box.w)}px ${round(box.h)}px`,
+      backgroundPosition: `${round(box.ox - cardRect.x)}px ${round(box.oy - cardRect.y)}px`
+    }
+  }
+  return layerArtStyle(item, canvasScale.value, false)
+}
+
+/** 预览是左侧画布的裁剪副本：同一套图层、同样的相对坐标，只整体缩放 */
+function previewArtStyle(item: SkinLayer): Record<string, string> {
+  const url = props.assets[item.asset]
+  if (!url) return {} as Record<string, string>
+  const box = fit.value
+  const cardRect = card.value
+  const scale = previewScale.value
+  if (item.id === props.layer?.id && box && cardRect) {
+    return {
+      backgroundImage: `url("${url}")`,
+      backgroundRepeat: 'no-repeat',
+      backgroundSize: `${round(box.w * scale)}px ${round(box.h * scale)}px`,
+      backgroundPosition: `${round((box.ox - cardRect.x) * scale)}px ${round((box.oy - cardRect.y) * scale)}px`
+    }
+  }
+  return layerArtStyle(item, canvasScale.value * scale, false)
+}
 
 function clampCrop(rect: Crop): Crop {
   const box = fit.value
@@ -402,11 +487,15 @@ const HANDLES: Handle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
       <div class="sfd-panel" role="dialog" aria-modal="true" aria-label="调整前景取景">
         <header class="sfd-head">
           <span class="sfd-title">调整前景取景</span>
-          <span class="sfd-sub">框内即主窗口实际效果 · 比例锁定 {{ aspectLabel }}</span>
+          <span class="sfd-sub">画布固定，拖动选框取景 · 比例锁定 {{ aspectLabel }}</span>
           <button type="button" class="sfd-close" aria-label="关闭" @click="close">✕</button>
         </header>
         <div class="sfd-body">
           <div class="sfd-stage-wrap">
+            <div class="sfd-stage-head">
+              <span>取景区</span>
+              <span class="sfd-stage-hint">拖动选框选择区域，画布保持不动</span>
+            </div>
             <div
               ref="stage"
               class="sfd-stage"
@@ -416,9 +505,21 @@ const HANDLES: Handle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
               @pointercancel="onUp"
               @wheel.prevent="onWheel"
             >
-              <span v-if="crop" class="sfd-window" :style="cropStyle" aria-hidden="true">
-                <span class="sfd-window-wall" :style="windowWallStyle"></span>
-                <span class="sfd-window-art" :style="windowArtStyle"></span>
+              <span v-if="card" class="sfd-canvas" :style="canvasStyle" aria-hidden="true">
+                <span
+                  v-for="item in sceneLayers"
+                  :key="item.id"
+                  class="md-skin-layer"
+                  :data-layer-id="item.id"
+                  :style="layerHostStyle(item)"
+                >
+                  <span
+                    class="md-skin-layer-art"
+                    :class="{ 'is-animated': item.animate !== 'none' }"
+                    :data-animate="item.animate"
+                    :style="canvasArtStyle(item)"
+                  ></span>
+                </span>
               </span>
               <span v-if="crop" class="sfd-crop" :style="cropStyle">
                 <span
@@ -438,9 +539,31 @@ const HANDLES: Handle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
               <span class="sfd-zoom">取景 {{ sizeLabel }}</span>
             </div>
             <p class="sfd-note">
-              框内就是主窗口的实际合成：真底图铺满，前景按真实透明度和混合模式叠上去。拖框内平移，拖八个把手改边（比例锁定为主窗口比例）；把框拖到素材外，窗口里多出的部分是透明的，会直接露出底图。
+              左侧是固定画布，拖框才是在取景，画布和素材不会跟着框走；右侧按主窗口大小预览框内选区。拖框内移动选框，拖八个把手改边（比例锁定为主窗口比例）；把框拖到素材外，窗口里多出的部分是透明的，会直接露出底图。
             </p>
           </div>
+          <aside class="sfd-aside">
+            <span class="sfd-aside-title">实际预览</span>
+            <div class="sfd-preview" :style="{ aspectRatio: String(ASPECT) }">
+              <span class="sfd-preview-canvas" :style="previewCanvasStyle">
+                <span
+                  v-for="item in sceneLayers"
+                  :key="item.id"
+                  class="md-skin-layer"
+                  :data-layer-id="item.id"
+                  :style="layerHostStyle(item)"
+                >
+                  <span
+                    class="md-skin-layer-art"
+                    :class="{ 'is-animated': item.animate !== 'none' }"
+                    :data-animate="item.animate"
+                    :style="previewArtStyle(item)"
+                  ></span>
+                </span>
+              </span>
+            </div>
+            <span class="sfd-aside-hint">皮肤全部装饰层的最终合成；左侧多出的网格只是取景余量，不会出现在窗口里。</span>
+          </aside>
         </div>
         <footer class="sfd-foot">
           <button type="button" class="sfd-btn" @click="close">取消</button>
@@ -513,9 +636,10 @@ const HANDLES: Handle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
 }
 
 .sfd-body {
-  display: flex;
+  display: grid;
   flex: 1;
-  flex-direction: column;
+  grid-template-columns: minmax(0, 1fr) 220px;
+  gap: 16px;
   min-height: 0;
   padding: 14px 16px;
   overflow: auto;
@@ -523,25 +647,34 @@ const HANDLES: Handle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
 
 .sfd-stage-wrap {
   display: flex;
-  flex: 1;
   flex-direction: column;
   gap: 10px;
   min-width: 0;
 }
 
+.sfd-stage-head {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  color: var(--el-text-color-secondary);
+  font-size: var(--md-font-caption);
+}
+
+.sfd-stage-hint {
+  color: var(--el-text-color-placeholder);
+}
+
 .sfd-stage {
   position: relative;
-  height: 460px;
+  height: 420px;
   overflow: hidden;
   border-radius: 10px;
   background-color: var(--el-fill-color);
   background-image:
-    linear-gradient(45deg, rgba(128, 128, 128, 0.16) 25%, transparent 25%),
-    linear-gradient(-45deg, rgba(128, 128, 128, 0.16) 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, rgba(128, 128, 128, 0.16) 75%),
-    linear-gradient(-45deg, transparent 75%, rgba(128, 128, 128, 0.16) 75%);
-  background-size: 18px 18px;
-  background-position: 0 0, 0 9px, 9px -9px, -9px 0;
+    linear-gradient(rgba(128, 128, 128, 0.1) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(128, 128, 128, 0.1) 1px, transparent 1px);
+  background-size: 24px 24px;
+  background-position: 0 0, 0 0;
   cursor: crosshair;
   touch-action: none;
   user-select: none;
@@ -551,32 +684,18 @@ const HANDLES: Handle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
   cursor: grabbing;
 }
 
-/* 框内就是主窗口：底图 + 这一层按真实透明度/混合模式合成，框外只是取景余量 */
-.sfd-window {
+/* 固定画布：完整一扇窗口，选框在它上面移动 */
+.sfd-canvas {
   position: absolute;
-  z-index: 1;
+  z-index: 0;
   display: block;
   overflow: hidden;
+  border-radius: 2px;
   background: var(--el-fill-color);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.08),
+    0 10px 34px rgba(0, 0, 0, 0.18);
   isolation: isolate;
-  pointer-events: none;
-}
-
-.sfd-window-wall {
-  position: absolute;
-  inset: 0;
-  display: block;
-  background-repeat: no-repeat;
-  background-position: center;
-  pointer-events: none;
-}
-
-.sfd-window-art {
-  position: absolute;
-  display: block;
-  background-repeat: no-repeat;
-  background-size: 100% 100%;
   pointer-events: none;
 }
 
@@ -687,6 +806,42 @@ const HANDLES: Handle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
 
 .sfd-note {
   margin: 0;
+  color: var(--el-text-color-placeholder);
+  font-size: var(--md-font-caption);
+  line-height: 1.6;
+}
+
+.sfd-aside {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sfd-aside-title {
+  color: var(--el-text-color-secondary);
+  font-size: var(--md-font-caption);
+}
+
+.sfd-preview {
+  position: relative;
+  width: 220px;
+  overflow: hidden;
+  border-radius: 8px;
+  border: 1px solid var(--el-border-color-lighter);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.12);
+  isolation: isolate;
+  background: var(--el-fill-color);
+}
+
+.sfd-preview-canvas {
+  position: absolute;
+  display: block;
+  overflow: visible;
+  isolation: isolate;
+}
+
+.sfd-aside-hint {
   color: var(--el-text-color-placeholder);
   font-size: var(--md-font-caption);
   line-height: 1.6;
