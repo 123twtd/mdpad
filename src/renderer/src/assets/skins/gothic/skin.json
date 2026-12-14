@@ -1,90 +1,93 @@
 {
   "format": "mdpad-skin/1",
   "id": "gothic",
-  "name": "哥特黑金",
-  "version": "1.2.0",
+  "name": "饕餮",
+  "version": "3.0.0",
   "author": "MdPad",
-  "description": "墨黑 · 玫瑰窗 · 尖拱饰带",
+  "description": "《山海经》狍鸮 · 青铜兽面 · 云雷回纹 · 金线错镂",
   "frameVeil": 0.7,
   "layers": [
     {
       "id": "wallpaper",
       "plane": "wallpaper",
-      "asset": "assets/wallpaper.webp",
+      "asset": "assets/wallpaper-light.webp",
       "size": "cover",
       "position": "center",
       "repeat": "no-repeat",
-      "opacity": 0.9
+      "opacity": 0.62,
+      "animate": "drift",
+      "speed": 0.5,
+      "parallax": 0.2
     },
     {
-      "id": "title-tracery",
+      "id": "title-leiwen",
       "plane": "foreground",
-      "asset": "assets/tracery.svg",
+      "asset": "assets/leiwen-band.svg",
       "repeat": "repeat-x",
-      "size": "180px 52px",
+      "size": "32px 32px",
       "position": "left top",
-      "opacity": 0.1
+      "opacity": 0.12
     },
     {
-      "id": "rose",
+      "id": "taotie",
       "plane": "foreground",
-      "asset": "assets/rose-window.webp",
-      "size": "480px 480px",
-      "position": "right -70px bottom -90px",
+      "asset": "assets/taotie.webp",
+      "size": "440px 440px",
+      "position": "right 18px bottom 18px",
       "repeat": "no-repeat",
-      "opacity": 0.3,
+      "opacity": 0.13,
       "parallax": 1,
       "animate": "breathe",
       "speed": 0.5
     },
     {
-      "id": "status-tracery",
+      "id": "status-leiwen",
       "plane": "foreground",
-      "asset": "assets/tracery.svg",
+      "asset": "assets/leiwen-band.svg",
       "repeat": "repeat-x",
-      "size": "180px 52px",
+      "size": "32px 32px",
       "position": "left bottom",
-      "opacity": 0.09
+      "opacity": 0.1
     },
     {
-      "id": "empty-rose",
+      "id": "empty-leiwen",
       "plane": "frame",
       "target": "empty-state",
-      "asset": "assets/rose-window.webp",
-      "repeat": "no-repeat",
-      "size": "320px 320px",
-      "position": "center",
-      "opacity": 0.1
+      "asset": "assets/leiwen-band.svg",
+      "repeat": "repeat",
+      "size": "48px 48px",
+      "opacity": 0.08
     }
   ],
   "variants": {
-    "dark": {
+    "light": {
       "colors": {
-        "chrome": "#0b0907",
-        "sidebar": "#120f0b",
-        "surface": "#19150f",
-        "editor": "#0c0a08",
-        "accent": "#cfa861"
+        "chrome": "#ebe4d4",
+        "sidebar": "#e0d8c4",
+        "surface": "#f7f2e4",
+        "editor": "#f4eedf",
+        "accent": "#7a5c1b"
       },
       "tint": [
-        36,
-        0.22
+        43,
+        0.2
       ],
       "fx": "book"
     },
-    "light": {
+    "dark": {
       "colors": {
-        "chrome": "#f5f4f2",
-        "sidebar": "#efece9",
-        "surface": "#fcfbfb",
-        "editor": "#f8f7f6",
-        "accent": "#8d6a2b"
+        "chrome": "#0a0806",
+        "sidebar": "#100d09",
+        "surface": "#17130e",
+        "editor": "#0b0907",
+        "accent": "#c9a227"
       },
       "tint": [
-        36,
-        0.22
+        43,
+        0.2
       ],
       "fx": "book",
+      "frameVeil": 0.86,
       "layers": [
         {
           "id": "wallpaper",
@@ -93,49 +96,49 @@
           "size": "cover",
           "position": "center",
           "repeat": "no-repeat",
+          "opacity": 0.7,
+          "animate": "drift",
+          "speed": 0.5,
+          "parallax": 0.2
+        },
+        {
+          "id": "title-leiwen",
+          "plane": "foreground",
+          "asset": "assets/leiwen-band-pale.svg",
+          "repeat": "repeat-x",
+          "size": "32px 32px",
+          "position": "left top",
           "opacity": 0.14
         },
         {
-          "id": "title-tracery",
+          "id": "taotie",
           "plane": "foreground",
-          "asset": "assets/tracery.svg",
-          "repeat": "repeat-x",
-          "size": "180px 52px",
-          "position": "left top",
-          "opacity": 0.1
-        },
-        {
-          "id": "rose",
-          "plane": "foreground",
-          "asset": "assets/rose-window.webp",
-          "size": "480px 480px",
-          "position": "right -70px bottom -90px",
+          "asset": "assets/taotie.webp",
+          "size": "440px 440px",
+          "position": "right 18px bottom 18px",
           "repeat": "no-repeat",
-          "opacity": 0.16,
-          "blend": "multiply",
+          "opacity": 0.19,
           "parallax": 1,
           "animate": "breathe",
           "speed": 0.5
         },
         {
-          "id": "status-tracery",
+          "id": "status-leiwen",
           "plane": "foreground",
-          "asset": "assets/tracery.svg",
+          "asset": "assets/leiwen-band-pale.svg",
           "repeat": "repeat-x",
-          "size": "180px 52px",
+          "size": "32px 32px",
           "position": "left bottom",
-          "opacity": 0.09
+          "opacity": 0.12
         },
         {
-          "id": "empty-rose",
+          "id": "empty-leiwen",
           "plane": "frame",
           "target": "empty-state",
-          "asset": "assets/rose-window.webp",
-          "repeat": "no-repeat",
-          "size": "320px 320px",
-          "position": "center",
-          "opacity": 0.08,
-          "blend": "multiply"
+          "asset": "assets/leiwen-band-pale.svg",
+          "repeat": "repeat",
+          "size": "48px 48px",
+          "opacity": 0.08
         }
       ]
     }

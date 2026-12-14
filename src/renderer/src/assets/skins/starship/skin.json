@@ -1,141 +1,146 @@
 {
   "format": "mdpad-skin/1",
   "id": "starship",
-  "name": "星舰指挥舱",
-  "version": "1.2.0",
+  "name": "烛龙",
+  "version": "3.0.0",
   "author": "MdPad",
-  "description": "深空蓝 · 舰体线稿 · HUD 刻度带",
+  "description": "《山海经》章尾山 · 星晷璇玑 · 赤龙衔火 · 昼夜一线",
   "frameVeil": 0.7,
   "layers": [
     {
       "id": "wallpaper",
       "plane": "wallpaper",
-      "asset": "assets/wallpaper.webp",
+      "asset": "assets/wallpaper-light.webp",
       "size": "cover",
-      "position": "center",
+      "position": "center 40%",
       "repeat": "no-repeat",
-      "opacity": 0.9
+      "opacity": 0.9,
+      "animate": "drift",
+      "speed": 0.35,
+      "parallax": 0.2
     },
     {
-      "id": "title-hud",
+      "id": "title-gui",
       "plane": "foreground",
-      "asset": "assets/hud-band.svg",
+      "asset": "assets/gui-band.svg",
       "repeat": "repeat-x",
-      "size": "200px 20px",
+      "size": "240px 40px",
       "position": "left top",
-      "opacity": 0.1
+      "opacity": 0.16
     },
     {
-      "id": "cruiser",
+      "id": "dragon",
       "plane": "foreground",
-      "asset": "assets/cruiser.webp",
-      "size": "620px 620px",
-      "position": "right -110px bottom -70px",
+      "asset": "assets/dragon.webp",
+      "size": "1080px 648px",
+      "position": "right -150px bottom -90px",
       "repeat": "no-repeat",
-      "opacity": 0.22,
+      "opacity": 0.16,
       "parallax": 1,
       "animate": "float",
-      "speed": 0.35
+      "speed": 0.6
     },
     {
-      "id": "status-hud",
+      "id": "status-gui",
       "plane": "foreground",
-      "asset": "assets/hud-band.svg",
+      "asset": "assets/gui-band.svg",
       "repeat": "repeat-x",
-      "size": "200px 20px",
+      "size": "240px 40px",
       "position": "left bottom",
-      "opacity": 0.09
+      "opacity": 0.12
     },
     {
-      "id": "empty-cruiser",
+      "id": "empty-gui",
       "plane": "frame",
       "target": "empty-state",
-      "asset": "assets/cruiser.webp",
+      "asset": "assets/gui-band.svg",
       "repeat": "no-repeat",
-      "size": "420px 420px",
+      "size": "480px 80px",
       "position": "center",
-      "opacity": 0.09
+      "opacity": 0.12
     }
   ],
   "variants": {
-    "dark": {
-      "colors": {
-        "chrome": "#050b18",
-        "sidebar": "#091326",
-        "surface": "#0e1a30",
-        "editor": "#060d1c",
-        "accent": "#6fc3ff"
-      },
-      "tint": [
-        212,
-        0.28
-      ],
-      "fx": "hud"
-    },
     "light": {
       "colors": {
-        "chrome": "#f2f3f5",
-        "sidebar": "#e9ecef",
-        "surface": "#fbfbfc",
-        "editor": "#f6f7f8",
-        "accent": "#1a679e"
+        "chrome": "#eeece5",
+        "sidebar": "#e4e2d8",
+        "surface": "#f9f8f2",
+        "editor": "#f6f5ee",
+        "accent": "#a9542e"
       },
       "tint": [
-        212,
-        0.28
+        30,
+        0.16
       ],
-      "fx": "hud",
+      "fx": "glow"
+    },
+    "dark": {
+      "colors": {
+        "chrome": "#05070d",
+        "sidebar": "#090d17",
+        "surface": "#0d1420",
+        "editor": "#060910",
+        "accent": "#d7a25c"
+      },
+      "tint": [
+        38,
+        0.2
+      ],
+      "fx": "glow",
+      "frameVeil": 0.86,
       "layers": [
         {
           "id": "wallpaper",
           "plane": "wallpaper",
           "asset": "assets/wallpaper.webp",
           "size": "cover",
-          "position": "center",
+          "position": "center 40%",
           "repeat": "no-repeat",
-          "opacity": 0.16
+          "opacity": 0.95,
+          "animate": "drift",
+          "speed": 0.35,
+          "parallax": 0.2
         },
         {
-          "id": "title-hud",
+          "id": "title-gui",
           "plane": "foreground",
-          "asset": "assets/hud-band.svg",
+          "asset": "assets/gui-band.svg",
           "repeat": "repeat-x",
-          "size": "200px 20px",
+          "size": "240px 40px",
           "position": "left top",
-          "opacity": 0.1
+          "opacity": 0.18
         },
         {
-          "id": "cruiser",
+          "id": "dragon",
           "plane": "foreground",
-          "asset": "assets/cruiser.webp",
-          "size": "620px 620px",
-          "position": "right -110px bottom -70px",
+          "asset": "assets/dragon.webp",
+          "size": "1080px 648px",
+          "position": "right -150px bottom -90px",
           "repeat": "no-repeat",
-          "opacity": 0.14,
-          "blend": "multiply",
+          "opacity": 0.16,
           "parallax": 1,
           "animate": "float",
-          "speed": 0.35
+          "speed": 0.6
         },
         {
-          "id": "status-hud",
+          "id": "status-gui",
           "plane": "foreground",
-          "asset": "assets/hud-band.svg",
+          "asset": "assets/gui-band.svg",
           "repeat": "repeat-x",
-          "size": "200px 20px",
+          "size": "240px 40px",
           "position": "left bottom",
-          "opacity": 0.09
+          "opacity": 0.14
         },
         {
-          "id": "empty-cruiser",
+          "id": "empty-gui",
           "plane": "frame",
           "target": "empty-state",
-          "asset": "assets/cruiser.webp",
+          "asset": "assets/gui-band.svg",
           "repeat": "no-repeat",
-          "size": "420px 420px",
+          "size": "480px 80px",
           "position": "center",
-          "opacity": 0.07,
-          "blend": "multiply"
+          "opacity": 0.12
         }
       ]
     }

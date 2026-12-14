@@ -319,6 +319,11 @@ html[data-skin-id='emperor'] [data-layer-id='fg-motes'] .md-skin-layer-art {
   filter: brightness(1.35) saturate(1.1);
 }
 
+/* 青丘的九尾狐是墨迹，直接叠在近黑底上等于没有；翻成银灰就成月下狐影。 */
+html.dark[data-skin-id='ink-wash'] [data-layer-id='fox'] .md-skin-layer-art {
+  filter: invert(0.88) brightness(1.06) sepia(0.08);
+}
+
 /* 流光：一条斜向柔光带每隔十几秒从左上扫到右下，模拟金箔的反光流动。
    动画按图层 id 直接指定，不进 ANIMATIONS 枚举，避免为一次性效果扩公共契约。 */
 @keyframes md-sheen-sweep {

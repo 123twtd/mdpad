@@ -1,59 +1,59 @@
 {
   "format": "mdpad-skin/1",
   "id": "ink-wash",
-  "name": "水墨纸本",
-  "version": "1.2.0",
+  "name": "青丘",
+  "version": "3.0.0",
   "author": "MdPad",
-  "description": "宣纸底 · 墨竹斜出 · 水纹横带",
+  "description": "《山海经》青丘 · 宣纸远山 · 九尾狐影 · 朱砂印",
   "frameVeil": 0.7,
   "layers": [
     {
       "id": "wallpaper",
       "plane": "wallpaper",
-      "asset": "assets/wallpaper.webp",
+      "asset": "assets/wallpaper-light.webp",
       "size": "cover",
       "position": "center",
       "repeat": "no-repeat",
-      "opacity": 0.9,
+      "opacity": 0.92,
       "animate": "drift",
-      "speed": 0.45,
+      "speed": 0.4,
       "parallax": 0.2
     },
     {
-      "id": "title-wave",
+      "id": "title-cloud",
       "plane": "foreground",
-      "asset": "assets/wave-band.svg",
+      "asset": "assets/yun-band.svg",
       "repeat": "repeat-x",
       "size": "160px 64px",
       "position": "left top",
       "opacity": 0.1
     },
     {
-      "id": "bamboo",
+      "id": "fox",
       "plane": "foreground",
-      "asset": "assets/bamboo.webp",
-      "size": "560px 560px",
-      "position": "right -70px bottom -110px",
+      "asset": "assets/fox.webp",
+      "size": "720px 720px",
+      "position": "right -90px bottom -130px",
       "repeat": "no-repeat",
-      "opacity": 0.15,
+      "opacity": 0.16,
       "parallax": 1,
       "animate": "float",
-      "speed": 0.6
+      "speed": 0.55
     },
     {
-      "id": "status-wave",
+      "id": "status-cloud",
       "plane": "foreground",
-      "asset": "assets/wave-band.svg",
+      "asset": "assets/yun-band.svg",
       "repeat": "repeat-x",
       "size": "160px 64px",
       "position": "left bottom",
       "opacity": 0.09
     },
     {
-      "id": "empty-wave",
+      "id": "empty-cloud",
       "plane": "frame",
       "target": "empty-state",
-      "asset": "assets/wave-band.svg",
+      "asset": "assets/yun-band.svg",
       "repeat": "repeat",
       "size": "160px 64px",
       "opacity": 0.07
@@ -62,31 +62,31 @@
   "variants": {
     "light": {
       "colors": {
-        "chrome": "#f1ebdd",
-        "sidebar": "#ebe4d4",
-        "surface": "#fcfaf4",
-        "editor": "#fcfaf4",
-        "accent": "#a8321f"
+        "chrome": "#f1e9d7",
+        "sidebar": "#e9dfc9",
+        "surface": "#fbf8ee",
+        "editor": "#fcf9f1",
+        "accent": "#a63a2b"
       },
       "tint": [
         34,
         0.18
       ],
-      "fx": "clouds"
+      "fx": "paper"
     },
     "dark": {
       "colors": {
-        "chrome": "#110e0b",
-        "sidebar": "#1a1612",
-        "surface": "#25211b",
-        "editor": "#14110d",
-        "accent": "#e99486"
+        "chrome": "#0f0d0b",
+        "sidebar": "#181411",
+        "surface": "#241f19",
+        "editor": "#121010",
+        "accent": "#e39a89"
       },
       "tint": [
         34,
         0.18
       ],
-      "fx": "clouds",
+      "fx": "paper",
       "frameVeil": 0.84,
       "layers": [
         {
@@ -96,46 +96,46 @@
           "size": "cover",
           "position": "center",
           "repeat": "no-repeat",
-          "opacity": 0.24,
+          "opacity": 0.6,
           "animate": "drift",
-          "speed": 0.45,
+          "speed": 0.4,
           "parallax": 0.2
         },
         {
-          "id": "title-wave",
+          "id": "title-cloud",
           "plane": "foreground",
-          "asset": "assets/wave-band.svg",
+          "asset": "assets/yun-band-pale.svg",
           "repeat": "repeat-x",
           "size": "160px 64px",
           "position": "left top",
           "opacity": 0.1
         },
         {
-          "id": "bamboo",
+          "id": "fox",
           "plane": "foreground",
-          "asset": "assets/bamboo-pale.webp",
-          "size": "560px 560px",
-          "position": "right -70px bottom -110px",
+          "asset": "assets/fox.webp",
+          "size": "720px 720px",
+          "position": "right -90px bottom -130px",
           "repeat": "no-repeat",
-          "opacity": 0.12,
+          "opacity": 0.18,
           "parallax": 1,
           "animate": "float",
-          "speed": 0.6
+          "speed": 0.55
         },
         {
-          "id": "status-wave",
+          "id": "status-cloud",
           "plane": "foreground",
-          "asset": "assets/wave-band.svg",
+          "asset": "assets/yun-band-pale.svg",
           "repeat": "repeat-x",
           "size": "160px 64px",
           "position": "left bottom",
-          "opacity": 0.09
+          "opacity": 0.08
         },
         {
-          "id": "empty-wave",
+          "id": "empty-cloud",
           "plane": "frame",
           "target": "empty-state",
-          "asset": "assets/wave-band.svg",
+          "asset": "assets/yun-band-pale.svg",
           "repeat": "repeat",
           "size": "160px 64px",
           "opacity": 0.06

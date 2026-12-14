@@ -154,7 +154,7 @@ try {
       // 皮肤画廊是统一的一批（随包 7 套 + 导入包）；测试先固定浅色，避免跟随系统时落到深色
       await page.locator('.appearance-segment button', { hasText: '浅色' }).click()
       await sleep(350)
-      await page.locator('.skin-card-main', { hasText: '水墨纸本' }).click()
+      await page.locator('.skin-card-main', { hasText: '青丘' }).click()
       await sleep(500)
       const layers = await page.locator('.settings-nav').evaluate((nav) => {
         const navStyle = getComputedStyle(nav)
