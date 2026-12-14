@@ -40,12 +40,12 @@ let observer: ResizeObserver | null = null
 
 const ASPECT = computed(() => (props.aspect > 0.2 ? props.aspect : 16 / 10))
 
-/** 素材在画布（一扇完整窗口）里只占 70%，四周留出可以框到"素材外面"的余量 */
+/** 取景对象就是这张全图背景：按 cover 铺满画布，100% 即整窗铺满 */
 const fit = computed<{ w: number; h: number; ox: number; oy: number } | null>(() => {
   const box = card.value
   const { w: aw, h: ah } = artNatural.value
   if (!box || !aw || !ah) return null
-  const s = Math.min((box.w * 0.7) / aw, (box.h * 0.7) / ah)
+  const s = Math.max(box.w / aw, box.h / ah)
   return { w: aw * s, h: ah * s, ox: (box.w - aw * s) / 2, oy: (box.h - ah * s) / 2 }
 })
 
@@ -71,7 +71,7 @@ const crop = computed<Crop | null>(() => {
   const box = fit.value
   const value = draft.value
   if (!box || !value) return null
-  const size = Math.max(50, Math.min(600, parsePercent(value.size)))
+  const size = Math.max(100, Math.min(600, parsePercent(value.size)))
   const p = parsePosition(value.position)
   const w = box.w / (size / 100)
   const h = w / ASPECT.value
@@ -93,26 +93,15 @@ const cropStyle = computed<Record<string, string>>(() => {
   }
 })
 
-const artBoundsStyle = computed<Record<string, string>>(() => {
-  const box = fit.value
-  const cardRect = card.value
-  if (!box || !cardRect) return {} as Record<string, string>
-  return {
-    left: `${cardRect.x + box.ox}px`,
-    top: `${cardRect.y + box.oy}px`,
-    width: `${box.w}px`,
-    height: `${box.h}px`
-  }
-})
-
 /** 全部装饰层（框架层单独贴在侧栏/标题/状态栏，不在取景舞台里重复） */
 const sceneLayers = computed<SkinLayer[]>(() => props.layers.filter((item) => item.plane !== 'frame'))
 
-/** 固定画布：一扇完整窗口，盖住整个舞台，选框在它上面移动 */
+/** 画布就是一扇完整窗口：等比装进舞台并留 16px 边距，选框四边的把手不会被裁 */
 const card = computed<{ x: number; y: number; w: number; h: number } | null>(() => {
   const { w: sw, h: sh } = stageBox.value
   if (!sw || !sh) return null
-  const w = Math.max(sw, sh * ASPECT.value)
+  const pad = 16
+  const w = Math.max(120, Math.min(sw - pad * 2, (sh - pad * 2) * ASPECT.value))
   const h = w / ASPECT.value
   return { x: (sw - w) / 2, y: (sh - h) / 2, w, h }
 })
@@ -212,25 +201,19 @@ function previewArtStyle(item: SkinLayer): Record<string, string> {
   return layerArtStyle(item, canvasScale.value * scale, false)
 }
 
-/** 选框最大宽度：舞台可视区减去留边，保证把手和边框都露在外面 */
+/** 选框就是窗口本身：最大等于画布，不越界 */
 function cropLimitW(): number {
-  const stageRect = stageBox.value
-  const pad = 20
-  return Math.max(48, Math.min(stageRect.w - pad * 2, (stageRect.h - pad * 2) * ASPECT.value))
+  const box = card.value
+  return box ? Math.min(box.w, box.h * ASPECT.value) : 0
 }
 
 function clampCrop(rect: Crop): Crop {
   const box = card.value
   if (!box) return rect
-  // 选框整块留在舞台可视区里（再留 20px 给把手），不会出现“框出去多少看不见”
-  const stageRect = stageBox.value
-  const pad = 20
   const w = Math.min(cropLimitW(), Math.max(24, rect.w))
   const h = w / ASPECT.value
-  const loX = -box.x + pad
-  const loY = -box.y + pad
-  const x = Math.min(Math.max(loX, rect.x), Math.max(loX, stageRect.w - box.x - w - pad))
-  const y = Math.min(Math.max(loY, rect.y), Math.max(loY, stageRect.h - box.y - h - pad))
+  const x = Math.min(Math.max(0, rect.x), Math.max(0, box.w - w))
+  const y = Math.min(Math.max(0, rect.y), Math.max(0, box.h - h))
   return { x, y, w, h }
 }
 
@@ -442,14 +425,14 @@ function onWheel(event: WheelEvent): void {
   const cardRect = card.value
   if (!current || !box || !cardRect) return
   const factor = event.deltaY < 0 ? 0.92 : 1.08
-  // 上限与 clampCrop 一致：框最大到舞台可视区，允许比素材大（窗口露出留白）
+  // 上限与 clampCrop 一致：选框最大等于窗口
   const w = Math.min(cropLimitW(), Math.max(box.w / 4, current.w * factor))
   const h = w / ASPECT.value
   commit({ x: current.x + (current.w - w) / 2, y: current.y + (current.h - h) / 2, w, h })
 }
 
-function preset(mode: 'fit' | 'fill' | 'center' | 'reset'): void {
-  const box = fit.value
+function preset(mode: 'fill' | 'center' | 'reset'): void {
+  const box = card.value
   const current = crop.value
   const layer = props.layer
   if (mode === 'reset') {
@@ -459,35 +442,22 @@ function preset(mode: 'fit' | 'fill' | 'center' | 'reset'): void {
     return
   }
   if (!box || !current) return
-  if (mode === 'fit') {
-    // 全选素材：把整张素材装进选框，素材比窗口扁就上下留空
-    const w = Math.max(box.w, box.h * ASPECT.value)
-    commit({ x: box.ox + (box.w - w) / 2, y: box.oy + (box.h - w / ASPECT.value) / 2, w, h: w / ASPECT.value })
-    return
-  }
   if (mode === 'center') {
-    commit({ x: box.ox + (box.w - current.w) / 2, y: box.oy + (box.h - current.h) / 2, w: current.w, h: current.h })
+    commit({ x: (box.w - current.w) / 2, y: (box.h - current.h) / 2, w: current.w, h: current.h })
     return
   }
-  // 铺满窗口：选框收到素材里面，窗口四边都被素材盖住
-  const w = Math.min(box.w, box.h * ASPECT.value)
+  // 铺满窗口：选框等于整扇窗口，背景按 cover 正好盖满
+  const w = cropLimitW()
   const h = w / ASPECT.value
-  commit({ x: box.ox + (box.w - w) / 2, y: box.oy + (box.h - h) / 2, w, h })
+  commit({ x: (box.w - w) / 2, y: (box.h - h) / 2, w, h })
 }
 
 /* ---------- 舞台内已经是主窗口的实际合成，不再另外做右侧小预览 ---------- */
 
 const sizeLabel = computed<string>(() => {
   const current = crop.value
+  // 100% = 整张背景铺满窗口；放大后选框变小，读数就是放大倍数
   return current ? `${Math.round((fit.value!.w / current.w) * 100)}%` : '—'
-})
-
-/** 框比素材大时，直接标出多出来的比例（素材没有铺满窗口的部分） */
-const outsideLabel = computed<string>(() => {
-  const art = fit.value
-  const current = crop.value
-  if (!art || !current || current.w <= art.w + 0.5) return ''
-  return `框比素材大 ${Math.round((current.w / art.w - 1) * 100)}%`
 })
 
 const aspectLabel = computed<string>(() => {
@@ -515,9 +485,9 @@ const HANDLES: Handle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
 <template>
   <Teleport to="body">
     <div v-if="visible" class="sfd-overlay" @pointerdown.self="close">
-      <div class="sfd-panel" role="dialog" aria-modal="true" aria-label="调整前景取景">
+      <div class="sfd-panel" role="dialog" aria-modal="true" aria-label="调整背景取景">
         <header class="sfd-head">
-          <span class="sfd-title">调整前景取景</span>
+          <span class="sfd-title">调整背景取景</span>
           <span class="sfd-sub">拖动选框取景 · 比例锁定 {{ aspectLabel }}</span>
           <button type="button" class="sfd-close" aria-label="关闭" @click="close">✕</button>
         </header>
@@ -546,13 +516,12 @@ const HANDLES: Handle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
                 >
                   <span
                     class="md-skin-layer-art"
-                    :class="{ 'is-animated': item.animate !== 'none' }"
+                    :class="{ 'is-animated': item.animate !== 'none', 'is-framing-target': item.id === layer?.id }"
                     :data-animate="item.animate"
                     :style="canvasArtStyle(item)"
                   ></span>
                 </span>
               </span>
-              <span v-if="fit" class="sfd-art-bounds" :style="artBoundsStyle" aria-hidden="true"></span>
               <span v-if="crop" class="sfd-crop" :style="cropStyle">
                 <span
                   v-for="handle in HANDLES"
@@ -564,11 +533,10 @@ const HANDLES: Handle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
               </span>
             </div>
             <div class="sfd-presets">
-              <button type="button" @click="preset('fit')">全选素材</button>
               <button type="button" @click="preset('fill')">铺满窗口</button>
               <button type="button" @click="preset('center')">居中</button>
               <button type="button" @click="preset('reset')">复位</button>
-              <span class="sfd-zoom">取景 {{ sizeLabel }}<span v-if="outsideLabel" class="sfd-extra"> · {{ outsideLabel }}</span></span>
+              <span class="sfd-zoom">取景 {{ sizeLabel }}</span>
             </div>
           </div>
           <aside class="sfd-aside">
@@ -584,7 +552,7 @@ const HANDLES: Handle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
                 >
                   <span
                     class="md-skin-layer-art"
-                    :class="{ 'is-animated': item.animate !== 'none' }"
+                    :class="{ 'is-animated': item.animate !== 'none', 'is-framing-target': item.id === layer?.id }"
                     :data-animate="item.animate"
                     :style="previewArtStyle(item)"
                   ></span>
@@ -733,14 +701,14 @@ const HANDLES: Handle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
   opacity: 0.14;
 }
 
-/* 这层素材的原始范围：虚线框标出来，和背景图案区分开 */
-.sfd-art-bounds {
-  position: absolute;
-  z-index: 1;
-  border: 1px dashed color-mix(in srgb, var(--el-color-primary) 42%, transparent);
-  border-radius: 2px;
-  pointer-events: none;
+/* 取景对象按元素原始尺寸铺，不吃动效那圈 -8% 外扩，否则 px 定位会整体偏移 */
+.sfd-canvas .md-skin-layer-art.is-framing-target,
+.sfd-preview-canvas .md-skin-layer-art.is-framing-target {
+  inset: 0;
+  animation: none;
 }
+
+/* 选框：整块窗口，最大等于画布，不会伸到舞台外 */
 
 .sfd-crop {
   position: absolute;
@@ -845,10 +813,6 @@ const HANDLES: Handle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
   margin-left: auto;
   color: var(--el-text-color-secondary);
   font-size: var(--md-font-caption);
-}
-
-.sfd-extra {
-  color: var(--el-color-warning);
 }
 
 .sfd-aside {

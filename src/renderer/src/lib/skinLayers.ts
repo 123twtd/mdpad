@@ -70,6 +70,8 @@ function createLayer(options: SkinLayerOptions, layer: SkinLayer, behind: boolea
   art.dataset.animate = layer.animate
   // 用户拖出来的取景优先；清单里的值只是默认
   const override = options.framing?.[layer.id]
+  // 背景层定过取景就按原始尺寸静态绘制，否则动效外扩会让取景窗和窗口对不上
+  if (override && layer.plane === 'wallpaper') art.classList.add('is-framed')
   art.style.backgroundImage = `url(${JSON.stringify(url)})`
   art.style.backgroundRepeat = layer.repeat
   art.style.backgroundSize = override?.size || layer.size

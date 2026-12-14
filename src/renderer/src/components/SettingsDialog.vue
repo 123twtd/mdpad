@@ -396,10 +396,8 @@ const framingTarget = computed<{ skin: InstalledSkin; layer: SkinLayer } | null>
   const skin = allSkins.value.find((item) => item.id === activeSkinId.value)
   if (!skin) return null
   const layers = variantOf(skin)?.layers ?? []
-  // 取景框的是画面主体：优先带 swim 动效的前景层，否则退回最下层前景。
-  const layer =
-    layers.find((item) => item.plane === 'foreground' && item.animate === 'swim') ??
-    layers.find((item) => item.plane === 'foreground')
+  // 取景框的是整套皮肤的全图背景（wallpaper），不是某块局部装饰
+  const layer = layers.find((item) => item.plane === 'wallpaper')
   return layer ? { skin, layer } : null
 })
 
@@ -682,6 +680,9 @@ async function purgeMissing(): Promise<void> {
                 <strong>{{ activeSkinHero.name }}</strong>
                 <span>{{ activeSkinHero.note }}</span>
               </span>
+              <button v-if="framingTarget" type="button" class="skin-hero-action" @click="openFraming">
+                调整背景取景
+              </button>
             </div>
             <p v-if="fallbackNote" class="skin-empty">{{ fallbackNote }}</p>
             <div class="skin-gallery">
@@ -773,16 +774,6 @@ async function purgeMissing(): Promise<void> {
                       aria-label="前景装饰层"
                       @update:model-value="(v: any) => patch('skinForeground', !!v)"
                     />
-                  </div>
-                  <div v-if="framingTarget" class="row-sub">
-                    <button
-                      type="button"
-                      class="skin-text-btn is-link"
-                      :disabled="!settings.skinForeground"
-                      @click="openFraming"
-                    >
-                      <span>调整这层的取景</span>
-                    </button>
                   </div>
                 </div>
               </section>
@@ -2408,6 +2399,28 @@ async function purgeMissing(): Promise<void> {
 .skin-hero-copy span {
   font-size: var(--md-font-caption);
   opacity: 0.85;
+}
+
+.skin-hero-action {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  z-index: 1;
+  height: 26px;
+  padding: 0 12px;
+  border: 1px solid rgba(255, 255, 255, 0.34);
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.3);
+  color: #fff;
+  font-size: var(--md-font-caption);
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.skin-hero-action:hover {
+  border-color: rgba(255, 255, 255, 0.6);
+  background: rgba(0, 0, 0, 0.46);
 }
 
 .skin-gallery {

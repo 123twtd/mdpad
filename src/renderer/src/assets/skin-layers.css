@@ -139,6 +139,12 @@ html.md-skin-wallpaper.md-skin-layers .status-bar {
   inset: -8%;
 }
 
+/* 定过取景的层：按元素原始尺寸绘制并停掉会改动构图的外扩/漂移，取景窗与窗口完全一致 */
+.md-skin-layer-art.is-framed {
+  inset: 0;
+  animation: none !important;
+}
+
 /* ---------- 动效 ---------- */
 
 @keyframes md-skin-drift {
