@@ -59,6 +59,28 @@ html.md-skin-wallpaper.md-skin-reading-translucent[data-skin-id] {
   --md-reading-bg: color-mix(in srgb, var(--md-editor-bg) var(--md-skin-reading-veil, 86%), transparent);
 }
 
+/* 光把底色变淡是不够的：工作壳层与 .app-container 自己还压着几层近乎不透明的
+   chrome 色，半透明正文叠上去等于叠在纯色上，屏幕上什么都不会变。
+   所以这里把壁纸本身直接画进阅读面：底色(scrim)在上、壁纸在下，
+   壁纸用 fixed + cover 与窗口壁纸同一取景坐标系，看起来才像「同一张底图透出来」。
+   选择器特异度 (0,3,1) 高于 main.css 的阅读区铁律，background-image 用 !important 夺回控制权。 */
+html.md-skin-wallpaper.md-skin-reading-translucent .editor-pane,
+html.md-skin-wallpaper.md-skin-reading-translucent .preview-pane,
+html.md-skin-wallpaper.md-skin-reading-translucent .split-editor,
+html.md-skin-wallpaper.md-skin-reading-translucent .split-preview {
+  background-color: transparent;
+  background-image:
+    linear-gradient(
+      color-mix(in srgb, var(--md-editor-bg) var(--md-skin-reading-veil, 86%), transparent),
+      color-mix(in srgb, var(--md-editor-bg) var(--md-skin-reading-veil, 86%), transparent)
+    ),
+    var(--md-reading-art, none) !important;
+  background-size: auto, cover;
+  background-position: 0 0, center;
+  background-repeat: repeat, no-repeat;
+  background-attachment: scroll, fixed;
+}
+
 /* 卡片之间的留白没有任何文字：让底图在这里完全透出，
    还原参考图那种「整窗插画 + 不透明内容卡片」的观感（框架表面仍然按 veil 压住）。 */
 html.md-skin-wallpaper .app-container .app-body,

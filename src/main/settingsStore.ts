@@ -258,7 +258,6 @@ export function normalizeSettings(input: Partial<AppSettings>): AppSettings {
       ? (merged.darkPalette as DarkPalette)
       : DEFAULT_SETTINGS.darkPalette,
     skinReadingTranslucency: normalizeReadingTranslucency(input),
-    skinPatterns: booleanOr(merged.skinPatterns, DEFAULT_SETTINGS.skinPatterns),
     skinForeground: booleanOr(merged.skinForeground, DEFAULT_SETTINGS.skinForeground),
     skinMotion:
       merged.skinMotion === 'off' || merged.skinMotion === 'idle' || merged.skinMotion === 'always'

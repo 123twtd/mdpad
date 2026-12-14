@@ -166,10 +166,9 @@ function setReadingPercent(percent: number): void {
 }
 
 const readingHint = computed<string>(() => {
-  if (!settings.value.skinPatterns) return '皮肤图案已关闭，透底不生效'
   if (readingMaxPercent.value <= 0) return '当前皮肤没有底图，正文保持不透明'
-  if (readingMaxPercent.value < 50) return `按对比度契约，这套皮肤最多能透出 ${readingMaxPercent.value}%`
-  return '正文区半透，能看到底图；比例越高底图越明显'
+  if (readingPercent.value <= 0) return '0% 时不垫底图；往右拉能看见皮肤自己的壁纸'
+  return `正文上压着一层底色，透过它能看见皮肤壁纸；这套皮肤的可读性上限是 ${readingMaxPercent.value}%`
 })
 
 const skinBusy = ref(false)
@@ -408,12 +407,6 @@ const framingValue = computed<SkinLayerFraming | null>(() => {
     size: override?.size || target.layer.size,
     position: override?.position || target.layer.position
   }
-})
-
-const framingPercentLabel = computed<string>(() => {
-  const value = framingValue.value
-  const match = value ? /^(\d+(?:\.\d+)?)%/.exec(value.size.trim()) : null
-  return match ? `${Math.round(Number(match[1]))}%` : '自动'
 })
 
 const framingOpen = ref(false)
@@ -728,36 +721,20 @@ async function purgeMissing(): Promise<void> {
             <div class="skin-toggles">
               <div class="skin-group-head">
                 <span>装饰图层</span>
-                <span class="skin-group-note">只作用于当前皮肤；关掉总开关后整体退回纯色</span>
+                <span class="skin-group-note">选了主题就自带图案；这里只调它的动效与取景</span>
               </div>
               <div class="row">
-                <div class="row-label">
-                  <span>皮肤图案</span>
-                  <span class="row-hint">总开关。关掉后壁纸、纹样、前景都不挂载，皮肤退回纯色</span>
-                </div>
-                <el-switch
-                  :model-value="settings.skinPatterns"
-                  @update:model-value="(v: any) => patch('skinPatterns', !!v)"
-                />
-              </div>
-              <div class="row" :class="{ 'is-muted': !settings.skinPatterns }">
                 <div class="row-label">
                   <span>图案动效</span>
                   <span class="row-hint">无操作或 AI 生成时才动；关闭后壁纸与纹样全部静止</span>
                 </div>
-                <div
-                  class="appearance-segment"
-                  :class="{ 'is-disabled': !settings.skinPatterns }"
-                  role="radiogroup"
-                  aria-label="图案动效"
-                >
+                <div class="appearance-segment" role="radiogroup" aria-label="图案动效">
                   <button
                     v-for="opt in SKIN_MOTION_OPTIONS"
                     :key="opt.value"
                     type="button"
                     :class="{ active: settings.skinMotion === opt.value }"
                     :aria-checked="settings.skinMotion === opt.value"
-                    :disabled="!settings.skinPatterns"
                     role="radio"
                     @click="patch('skinMotion', opt.value)"
                   >
@@ -765,27 +742,28 @@ async function purgeMissing(): Promise<void> {
                   </button>
                 </div>
               </div>
-              <div class="row" :class="{ 'is-muted': !settings.skinPatterns }">
-                <div class="row-label">
-                  <span>前景装饰层</span>
-                  <span class="row-hint">压在文字之上的装饰（祥云、飞鸟等），会随鼠标轻微视差移动</span>
-                </div>
-                <div class="skin-framing-ctl">
-                  <button
-                    v-if="framingTarget"
-                    type="button"
-                    class="skin-text-btn"
-                    :disabled="!settings.skinPatterns || !settings.skinForeground"
-                    @click="openFraming"
-                  >
-                    <span>调整取景</span>
-                    <span class="skin-text-btn-num">{{ framingPercentLabel }}</span>
-                  </button>
+              <div class="row row-stacked">
+                <div class="row-inline">
+                  <div class="row-label">
+                    <span>前景装饰层</span>
+                    <span class="row-hint">压在文字之上的装饰（祥云、金尘等），随鼠标轻微视差</span>
+                  </div>
                   <el-switch
                     :model-value="settings.skinForeground"
-                    :disabled="!settings.skinPatterns"
+                    aria-label="前景装饰层"
                     @update:model-value="(v: any) => patch('skinForeground', !!v)"
                   />
+                </div>
+                <div v-if="framingTarget" class="row-sub">
+                  <button
+                    type="button"
+                    class="skin-text-btn is-link"
+                    :disabled="!settings.skinForeground"
+                    @click="openFraming"
+                  >
+                    <span>调整这层的取景</span>
+                  </button>
+                  <span class="row-sub-note">打开后拖动选框，选它露出哪一块</span>
                 </div>
               </div>
               <div class="skin-group-head is-reading">
@@ -794,7 +772,7 @@ async function purgeMissing(): Promise<void> {
               </div>
               <div class="row">
                 <div class="row-label">
-                  <span>阅读区透出底图</span>
+                  <span>正文底下的图案浓度</span>
                   <span class="row-hint">{{ readingHint }}</span>
                 </div>
                 <div class="skin-slider">
@@ -804,8 +782,8 @@ async function purgeMissing(): Promise<void> {
                     :max="Math.max(readingMaxPercent, 1)"
                     step="1"
                     :value="readingPercent"
-                    :disabled="!settings.skinPatterns || readingMaxPercent <= 0"
-                    aria-label="阅读区透出底图比例"
+                    :disabled="readingMaxPercent <= 0"
+                    aria-label="正文底下的图案浓度"
                     @input="(e: Event) => setReadingPercent(Number((e.target as HTMLInputElement).value))"
                   />
                   <span class="skin-slider-value">{{ readingPercent }}%</span>
@@ -2613,12 +2591,37 @@ async function purgeMissing(): Promise<void> {
   flex: 0 0 auto;
 }
 
-/* 前景开关这一行：左「调整取景」文字按钮 + 右开关 */
-.skin-framing-ctl {
+/* 前景装饰层这一行：开关跟标题同一行，取景入口单独降一行，
+   避免「按钮 + 数字 + 开关」三个东西挤在一起看不出谁管谁 */
+.skin-toggles .row.row-stacked {
+  display: block;
+  padding: 9px 0 12px;
+}
+
+.row-inline {
   display: flex;
-  flex: 0 0 auto;
+  gap: 16px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.row-sub {
+  display: flex;
   gap: 10px;
   align-items: center;
+  margin-top: 6px;
+  padding-left: 1px;
+}
+
+.row-sub-note {
+  color: var(--el-text-color-secondary);
+  font-size: var(--md-font-caption);
+}
+
+.row-sub-note::before {
+  content: '·';
+  margin-right: 6px;
+  color: var(--el-text-color-placeholder);
 }
 
 .skin-text-btn {
@@ -2635,6 +2638,20 @@ async function purgeMissing(): Promise<void> {
   transition: color 0.15s, background 0.15s;
 }
 
+/* 取景是个「去改画」的动作，用一条细底线把它写成链接，跟开关彻底区分开 */
+.skin-text-btn.is-link {
+  padding: 2px 0;
+  color: var(--el-color-primary);
+  border-bottom: 1px solid color-mix(in srgb, var(--el-color-primary) 32%, transparent);
+  border-radius: 0;
+}
+
+.skin-text-btn.is-link:hover:not(:disabled) {
+  background: transparent;
+  border-bottom-color: var(--el-color-primary);
+  color: var(--el-color-primary);
+}
+
 .skin-text-btn:hover:not(:disabled) {
   background: var(--el-fill-color-light);
   color: var(--el-text-color-primary);
@@ -2642,16 +2659,8 @@ async function purgeMissing(): Promise<void> {
 
 .skin-text-btn:disabled {
   color: var(--el-text-color-placeholder);
+  border-bottom-color: transparent;
   cursor: not-allowed;
 }
 
-.skin-text-btn-num {
-  color: var(--el-text-color-placeholder);
-  font-variant-numeric: tabular-nums;
-}
-
-/* 总开关关掉时，从属项整行变淡，一眼看出它现在无效 */
-.skin-toggles .row.is-muted {
-  opacity: 0.55;
-}
 </style>

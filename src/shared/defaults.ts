@@ -6,7 +6,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
   appIcon: 'e',
   darkPalette: 'minimal-void',
   skinReadingTranslucency: 0,
-  skinPatterns: true,
   skinForeground: true,
   skinMotion: 'idle',
   skinFraming: {},

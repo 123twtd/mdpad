@@ -269,8 +269,6 @@ export interface AppSettings {
   darkPalette: DarkPalette
   /** 阅读区透出底图的比例（0 = 完全不透明；上限由当前皮肤的对比度契约夹住） */
   skinReadingTranslucency: number
-  /** 皮肤图案总开关：关掉后所有图层不挂载，皮肤退回纯色 */
-  skinPatterns: boolean
   /** 是否启用压在文字之上的前景装饰层 */
   skinForeground: boolean
   /** 图案动效策略 */

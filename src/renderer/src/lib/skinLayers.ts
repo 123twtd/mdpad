@@ -21,8 +21,6 @@ export interface SkinLayerOptions {
   layers: SkinLayer[]
   /** 包内素材相对路径 → URL */
   assets: Record<string, string>
-  /** 总开关：关掉后皮肤退回纯色 */
-  patterns: boolean
   /** 阅读区透出底图的比例（0 = 完全不透明），已由调用方按对比度上限收口 */
   readingTranslucency: number
   foreground: boolean
@@ -87,8 +85,9 @@ function hasParallax(options: SkinLayerOptions): boolean {
 
 function applyHtmlClasses(options: SkinLayerOptions): void {
   const html = document.documentElement
-  const layers = options.patterns ? options.layers : []
-  const hasWallpaper = layers.some((layer) => layer.plane === 'wallpaper' || layer.plane === 'reading')
+  const layers = options.layers
+  const wallpaper = layers.find((layer) => layer.plane === 'wallpaper' && options.assets[layer.asset])
+  const hasWallpaper = Boolean(wallpaper)
   const hasFrame = layers.some((layer) => layer.plane === 'frame')
   const translucency = hasWallpaper ? Math.min(1, Math.max(0, options.readingTranslucency)) : 0
   html.classList.toggle('md-skin-wallpaper', hasWallpaper)
@@ -99,8 +98,14 @@ function applyHtmlClasses(options: SkinLayerOptions): void {
   html.classList.toggle('md-skin-motion-off', options.motion === 'off')
   if (translucency > 0) {
     html.style.setProperty('--md-skin-reading-veil', `${Math.round((1 - translucency) * 100)}%`)
+    // 阅读区底色底下垫的就是这张壁纸本身：不依赖工作壳层的底色，透出多少就真能看见多少
+    html.style.setProperty(
+      '--md-reading-art',
+      wallpaper ? `url(${JSON.stringify(options.assets[wallpaper.asset])})` : 'none'
+    )
   } else {
     html.style.removeProperty('--md-skin-reading-veil')
+    html.style.removeProperty('--md-reading-art')
   }
 }
 
@@ -108,11 +113,12 @@ function mount(options: SkinLayerOptions): void {
   clearLayers()
   applyHtmlClasses(options)
 
-  const layers = options.patterns ? options.layers : []
+  const layers = options.layers
   const root = container()
   if (!layers.length || !root) return
 
-  const translucent = options.readingTranslucency > 0
+  const translucent =
+    options.readingTranslucency > 0 && layers.some((layer) => layer.plane === 'wallpaper')
 
   // 壁纸 + 阅读区图层共用最底层宿主
   const backLayers = layers.filter(
@@ -166,8 +172,8 @@ function computeSignature(options: SkinLayerOptions): string {
   const root = container()
   const hosts = FRAME_HOSTS.map((name) => (root?.querySelector(`.${name}`) ? name : '-')).join(',')
   return [
-    options.patterns ? options.skinId : 'none',
-    options.patterns ? `n${options.layers.length}` : 'p0',
+    options.skinId,
+    `n${options.layers.length}`,
     options.readingTranslucency.toFixed(3),
     options.foreground ? 'f1' : 'f0',
     options.motion,

@@ -188,9 +188,8 @@ export async function updateSettings(patch: Partial<AppSettings>): Promise<void>
   const updated = await window.mdpad.settings.set(patch)
   settings.value = updated
   if (patch.theme || patch.darkPalette) applyTheme(updated.theme)
-  // 皮肤图层相关开关（图案 / 阅读区透底 / 前景 / 动效）不需要重算主题，但要重挂图层
+  // 皮肤图层相关开关（阅读区透底 / 前景 / 动效 / 取景）不需要重算主题，但要重挂图层
   if (
-    'skinPatterns' in patch ||
     'skinReadingTranslucency' in patch ||
     'skinForeground' in patch ||
     'skinMotion' in patch ||
@@ -228,7 +227,6 @@ export function syncSkinLayers(): void {
     skinId: activeSkinId.value,
     layers: variant?.layers ?? [],
     assets: skin?.assets ?? {},
-    patterns: settings.value.skinPatterns,
     readingTranslucency: effectiveReadingTranslucency(),
     foreground: settings.value.skinForeground,
     motion: settings.value.skinMotion,
